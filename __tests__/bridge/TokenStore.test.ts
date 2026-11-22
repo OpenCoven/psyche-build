@@ -71,14 +71,45 @@ describe("TokenStore", () => {
     expect(await store.validate("deadbeef")).toBeNull();
   });
 
-  it("starts with an empty store when devices.json is corrupted", async () => {
+  it.each(["{bad json", '{"version":1,"devices":[{}]}'])("rejects corrupt device state and preserves the file", async (contents) => {
     await fs.mkdir(path.join(tmpHome, ".psyche", "bridge"), { recursive: true });
-    await fs.writeFile(path.join(tmpHome, ".psyche", "bridge", "devices.json"), "{bad json", "utf8");
+    await fs.writeFile(path.join(tmpHome, ".psyche", "bridge", "devices.json"), contents, "utf8");
 
     const { TokenStore } = await import("../../src/services/bridge/TokenStore");
     const store = new TokenStore();
 
-    expect(await store.list()).toEqual([]);
+    await expect(store.issue("ios-1", "iPad")).rejects.toThrow("Invalid bridge device store");
+    expect(await fs.readFile(path.join(tmpHome, ".psyche", "bridge", "devices.json"), "utf8")).toBe(contents);
+  });
+
+  it("rejects unreadable device state without replacing it", async () => {
+    const { TokenStore } = await import("../../src/services/bridge/TokenStore");
+    const { tokensPath } = await import("../../src/services/bridge/paths");
+    await fs.mkdir(tokensPath, { recursive: true });
+    await expect(new TokenStore().issue("ios-1", "iPad")).rejects.toThrow("Could not read bridge device store");
+    expect((await fs.stat(tokensPath)).isDirectory()).toBe(true);
+  });
+
+  it("keeps committed devices in memory and on disk after a failed write", async () => {
+    const { TokenStore } = await import("../../src/services/bridge/TokenStore");
+    const { bridgeDir, tokensPath } = await import("../../src/services/bridge/paths");
+    const { setAtomicWriteFaultForRecoveryHarness } = await import("../../src/utils/atomicWrite");
+    const store = new TokenStore();
+    await store.issue("ios-1", "iPad");
+    const prior = await fs.readFile(tokensPath, "utf8");
+    const fault = { code: "ENOSPC" as const, afterBytes: 5, matches: (target: string) => target === tokensPath, landed: 0 };
+    setAtomicWriteFaultForRecoveryHarness(fault);
+    try {
+      await expect(store.issue("ios-2", "iPhone")).rejects.toThrow();
+    } finally {
+      setAtomicWriteFaultForRecoveryHarness(undefined);
+    }
+    expect(fault.landed).toBe(1);
+    expect(await fs.readFile(tokensPath, "utf8")).toBe(prior);
+    expect(await fs.readdir(bridgeDir)).toEqual(["devices.json"]);
+    expect((await store.list()).map(device => device.clientId)).toEqual(["ios-1"]);
+    await store.issue("ios-3", "Mac");
+    expect((await new TokenStore().list()).map(device => device.clientId)).toEqual(["ios-1", "ios-3"]);
   });
 
   it("serializes concurrent writes without dropping devices", async () => {
