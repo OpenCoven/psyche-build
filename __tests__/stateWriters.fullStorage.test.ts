@@ -193,13 +193,11 @@ describe('persisted state writers on full storage', () => {
     await symlink(outside, tokensLink);
     await rm(tokensLink);
     await symlink(outside, tokensLink);
-    // The store reads through the link it finds, but the write replaces the
-    // link with a private regular file rather than writing through it.
-    await writeFile(outside, JSON.stringify({ devices: [] }), 'utf8');
-    await new TokenStore().issue('ios-1', 'iPad');
-    expect((await lstat(tokensLink)).isSymbolicLink()).toBe(false);
-    expect((await stat(tokensLink)).mode & 0o777).toBe(0o600);
-    expect(await readFile(outside, 'utf8')).toBe(JSON.stringify({ devices: [] }));
+    const outsideContents = JSON.stringify({ version: 1, devices: [] });
+    await writeFile(outside, outsideContents, 'utf8');
+    await expect(new TokenStore().issue('ios-1', 'iPad')).rejects.toThrow('Could not read bridge device store');
+    expect((await lstat(tokensLink)).isSymbolicLink()).toBe(true);
+    expect(await readFile(outside, 'utf8')).toBe(outsideContents);
 
     const runtimeDir = path.join(root, '.psyche', 'runtime');
     await mkdir(runtimeDir, { recursive: true });
@@ -208,7 +206,7 @@ describe('persisted state writers on full storage', () => {
     const lock = await acquireOwnerLock(root, { pid: 101, isProcessAlive: () => false });
     await lock.release();
     expect((await lstat(epochLink)).isSymbolicLink()).toBe(false);
-    expect(await readFile(outside, 'utf8')).toBe(JSON.stringify({ devices: [] }));
+    expect(await readFile(outside, 'utf8')).toBe(outsideContents);
   });
 
   it('a cloned repo cannot aim project settings or rituals at a file outside it', async () => {

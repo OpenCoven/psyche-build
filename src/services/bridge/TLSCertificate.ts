@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import crypto from "node:crypto";
 import selfsigned from "selfsigned";
 import { bridgeDir, certPath, keyPath } from "./paths.js";
+import { readStateFile } from "./readStateFile.js";
 
 export interface TLSMaterial {
   cert: string;        // PEM
@@ -9,15 +10,27 @@ export interface TLSMaterial {
   fingerprint: string; // colon-separated uppercase hex of SHA-256
 }
 
-/** Returns existing TLS material, creating fresh self-signed if absent. */
-export async function loadOrCreateTLS(): Promise<TLSMaterial> {
-  await fs.mkdir(bridgeDir, { recursive: true, mode: 0o700 });
+let pendingLoad: Promise<TLSMaterial> | undefined;
+
+/** Returns existing TLS material, creating fresh self-signed material only when both files are absent. */
+export function loadOrCreateTLS(): Promise<TLSMaterial> {
+  pendingLoad ??= loadPair().finally(() => { pendingLoad = undefined; });
+  return pendingLoad;
+}
+
+async function loadPair(): Promise<TLSMaterial> {
+  const [cert, key] = await Promise.all([
+    readStateFile(certPath, "bridge TLS material"),
+    readStateFile(keyPath, "bridge TLS material"),
+  ]);
+  if (cert === null && key === null) return generateAndStore();
+  if (cert === null || key === null) throw new Error("Incomplete bridge TLS material");
   try {
-    const cert = await fs.readFile(certPath, "utf8");
-    const key = await fs.readFile(keyPath, "utf8");
-    return { cert, key, fingerprint: fingerprintFromPEM(cert) };
+    const certificate = new crypto.X509Certificate(cert);
+    if (!certificate.checkPrivateKey(crypto.createPrivateKey(key))) throw new Error("Mismatched key");
+    return { cert, key, fingerprint: certificate.fingerprint256 };
   } catch {
-    return generateAndStore();
+    throw new Error("Invalid bridge TLS material");
   }
 }
 
@@ -43,13 +56,17 @@ async function generateAndStore(): Promise<TLSMaterial> {
       },
     ],
   });
-  await fs.writeFile(certPath, pems.cert, { mode: 0o600 });
-  await fs.writeFile(keyPath, pems.private, { mode: 0o600 });
-  return { cert: pems.cert, key: pems.private, fingerprint: fingerprintFromPEM(pems.cert) };
-}
-
-function fingerprintFromPEM(pem: string): string {
-  const der = Buffer.from(pem.replace(/-----[^-]+-----/g, "").replace(/\s+/g, ""), "base64");
-  const digest = crypto.createHash("sha256").update(der).digest("hex").toUpperCase();
-  return digest.match(/.{2}/g)!.join(":");
+  try {
+    await fs.mkdir(bridgeDir, { recursive: true, mode: 0o700 });
+    // Exclusive creation also prevents a concurrent process from replacing a pair.
+    await fs.writeFile(certPath, pems.cert, { mode: 0o600, flag: "wx" });
+    await fs.writeFile(keyPath, pems.private, { mode: 0o600, flag: "wx" });
+  } catch {
+    throw new Error("Could not create bridge TLS material");
+  }
+  return {
+    cert: pems.cert,
+    key: pems.private,
+    fingerprint: new crypto.X509Certificate(pems.cert).fingerprint256,
+  };
 }
