@@ -3629,6 +3629,36 @@ fn app_environment() -> AppEnvironment {
     }
 }
 
+#[cfg(unix)]
+fn native_launch_env_args(launch_kind: &NativeLaunchKind) -> Vec<String> {
+    let mut args = vec![
+        "-u".to_string(),
+        "TMUX".to_string(),
+        "-u".to_string(),
+        "npm_config_prefix".to_string(),
+        "-u".to_string(),
+        "NPM_CONFIG_PREFIX".to_string(),
+        "-u".to_string(),
+        "PREFIX".to_string(),
+    ];
+    if matches!(
+        launch_kind,
+        NativeLaunchKind::CovenCode | NativeLaunchKind::CovenAttach
+    ) {
+        args.push("-u".to_string());
+        args.push(COVEN_SESSION_SOURCE.to_string());
+    }
+    // env stops parsing options at the first assignment.
+    args.extend([
+        format!("PATH={}", platform::augmented_path().to_string_lossy()),
+        "TERM=xterm-256color".to_string(),
+        "COLORTERM=truecolor".to_string(),
+        "PSYCHE_TAURI=1".to_string(),
+        "PSYCHE_NATIVE_CONTAINER=1".to_string(),
+    ]);
+    args
+}
+
 fn native_launch_command(request: &NativeSessionCreate) -> Result<(String, Vec<String>), String> {
     if acceptance::active() && !matches!(request.launch_kind, NativeLaunchKind::Shell) {
         return Err("acceptance profile permits only explicit local shell sessions".into());
@@ -3672,28 +3702,7 @@ fn native_launch_command(request: &NativeSessionCreate) -> Result<(String, Vec<S
                 )
             }
         };
-        let mut args = vec![
-            "-u".to_string(),
-            "TMUX".to_string(),
-            "-u".to_string(),
-            "npm_config_prefix".to_string(),
-            "-u".to_string(),
-            "NPM_CONFIG_PREFIX".to_string(),
-            "-u".to_string(),
-            "PREFIX".to_string(),
-            format!("PATH={}", platform::augmented_path().to_string_lossy()),
-            "TERM=xterm-256color".to_string(),
-            "COLORTERM=truecolor".to_string(),
-            "PSYCHE_TAURI=1".to_string(),
-            "PSYCHE_NATIVE_CONTAINER=1".to_string(),
-        ];
-        if matches!(
-            request.launch_kind,
-            NativeLaunchKind::CovenCode | NativeLaunchKind::CovenAttach
-        ) {
-            args.push("-u".to_string());
-            args.push(COVEN_SESSION_SOURCE.to_string());
-        }
+        let mut args = native_launch_env_args(&request.launch_kind);
         if matches!(request.launch_kind, NativeLaunchKind::Psyche) {
             let home = environment
                 .home
@@ -6739,6 +6748,21 @@ pub(crate) mod workspace_panel_tests {
             legacy.get_env(COVEN_SESSION_SOURCE),
             Some(std::ffi::OsStr::new("inherited"))
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn native_coven_env_runs_the_command_with_session_source_unset() {
+        for kind in [NativeLaunchKind::CovenCode, NativeLaunchKind::CovenAttach] {
+            let status = std::process::Command::new("/usr/bin/env")
+                .env(COVEN_SESSION_SOURCE, "inherited")
+                .env("TMUX", "inherited")
+                .args(native_launch_env_args(&kind))
+                .args(["/bin/sh", "-c", r#"test -z "${COVEN_SESSION_SOURCE+x}" && test -z "${TMUX+x}" && test "$PSYCHE_NATIVE_CONTAINER" = 1"#])
+                .status()
+                .expect("run the native launch environment");
+            assert!(status.success(), "{kind:?} command failed with {status}");
+        }
     }
 
     #[test]
