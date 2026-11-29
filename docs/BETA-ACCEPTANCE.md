@@ -14,6 +14,12 @@ validator checks shape and consistency; it observes nothing. Source tests,
 the recovery harness, and a fake-agent run are not observations of the
 candidate.
 
+## Packaged observations from 22 November 2026
+
+The Apple silicon operator manifest for `rc-4ed92de5903a` records 20 successful cases, three failures and two gaps. G1 installation and G4 upgrade and rollback succeeded. G2.4 failed during adapter discovery. G3.4 and G3.5 lost the workspace selection across restart under full or unwritable storage, while preserving the user repository. G2.7 still needs a disposable remote for the pull request flow. G3.2 still needs an interrupted Git operation initiated from the cockpit. All 25 Intel rows remain pending.
+
+The retained manifest cross-checks against the candidate provenance and checksums. Its operator and sanitization attestations remain outstanding. On the replacement candidate, identify the new source and artifact digests, repeat the affected cases and run a smoke pass. Record fresh observations in the replacement manifest.
+
 ## What you need before you start
 
 1. **A candidate.** One run of the non-publishing
