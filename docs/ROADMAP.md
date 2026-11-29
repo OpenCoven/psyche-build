@@ -100,6 +100,10 @@ All existing and future dated records default to reference material under the
 [classification policy](./superpowers/README.md). The live PR list supersedes
 the dated inventory below.
 
+## Contributor documentation follow-through
+
+Contributors can now choose validation commands and reporting routes from the guide, find owning code and policy through the repository map, and follow document links in the four issue forms. #564 remains open on the Docs train for @BunsDev’s ownership and cleanup decisions. Packaged macOS beta acceptance continues under #555. [Integrated source](https://github.com/OpenCoven/psyche-build/commit/3052d21ae610470342fa2135c4c930671f9d6b1c) · [Remaining decisions](./POST-RELEASE-EXECUTION.md#contributor-documentation-follow-through) · [Beta operator gate](https://github.com/OpenCoven/psyche-build/issues/555)
+
 ## Current support state
 
 The detailed claim contract lives in [SUPPORT-MATRIX.md](./SUPPORT-MATRIX.md).
