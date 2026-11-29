@@ -51,6 +51,8 @@ and evidence. #435 is P1 under #200. The initially observed proposal #450 no
 longer resolves in GitHub at the pre-publication refresh; no replacement, remote
 assignment, integration commitment, or P0/P1 prerequisite is claimed.
 
+The next #555 operator pass needs a packaged candidate containing the desktop fixes tracked in PR #607. Repeat adapter discovery and workspace recovery under storage failure, then exercise the remaining Git cases on disposable projects. [Packaged observations](./BETA-ACCEPTANCE.md#packaged-observations-from-22-november-2026)
+
 ## macOS-first rollout focus
 
 The nearest release is the **macOS public beta**
