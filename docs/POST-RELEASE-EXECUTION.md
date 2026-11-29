@@ -102,6 +102,14 @@ Existing and future dated plans/specs default to reference material under the
 [classification policy](./superpowers/README.md). No standing umbrella issue
 is needed to duplicate those controls.
 
+## Contributor documentation follow-through
+
+The contributor guide and PR template identify validation commands and reporting routes. The repository map points to owning code and policy, its checker reports broken reference targets by file and line, and the four issue forms link to canonical documents. Four delivered sections already moved to the November history record. [Map repair](https://github.com/OpenCoven/psyche-build/pull/571) · [Support guidance](https://github.com/OpenCoven/psyche-build/pull/572) · [History move](https://github.com/OpenCoven/psyche-build/pull/575) · [Contributor guide](https://github.com/OpenCoven/psyche-build/pull/595) · [Agent routing](https://github.com/OpenCoven/psyche-build/pull/597) · [Issue forms](https://github.com/OpenCoven/psyche-build/pull/598)
+
+Keep the current fast gate. A clean clone of `4ed92de5` with a fresh pnpm store took 26.48 seconds for bootstrap and 41.95 seconds for the sequential fast gate, excluding clone transport. [Timing evidence](https://github.com/OpenCoven/psyche-build/pull/595)
+
+@BunsDev owns the remaining decisions on explicit CODEOWNERS coverage for `release/` and `src/daemon/`, the three stale workflow registrations, the `script/` helper path, a possible split of the recovery-harness documentation, and a parent outcome or standing-maintenance disposition. The two historical acceptance branches and the post-merge roadmap and iOS tips also need an owner decision. #473 owns the three historical Beads branches and the Dolt data ref. Removing the resume filter requires retiring the lock ref first and reviewing the product change separately. Keep #564 open until the owner records the decisions and evidence. [Issue and branch inventory](https://github.com/OpenCoven/psyche-build/issues/564) · [Beads retirement](https://github.com/OpenCoven/psyche-build/issues/473)
+
 ## Operating premise
 
 Psyche Build `v0.0.1` for macOS is released and supported. The immutable
