@@ -33,6 +33,8 @@ objective is to earn repeatable operator acceptance and recovery for that
 supported surface before expanding the product. The contributor floor is
 delivered. iOS and OpenCoven convergence remain separate, deferred trains.
 
+The macOS beta remains open at #555. Candidate `rc-4ed92de5903a` has three recorded Apple silicon failures, two gaps and a pending Intel pass. [Packaged observations](./BETA-ACCEPTANCE.md#packaged-observations-from-22-november-2026)
+
 ## macOS-first rollout focus
 
 The nearest release is the **macOS public beta**
