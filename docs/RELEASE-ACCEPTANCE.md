@@ -11,6 +11,8 @@
 **Support contract:** [SUPPORT-MATRIX.md](./SUPPORT-MATRIX.md)  
 **Execution order:** [POST-RELEASE-EXECUTION.md](./POST-RELEASE-EXECUTION.md)
 
+For the macOS beta, the current operator record covers candidate `rc-4ed92de5903a`. Preserve its failed and unobserved rows when starting the replacement candidate manifest. [Packaged observations](./BETA-ACCEPTANCE.md#packaged-observations-from-22-november-2026)
+
 This document defines the evidence required to call a Psyche Build release
 supported. It complements the mechanical [release runbook](./RELEASE.md): the
 runbook explains how to publish; this file distinguishes what has already been
