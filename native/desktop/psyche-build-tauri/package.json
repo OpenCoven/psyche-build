@@ -28,7 +28,7 @@
     "@codemirror/view": "6.44.2",
     "@lezer/highlight": "1.2.5",
     "@opencoven/psyche-vim-core": "workspace:*",
-    "@tauri-apps/plugin-clipboard-manager": "^2.5.0",
+    "@tauri-apps/plugin-clipboard-manager": "2.3.2",
     "codemirror": "6.0.2"
   },
   "devDependencies": {
