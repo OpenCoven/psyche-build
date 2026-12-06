@@ -33,6 +33,8 @@ objective is to earn repeatable operator acceptance and recovery for that
 supported surface before expanding the product. The contributor floor is
 delivered. iOS and OpenCoven convergence remain separate, deferred trains.
 
+The macOS beta remains open at #555. Candidate `rc-4ed92de5903a` has three recorded Apple silicon failures, two gaps and a pending Intel pass. [Packaged observations](./BETA-ACCEPTANCE.md#packaged-observations-from-22-november-2026)
+
 ## macOS-first rollout focus
 
 The nearest release is the **macOS public beta**
@@ -97,6 +99,10 @@ This proves control state, not packaged operator acceptance.
 All existing and future dated records default to reference material under the
 [classification policy](./superpowers/README.md). The live PR list supersedes
 the dated inventory below.
+
+## Contributor documentation follow-through
+
+Contributors can now choose validation commands and reporting routes from the guide, find owning code and policy through the repository map, and follow document links in the four issue forms. #564 remains open on the Docs train for @BunsDev’s ownership and cleanup decisions. Packaged macOS beta acceptance continues under #555. [Integrated source](https://github.com/OpenCoven/psyche-build/commit/3052d21ae610470342fa2135c4c930671f9d6b1c) · [Remaining decisions](./POST-RELEASE-EXECUTION.md#contributor-documentation-follow-through) · [Beta operator gate](https://github.com/OpenCoven/psyche-build/issues/555)
 
 ## Current support state
 
@@ -566,23 +572,9 @@ explicit harness/operator recovery marker. It includes a successful clean
 cleanup control and does not claim mid-Git interruption, automatic crash
 reconciliation, or packaged acceptance.
 
-The merged support-bundle v1 contract is versioned, deterministic, bounded by
-time, count, record, and total size, cancellable, and redacts by default. PR
-#462 gave it a production CLI and bounded persistence, and PR #467 added
-lifecycle and updater collectors. Provider, graphics, receipt and terminal
-collectors and any UI remain absent, and a CLI-collected bundle is always
-`unverified` because it holds no control-plane authority.
+The support-bundle v1 contract is versioned, deterministic, bounded by time, count, record and total size, cancellable, and redacts by default. PRs #462/#467/#483 delivered the CLI, bounded persistence and existing collectors. #476 adds the application Help action through the same pipeline, native WebView-engine/updater/pane-count projections and explicit omissions for unavailable authoritative receipts and all terminal content. Both CLI and application snapshots remain unverified; packaged observation and production release acceptance are separate gates. See [Support bundle v1](./SUPPORT-BUNDLE-V1.md#application-help-action).
 
-#199 closed on 2026-09-16; #475 and #476 own what remains. The harness covers the failure classes reachable without a
-running application, including the unavailable-provider routing and detection
-boundary and the replaced-tmux-identity rebinding boundary; application
-upgrade recovery is deliberately uncovered and the support-bundle production
-surface is incomplete. Application restart is covered by the opt-in
-`pnpm recovery:restart` scenario rather than by the default harness, so it is
-observed on request and does not gate a required check. Those follow observed #474
-operator cases rather than being inferred, and only focused, safe portions of
-former PR #190 should be integrated where they materially improve the bounded
-contract.
+#199 closed on 2026-09-16; #475 and #476 own what remains. The harness covers the failure classes reachable without a running application, including the unavailable-provider routing and detection boundary and the replaced-tmux-identity rebinding boundary; application upgrade recovery is deliberately uncovered. Support-bundle creation is provided by the Help action described above, with exact-source/package evidence owned by #476; it does not establish #474 production acceptance. Application restart is covered by the opt-in `pnpm recovery:restart` scenario rather than by the default harness, so it is observed on request and does not gate a required check. Those follow observed #474 operator cases rather than being inferred, and only focused, safe portions of former PR #190 should be integrated where they materially improve the bounded contract.
 
 ## Stage 4 — contributor and security readiness (delivered)
 

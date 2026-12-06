@@ -51,6 +51,8 @@ and evidence. #435 is P1 under #200. The initially observed proposal #450 no
 longer resolves in GitHub at the pre-publication refresh; no replacement, remote
 assignment, integration commitment, or P0/P1 prerequisite is claimed.
 
+The next #555 operator pass needs a packaged candidate containing the desktop fixes tracked in PR #607. Repeat adapter discovery and workspace recovery under storage failure, then exercise the remaining Git cases on disposable projects. [Packaged observations](./BETA-ACCEPTANCE.md#packaged-observations-from-22-november-2026)
+
 ## macOS-first rollout focus
 
 The nearest release is the **macOS public beta**
@@ -99,6 +101,14 @@ live policy and source/mirror evidence.
 Existing and future dated plans/specs default to reference material under the
 [classification policy](./superpowers/README.md). No standing umbrella issue
 is needed to duplicate those controls.
+
+## Contributor documentation follow-through
+
+The contributor guide and PR template identify validation commands and reporting routes. The repository map points to owning code and policy, its checker reports broken reference targets by file and line, and the four issue forms link to canonical documents. Four delivered sections already moved to the November history record. [Map repair](https://github.com/OpenCoven/psyche-build/pull/571) · [Support guidance](https://github.com/OpenCoven/psyche-build/pull/572) · [History move](https://github.com/OpenCoven/psyche-build/pull/575) · [Contributor guide](https://github.com/OpenCoven/psyche-build/pull/595) · [Agent routing](https://github.com/OpenCoven/psyche-build/pull/597) · [Issue forms](https://github.com/OpenCoven/psyche-build/pull/598)
+
+Keep the current fast gate. A clean clone of `4ed92de5` with a fresh pnpm store took 26.48 seconds for bootstrap and 41.95 seconds for the sequential fast gate, excluding clone transport. [Timing evidence](https://github.com/OpenCoven/psyche-build/pull/595)
+
+@BunsDev owns the remaining decisions on explicit CODEOWNERS coverage for `release/` and `src/daemon/`, the three stale workflow registrations, the `script/` helper path, a possible split of the recovery-harness documentation, and a parent outcome or standing-maintenance disposition. The two historical acceptance branches and the post-merge roadmap and iOS tips also need an owner decision. #473 owns the three historical Beads branches and the Dolt data ref. Removing the resume filter requires retiring the lock ref first and reviewing the product change separately. Keep #564 open until the owner records the decisions and evidence. [Issue and branch inventory](https://github.com/OpenCoven/psyche-build/issues/564) · [Beads retirement](https://github.com/OpenCoven/psyche-build/issues/473)
 
 ## Operating premise
 
@@ -357,21 +367,7 @@ through PRs #354-#359: twelve scenarios driving the real production paths, a
 Quality CI step that retains each run's report as a build artifact. Every
 invariant was proved load-bearing by reintroducing the defect it guards.
 
-The merged bundle contract is versioned, deterministic, bounded by
-time/count/record/total size, cancellable, and automatically redacts
-credentials, raw prompts, unrestricted terminal output, repository contents,
-environment variables, infrastructure details, and full user paths. It now has
-a first production surface: `psyche support-bundle` wires bounded collectors,
-writes a `0600` bundle under the project runtime directory with retention, and
-prints a redaction summary. See [SUPPORT-BUNDLE-V1.md](SUPPORT-BUNDLE-V1.md).
-That surface covers provenance, project identity, recovery state, pane
-lifecycle and updater state; PR #467 added the last two, both read from
-persisted state without starting a process or needing a running server.
-Provider, graphics, receipt and terminal collectors, and any UI, remain absent,
-and an operator-invoked bundle is always `unverified` because the CLI holds no
-control-plane authority. PR #281 delivered the
-debug-authorized rendering stress harness and PR #283 delivered visible pane
-recovery reporting under #199.
+The merged bundle contract is versioned, deterministic, bounded by time/count/record/total size, cancellable, and automatically redacts credentials, raw prompts, unrestricted terminal output, repository contents, environment variables, infrastructure details, and full user paths. It now has a first production surface: `psyche support-bundle` wires bounded collectors, writes a `0600` bundle under the project runtime directory with retention, and prints a redaction summary. See [SUPPORT-BUNDLE-V1.md](SUPPORT-BUNDLE-V1.md). That surface covers provenance, project identity, recovery state, pane lifecycle and updater state; PR #467 added the last two, both read from persisted state without starting a process or needing a running server. The installed-provider collector is delivered through #483. #476 adds Help → Create support bundle through the existing v1 pipeline, safe native projections and explicit receipt/terminal omissions; both CLI and app snapshots remain unverified, and exact-package observation remains distinct from source verification. This diagnostics outcome adds no beta prerequisite. PR #281 delivered the debug-authorized rendering stress harness and PR #283 delivered visible pane recovery reporting under #199.
 
 #475, #476, and #474 now own the observed operator cases the harness cannot supply —
 application restart and upgrade recovery across two real installed builds —
