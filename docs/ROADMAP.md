@@ -33,6 +33,8 @@ objective is to earn repeatable operator acceptance and recovery for that
 supported surface before expanding the product. The contributor floor is
 delivered. iOS and OpenCoven convergence remain separate, deferred trains.
 
+The macOS beta remains open at #555. Candidate `rc-4ed92de5903a` has three recorded Apple silicon failures, two gaps and a pending Intel pass. [Packaged observations](./BETA-ACCEPTANCE.md#packaged-observations-from-22-november-2026)
+
 ## macOS-first rollout focus
 
 The nearest release is the **macOS public beta**
@@ -97,6 +99,10 @@ This proves control state, not packaged operator acceptance.
 All existing and future dated records default to reference material under the
 [classification policy](./superpowers/README.md). The live PR list supersedes
 the dated inventory below.
+
+## Contributor documentation follow-through
+
+Contributors can now choose validation commands and reporting routes from the guide, find owning code and policy through the repository map, and follow document links in the four issue forms. #564 remains open on the Docs train for @BunsDev’s ownership and cleanup decisions. Packaged macOS beta acceptance continues under #555. [Integrated source](https://github.com/OpenCoven/psyche-build/commit/3052d21ae610470342fa2135c4c930671f9d6b1c) · [Remaining decisions](./POST-RELEASE-EXECUTION.md#contributor-documentation-follow-through) · [Beta operator gate](https://github.com/OpenCoven/psyche-build/issues/555)
 
 ## Current support state
 
