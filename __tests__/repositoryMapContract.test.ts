@@ -1,11 +1,19 @@
-import { readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { fromMarkdown } from 'mdast-util-from-markdown';
 import { describe, expect, it } from 'vitest';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const read = (path: string) => readFileSync(resolve(root, path), 'utf8');
 const map = read('docs/REPOSITORY-MAP.md');
+
+interface MarkdownNode {
+  children?: MarkdownNode[];
+  url?: string;
+  position?: { start: { line: number } };
+}
 
 describe('contributor repository map', () => {
   it('routes contributors to the current authority contracts', () => {
@@ -38,6 +46,11 @@ describe('contributor repository map', () => {
       'docs/',
       '__tests__/',
       'agent/',
+      'script/',
+      'release/',
+      'packages/vim-core/',
+      'frontend/',
+      'docs/superpowers/',
     ]) {
       expect(map, `repository map should classify ${path}`).toContain(path);
     }
@@ -64,5 +77,35 @@ describe('contributor repository map', () => {
     ]) {
       expect(map).toContain(phrase);
     }
+  });
+
+  it('keeps relative file links in tracked root and top-level docs resolvable', () => {
+    const brokenLinks: string[] = [];
+
+    const files = execFileSync('git', ['ls-files', '-z', '--', '*.md'], {
+      cwd: root,
+      encoding: 'utf8',
+    }).split('\0').filter((file) => /^(?:docs\/)?[^/]+\.md$/.test(file));
+
+    expect(files.length).toBeGreaterThan(20);
+
+    for (const file of files) {
+      const markdown = fromMarkdown(readFileSync(join(root, file), 'utf8'));
+      const nodes: MarkdownNode[] = [markdown];
+      while (nodes.length > 0) {
+        const node = nodes.pop()!;
+        if (node.children) nodes.push(...node.children);
+        if (!node.url) continue;
+
+        const url = node.url;
+        if (/^(?:[a-z][a-z\d+.-]*:|\/|#)/i.test(url)) continue;
+        const target = url.split(/[?#]/, 1)[0];
+        if (target && !existsSync(resolve(root, dirname(file), decodeURIComponent(target)))) {
+          brokenLinks.push(`${file}:${node.position?.start.line}: ${url}`);
+        }
+      }
+    }
+
+    expect(brokenLinks).toEqual([]);
   });
 });

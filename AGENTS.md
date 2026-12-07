@@ -25,21 +25,37 @@ Psyche Build does **not** own the durable OpenCoven identity or orchestration pr
 
 GitHub Issues and the Psyche Build Project (#11) are the only planning store; there is no generated mirror. Follow [Tracking work](docs/TRACKER.md): outcomes close by hand with an evidence comment, and a PR references an outcome with `Refs #N`, never a closing keyword. Beads was retired under [#473](https://github.com/OpenCoven/psyche-build/issues/473); do not run `bd` against this repository.
 
+## Finding the current work
+
+The nearest release and its work items are a milestone, not a document. Do not
+infer the active work from dated plans.
+
+```bash
+gh issue list --milestone "macOS public beta" --search "-label:parked -label:owner-action"
+gh api repos/OpenCoven/psyche-build/issues/<N>/dependencies/blocked_by --jq '.[] | "#\(.number) \(.state) \(.title)"'
+```
+
+- Start only an open issue with no open `blocked_by` entry, and read its parent
+  outcome for the exit gate.
+- `parked` means off the active path: do not start it without explicit owner
+  direction. `owner-action` means the next step needs the owner's credentials,
+  settings access, people, or publication authority: prepare, do not perform.
+- Check for an existing open PR on the issue before starting a competing one.
+- [Tracking work](docs/TRACKER.md#finding-work) has the full query set and the
+  label and milestone vocabulary.
+
 ## Canonical routing
 
-Read only the documents needed for the change, but start here rather than reconstructing policy from historical plans:
+Use the [repository map](docs/REPOSITORY-MAP.md#change-routing) to find the owning code, constraints, and checks for your change.
 
-- [Post-release execution](docs/POST-RELEASE-EXECUTION.md) — current sequencing, concurrency, merge, and closure gates.
-- [Roadmap](docs/ROADMAP.md) — current outcome and support-policy snapshot.
-- [Support matrix](docs/SUPPORT-MATRIX.md) — what is supported, planned, compile-only, or unavailable.
-- [Control plane](docs/CONTROL-PLANE.md) — authority, actions, approvals, and receipts.
-- [Agent surface control](docs/AGENT-SURFACE-CONTROL.md) — bounded agent-facing control surfaces.
-- [Bridge security](docs/BRIDGE-SECURITY.md) — authentication, scope, transport, and failure boundaries.
-- [Release acceptance](docs/RELEASE-ACCEPTANCE.md) — evidence required for release and support claims.
-- [Contributing](CONTRIBUTING.md) — contributor workflow and platform prerequisites.
-- [Tracking work](docs/TRACKER.md) — issues, sub-issues, Project fields, and closure rules.
+| Task | Start here |
+| --- | --- |
+| Find or resume an issue | [Tracking work](docs/TRACKER.md#finding-work) and the live issue or PR |
+| Set up a checkout or run checks | [Contributing](CONTRIBUTING.md) |
+| Change delivery order or acceptance gates | [Roadmap](docs/ROADMAP.md#macos-first-rollout-focus) and [Post-release execution](docs/POST-RELEASE-EXECUTION.md) |
+| Change a support claim or qualify a release | [Support matrix](docs/SUPPORT-MATRIX.md) and [Release acceptance](docs/RELEASE-ACCEPTANCE.md) |
 
-Dated files under `docs/superpowers/` are design history unless the current roadmap explicitly marks one active.
+For architecture and security, follow the links for the affected surface in the repository map. Use the [plan classification](docs/superpowers/README.md) when consulting dated designs and plans.
 
 ## Deterministic entrypoints
 
