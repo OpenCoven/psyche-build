@@ -392,7 +392,12 @@ class Psyche {
       }
 
       try {
-        execSync(`tmux has-session -t ${this.sessionName} 2>/dev/null`, { stdio: 'pipe' });
+        const hasSessionResult = spawnSync('tmux', ['has-session', '-t', this.sessionName], {
+          stdio: 'pipe',
+        });
+        if (hasSessionResult.status !== 0) {
+          throw new Error('tmux session not found');
+        }
         sessionExists = true;
       } catch {
         sessionExists = false;
