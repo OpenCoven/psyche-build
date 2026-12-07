@@ -9,6 +9,17 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+pub(crate) fn sha256_hex(data: &[u8]) -> String {
+    let digest = Sha256::digest(data);
+    let mut encoded = String::with_capacity(digest.len() * 2);
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    for byte in digest {
+        encoded.push(char::from(HEX[usize::from(byte >> 4)]));
+        encoded.push(char::from(HEX[usize::from(byte & 0x0f)]));
+    }
+    encoded
+}
+
 struct Link {
     parent: File,
     name: CString,
@@ -409,7 +420,7 @@ pub(crate) fn persist(
         return Err("write_failed".into());
     }
     let value: serde_json::Value = serde_json::from_str(serialized).map_err(|_| "write_failed")?;
-    let digest = format!("{:x}", Sha256::digest(serialized.as_bytes()));
+    let digest = sha256_hex(serialized.as_bytes());
     if value.get("schema").and_then(|value| value.as_str()) != Some("psyche.diagnostics/v1")
         || !filename.ends_with(&format!("-{}.json", &digest[..12]))
     {
@@ -597,7 +608,7 @@ mod tests {
         let mut latest = String::new();
         for index in 0..13 {
             let serialized = serde_json::json!({ "schema": "psyche.diagnostics/v1", "status": "partial", "fixture": index }).to_string();
-            let digest = format!("{:x}", Sha256::digest(serialized.as_bytes()));
+            let digest = sha256_hex(serialized.as_bytes());
             let filename = format!(
                 "psyche-support-20261116T0000{index:02}Z-{}.json",
                 &digest[..12]
