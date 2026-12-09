@@ -95,6 +95,8 @@ describe('pull request CI workflow contract', () => {
     expect(changes).toContain(
       'HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}',
     );
+    expect(changes).toContain('MERGE_GROUP_BASE_REF: ${{ github.event.merge_group.base_ref }}');
+    expect(changes).toContain('fetch-depth: 0');
   });
 
   it('keeps macOS runners for the jobs that need macOS', () => {
@@ -114,11 +116,20 @@ describe('pull request CI workflow contract', () => {
   });
 
   it('cancels a superseded run in every pull request workflow that uses macOS', () => {
-    for (const file of ['contributor-acceptance.yml', 'psyche-lifecycle.yml', 'psyche-receipt-binding.yml']) {
+    for (const file of ['psyche-lifecycle.yml', 'psyche-receipt-binding.yml']) {
       const source = readFileSync(path.resolve('.github/workflows', file), 'utf8');
       expect(source, file).toContain('macos-15');
+      expect(source, file).toMatch(/^on:\n  pull_request:\n/m);
+      expect(source, file).not.toContain('workflow_dispatch');
       expect(source, file).toMatch(/^concurrency:\n  group: [a-z-]+-\$\{\{ github\.ref \}\}\n  cancel-in-progress: true$/m);
     }
+    // A manual Contributor Acceptance run may be retained evidence, so only a
+    // pull request run is ever cancelled, and a manual run has its own group.
+    const acceptance = readFileSync(path.resolve('.github/workflows/contributor-acceptance.yml'), 'utf8');
+    expect(acceptance).toContain('macos-15');
+    expect(acceptance).toMatch(
+      /^concurrency:\n  group: contributor-acceptance-\$\{\{ github\.event_name \}\}-\$\{\{ github\.ref \}\}\n  cancel-in-progress: \$\{\{ github\.event_name == 'pull_request' \}\}$/m,
+    );
   });
 
   it('does not trigger CI or release workflows for the retired sync lock branch', () => {
@@ -397,18 +408,30 @@ describe('security and supply-chain baseline contract', () => {
     expect(workflow).toMatch(
       /    permissions:\n      actions: read\n      contents: read\n      security-events: write\n/,
     );
-    expect(workflow.match(/security-events: write/g) ?? []).toHaveLength(1);
+    // Exactly the two analysis jobs (Linux languages, and weekly Swift) may
+    // upload, each through the same least-privilege job block.
+    const jobPermissions = /    permissions:\n      actions: read\n      contents: read\n      security-events: write\n/g;
+    expect(workflow.match(/security-events: write/g) ?? []).toHaveLength(2);
+    expect(workflow.match(jobPermissions) ?? []).toHaveLength(2);
+    expect(workflowJobSource(workflow, 'analyze')).toMatch(jobPermissions);
+    expect(workflowJobSource(workflow, 'analyze-swift')).toMatch(jobPermissions);
     expect(workflow).not.toMatch(/: write-all|contents: write|pull-requests: write/);
-    // Workflows, TypeScript and Rust, all on Linux. Swift would need a macOS
-    // runner on every pull request; Python and Ruby here are two test fixtures.
-    expect(workflow).toContain('- language: actions');
-    expect(workflow).toContain('- language: javascript-typescript');
-    expect(workflow).toContain('- language: rust');
-    expect(workflow.match(/build-mode: none/g) ?? []).toHaveLength(3);
-    expect(workflow).not.toContain('language: swift');
-    expect(workflow).not.toMatch(/language: (?:python|ruby)/);
-    expect(workflow).toContain('runs-on: ubuntu-24.04');
-    expect(workflow).not.toContain('macos');
+    // Every language with source here is scanned. The build-free ones run on
+    // Linux for every pull request; Swift needs a macOS runner and a build, so
+    // it runs weekly and on demand and never holds a macOS runner for a PR.
+    for (const language of ['actions', 'javascript-typescript', 'python', 'ruby', 'rust']) {
+      expect(workflow).toContain(`- language: ${language}\n            build-mode: none`);
+    }
+    expect(workflow.match(/build-mode: none/g) ?? []).toHaveLength(5);
+    expect(workflowJobSource(workflow, 'analyze')).toContain('runs-on: ubuntu-24.04');
+    const swift = workflowJobSource(workflow, 'analyze-swift');
+    expect(swift).toContain(
+      "if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'",
+    );
+    expect(swift).toContain('runs-on: macos-15');
+    expect(swift).toContain('languages: swift');
+    expect(swift).toContain('category: "/language:swift"');
+    expect(workflow).toMatch(/^  workflow_dispatch:$/m);
     expect(workflow).toContain('cancel-in-progress: true');
     expect(workflow).toMatch(/timeout-minutes: \d+/);
     expect(workflow).toContain('persist-credentials: false');

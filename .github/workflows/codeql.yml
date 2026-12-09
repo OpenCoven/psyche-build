@@ -7,6 +7,7 @@ on:
     branches: [main]
   schedule:
     - cron: "27 4 * * 1"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -32,6 +33,10 @@ jobs:
             build-mode: none
           - language: javascript-typescript
             build-mode: none
+          - language: python
+            build-mode: none
+          - language: ruby
+            build-mode: none
           - language: rust
             build-mode: none
     steps:
@@ -50,3 +55,34 @@ jobs:
         uses: github/codeql-action/analyze@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
         with:
           category: "/language:${{ matrix.language }}"
+
+  # Swift needs a macOS runner and a build, and the organization has few macOS
+  # runners, so the iOS sources are scanned weekly and on demand, not on every
+  # pull request.
+  analyze-swift:
+    name: Analyze (swift)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: macos-15
+    timeout-minutes: 60
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
+    steps:
+      - name: Checkout without persisted credentials
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        with:
+          languages: swift
+          build-mode: autobuild
+
+      - name: Perform CodeQL analysis
+        uses: github/codeql-action/analyze@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        with:
+          category: "/language:swift"

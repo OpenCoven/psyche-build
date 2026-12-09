@@ -34,6 +34,7 @@ function classify(
   baseSha: string,
   headSha: string,
   eventName: 'pull_request' | 'push' | 'merge_group',
+  extraEnv: Record<string, string> = {},
 ): Record<string, string> {
   const output = join(cwd, 'github-output.txt');
   execFileSync('bash', [classifier], {
@@ -44,6 +45,7 @@ function classify(
       HEAD_SHA: headSha,
       GITHUB_EVENT_NAME: eventName,
       GITHUB_OUTPUT: output,
+      ...extraEnv,
     },
   });
   return Object.fromEntries(
@@ -154,18 +156,44 @@ describe('CI change classifier', () => {
     }
   });
 
-  it('classifies a merge group by the change between its base and head', () => {
+  it('classifies a merge group against the target branch, covering the groups queued ahead of it', () => {
     const cwd = createRepository();
-    const base = git(cwd, 'rev-parse', 'HEAD');
+    git(cwd, 'branch', '--move', 'main');
+    git(cwd, 'remote', 'add', 'origin', cwd);
+    git(cwd, 'checkout', '--quiet', '--detach');
+    // The first queued pull request changes iOS; the second only README.
+    // GitHub may report the second group's base as the first group's head.
     mkdirSync(join(cwd, 'native/ios'), { recursive: true });
     writeFileSync(join(cwd, 'native/ios/Feature.swift'), 'struct Feature {}\n');
-    const head = commitAll(cwd, 'queued iOS change');
+    const firstGroup = commitAll(cwd, 'queued iOS change');
+    writeFileSync(join(cwd, 'README.md'), 'queued docs change\n');
+    const secondGroup = commitAll(cwd, 'queued docs change');
 
-    expect(classify(cwd, base, head, 'merge_group')).toEqual({
+    expect(
+      classify(cwd, firstGroup, secondGroup, 'merge_group', {
+        MERGE_GROUP_BASE_REF: 'refs/heads/main',
+      }),
+    ).toEqual({
       desktop: 'false',
       ios: 'true',
       typescript: 'true',
     });
+  });
+
+  it('fails open for a merge group whose target branch cannot be resolved', () => {
+    const cwd = createRepository();
+    git(cwd, 'remote', 'add', 'origin', cwd);
+    const base = git(cwd, 'rev-parse', 'HEAD');
+    writeFileSync(join(cwd, 'README.md'), 'queued docs change\n');
+    const head = commitAll(cwd, 'queued docs change');
+
+    for (const ref of ['', 'refs/heads/missing', 'main; echo injected']) {
+      expect(classify(cwd, base, head, 'merge_group', { MERGE_GROUP_BASE_REF: ref })).toEqual({
+        desktop: 'true',
+        ios: 'true',
+        typescript: 'true',
+      });
+    }
   });
 
   it('fails open when the classifier itself changes', () => {
