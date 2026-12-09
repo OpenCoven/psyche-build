@@ -61,6 +61,9 @@ describe('bridge security documentation truthfulness', () => {
     assert.match(security, /`CLIENT_ERROR_MESSAGE_MAX_CHARS`/);
     assert.match(security, /It never sends `String\(err\)` or\s+`err\.message` of an error whose wording it does not own/);
     assert.match(security, /The host log gets the class of the failure, not its text/);
+    assert.match(security, /A kind is also written whenever its last\s+entry is a minute old/);
+    assert.match(security, /A transport error on the listener is still logged with the message `ws` or\s+Node gave it/);
+    assert.match(security, /It is honoured\s+on the ritual launch path only/);
     assert.match(security, /Text inside successful answers is not filtered/);
     assert.match(security, /is\s+not yet logged on the host/);
     assert.match(security, /loopback daemon and the canonical control socket have their own error\s+paths/);

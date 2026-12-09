@@ -6,9 +6,9 @@ import type { BridgeError } from "./wireProtocol.js";
  * A client is told a code and a message the bridge wrote. Text raised by a
  * provider, an executor, the file system or a child process can carry
  * absolute paths and tool output, so it is replaced here by a fixed message
- * and the failure is noted in the host's log by class only. This holds for authenticated clients too: a paired
- * phone has no use for the host's file layout, and the text is shown to its
- * user as is.
+ * and the failure is noted in the host's log by class only. This holds for
+ * authenticated clients too: a paired phone has no use for the host's file
+ * layout, and the text is shown to its user as is.
  *
  * Peers that have not authenticated get the stricter `PRE_AUTH_ERRORS`.
  */
@@ -85,11 +85,17 @@ export class ClientVisibleError extends Error {
 }
 
 const CLASS_NAME = /^[A-Za-z][A-Za-z0-9]{0,39}$/;
-const ERRNO_NAME = /^[A-Z][A-Z0-9_]{0,31}$/;
+/** `ENOENT`, `EACCES`… and Node's `ERR_…` codes. Not any upper-case string. */
+const ERRNO_NAME = /^(E[A-Z0-9]{1,31}|ERR_[A-Z0-9_]{1,28})$/;
 
 /**
  * Classify a caught value for the host's own log: the error's class name and,
  * if it has one, its errno name. Nothing else it carries.
+ *
+ * Both are checked for shape, not against a list: a name of up to 40 letters
+ * and digits, and a code that looks like an errno or a Node error code. An
+ * error whose author put something else in those two fields in that shape
+ * would have it logged.
  *
  * A message or a stack from a provider can hold private paths and tool
  * output, and the log is shown in the cockpit and can be copied out of it. So

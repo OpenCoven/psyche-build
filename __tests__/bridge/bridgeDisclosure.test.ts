@@ -7,6 +7,7 @@ import { PairingFlow } from "../../src/services/bridge/PairingFlow";
 import { PROTOCOL_VERSION, LEGACY_PROTOCOL_VERSION } from "../../src/services/bridge/wireProtocol";
 import { WORKSPACE_SNAPSHOT_FIXTURE } from "../../protocol-fixtures/fixtures";
 import { LogService } from "../../src/services/LogService";
+import { Session } from "../../src/services/bridge/Session";
 
 /**
  * What the LAN bridge tells a peer, over a real TLS WebSocket.
@@ -699,5 +700,115 @@ describe("LAN bridge: what an authenticated client is told when a request fails"
     } finally {
       process.off("unhandledRejection", onRejection);
     }
+  });
+
+  it("writes a kind again once its last entry is a minute old, however many came before", async () => {
+    const log = spyOnErrorLog();
+    let now = 1_000_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const { daemon } = startDaemon({
+      paneProvider: () => { throw hostError(`unreadable ${HOST_DETAIL}`); },
+    });
+    const { port } = await daemon.start();
+    const client = await connectAuthenticated(port);
+    const fail = async (times: number) => {
+      for (let i = 0; i < times; i += 1) client.send({ type: "listPanes", payload: {} });
+      await client.settle();
+    };
+
+    await fail(5);
+    expect(log).toHaveBeenCalledTimes(3);
+    now += 59_000;
+    await fail(1);
+    expect(log).toHaveBeenCalledTimes(3);
+    // The 7th is not a power of two. It is written because a minute has
+    // passed, and it is the only sign on the host that this happened.
+    now += 2_000;
+    await fail(1);
+    expect(log.mock.calls.at(-1)?.[0]).toBe("bridge request failed (Error); 7 such failures since start");
+    await fail(2);
+    expect(log.mock.calls.map((call) => call[0]).slice(3)).toEqual([
+      "bridge request failed (Error); 7 such failures since start",
+      "bridge request failed (Error); 8 such failures since start",
+    ]);
+  });
+
+  it("counts at most 64 kinds apart and names the rest together", async () => {
+    const log = spyOnErrorLog();
+    let kind = 0;
+    const { daemon } = startDaemon({
+      paneProvider: () => {
+        kind += 1;
+        throw Object.assign(hostError("x"), { name: `Kind${kind}` });
+      },
+    });
+    const { port } = await daemon.start();
+    const client = await connectAuthenticated(port);
+
+    for (let i = 0; i < 67; i += 1) client.send({ type: "listPanes", payload: {} });
+    await client.settle();
+
+    const entries = log.mock.calls.map((call) => String(call[0]));
+    expect(entries.slice(0, 64)).toEqual(
+      Array.from({ length: 64 }, (_, i) => `bridge request failed (Kind${i + 1})`),
+    );
+    // The 65th to 67th kinds share one count and are not named as themselves.
+    expect(entries.slice(64)).toEqual([
+      "bridge request failed (other kinds)",
+      "bridge request failed (other kinds); 2 such failures since start",
+    ]);
+  });
+
+  it("notes a failed workspace broadcast by class, with no message and no stack", async () => {
+    const log = spyOnErrorLog();
+    let fail = false;
+    const { daemon } = startDaemon({
+      workspaceProvider: () => {
+        if (fail) throw hostError(`cannot read ${HOST_DETAIL}`, "EIO");
+        return privateWorkspace();
+      },
+    });
+    const { port } = await daemon.start();
+    const client = await connectAuthenticated(port);
+
+    fail = true;
+    daemon.notifyWorkspaceChanged();
+    await vi.waitFor(() => expect(log).toHaveBeenCalled());
+    await client.settle();
+
+    expectLoggedByClassOnly(log, "bridge workspace change broadcast failed (Error, EIO)");
+    expectNoHostDetail(client);
+  });
+
+  it("answers the client before it writes the host log, on both protocol paths", async () => {
+    const order: string[] = [];
+    const send = Session.prototype.send;
+    vi.spyOn(Session.prototype, "send").mockImplementation(function (this: Session, message) {
+      if (message.type === "error" || (message.type === "control" && message.payload.type === "error")) {
+        order.push(`answer:${message.type}`);
+      }
+      return send.call(this, message);
+    });
+    vi.spyOn(LogService.getInstance(), "error").mockImplementation((message) => {
+      order.push(`log:${String(message)}`);
+    });
+    const { daemon } = startDaemon({
+      paneProvider: () => { throw hostError("provider failed"); },
+      workspaceProvider: async () => { throw hostError("workspace failed"); },
+    });
+    const { port } = await daemon.start();
+    const client = await connectAuthenticated(port);
+
+    client.send({ type: "listPanes", payload: {} });
+    await client.settle();
+    client.send({ type: "control", payload: { type: "workspace.snapshot", requestId: "snapshot-1" } });
+    await client.settle();
+
+    expect(order).toEqual([
+      "answer:error",
+      "log:bridge request failed (Error)",
+      "answer:control",
+      "log:bridge control request failed (Error)",
+    ]);
   });
 });
