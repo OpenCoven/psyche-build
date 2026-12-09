@@ -316,8 +316,21 @@ fn pty_start_blocking_with_launch(
     resolved_cwd.configure_command_cwd(&mut cmd)?;
     let child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
     drop(resolved_cwd);
-    let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
-    register_pty_client(app, thread_id, pending_start, pair, child, writer)
+    register_pty_client(app, thread_id, pending_start, pair, child, stock_pty_writer)
+}
+
+/// Creates the input writer for a PTY client. `register_pty_client` calls it
+/// only after the spawned process is under its termination guard, so a failure
+/// here never leaves that process running.
+type PtyWriterFactory =
+    fn(&dyn portable_pty::MasterPty) -> Result<Box<dyn Write + Send>, String>;
+
+/// portable-pty's own writer, for a process whose input should see end-of-file
+/// when the client goes away.
+fn stock_pty_writer(
+    master: &dyn portable_pty::MasterPty,
+) -> Result<Box<dyn Write + Send>, String> {
+    master.take_writer().map_err(|error| error.to_string())
 }
 
 /// The input writer for a `tmux attach` client.
@@ -344,7 +357,7 @@ pub(crate) fn attach_client_writer(
 pub(crate) fn attach_client_writer(
     master: &dyn portable_pty::MasterPty,
 ) -> Result<Box<dyn Write + Send>, String> {
-    master.take_writer().map_err(|error| error.to_string())
+    stock_pty_writer(master)
 }
 
 fn register_pty_client(
@@ -353,7 +366,7 @@ fn register_pty_client(
     pending_start: PendingPtyStart,
     pair: portable_pty::PtyPair,
     mut child: Box<dyn Child + Send + Sync>,
-    writer: Box<dyn Write + Send>,
+    take_writer: PtyWriterFactory,
 ) -> Result<PtyStartResult, String> {
     let spawn_time_unix_secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -364,6 +377,7 @@ fn register_pty_client(
         .map_err(|error| error.to_string())?;
     let mut spawn_guard = PtySpawnTerminationGuard::new(terminator.clone());
     let (mut reader, reader_cancellation) = prepare_pty_reader(pair.master.as_ref())?;
+    let writer = take_writer(pair.master.as_ref())?;
     let generation = pending_start.token.generation;
     let pump = OutputPump::new_with_generation(thread_id.clone(), generation)
         .map_err(|e| e.to_string())?;
@@ -530,6 +544,12 @@ fn pty_attach_blocking(
         .slave
         .spawn_command(command)
         .map_err(|error| error.to_string())?;
-    let writer = attach_client_writer(pair.master.as_ref())?;
-    register_pty_client(app, options.thread_id, pending_start, pair, child, writer)
+    register_pty_client(
+        app,
+        options.thread_id,
+        pending_start,
+        pair,
+        child,
+        attach_client_writer,
+    )
 }
