@@ -89,6 +89,45 @@ describe("TokenStore token comparison", () => {
     }
   });
 
+  it("tells apart strings that differ only in an unpaired surrogate", async () => {
+    // Possible only in a device file written by hand: issued tokens are hex.
+    // UTF-8 would turn each of these into the same replacement character.
+    const { TokenStore } = await import("../../src/services/bridge/TokenStore");
+    const tail = "synthetic-token-with-an-odd-first-character";
+    const stored = `\ufffd${tail}`;
+    await fs.mkdir(path.join(tmpHome, ".psyche", "bridge"), { recursive: true });
+    await fs.writeFile(path.join(tmpHome, ".psyche", "bridge", "devices.json"), JSON.stringify({
+      version: 1,
+      devices: [{ token: stored, clientId: "c", clientName: "odd", pairedAt: "x", lastSeenAt: "x" }],
+    }));
+    const store = new TokenStore();
+
+    expect((await store.validate(stored))?.clientName).toBe("odd");
+    expect(await store.validate(`\ud800${tail}`)).toBeNull();
+    expect(await store.validate(`\udfff${tail}`)).toBeNull();
+    expect(await store.revoke(`\ud800${tail}`)).toBe(false);
+  });
+
+  it("treats two records with one token as before: the first is found, both are revoked", async () => {
+    const { TokenStore } = await import("../../src/services/bridge/TokenStore");
+    const token = "synthetic-token-written-twice-by-hand-0001";
+    const record = (clientName: string) => ({ token, clientId: "c", clientName, pairedAt: "x", lastSeenAt: "x" });
+    await fs.mkdir(path.join(tmpHome, ".psyche", "bridge"), { recursive: true });
+    await fs.writeFile(path.join(tmpHome, ".psyche", "bridge", "devices.json"), JSON.stringify({
+      version: 1,
+      devices: [record("first"), record("second")],
+    }));
+    const store = new TokenStore();
+
+    expect((await store.validate(token))?.clientName).toBe("first");
+    await store.touch(token);
+    const [first, second] = await store.list();
+    expect(first.lastSeenAt).not.toBe("x");
+    expect(second.lastSeenAt).toBe("x");
+    expect(await store.revoke(token)).toBe(true);
+    expect(await store.list()).toEqual([]);
+  });
+
   it("finds the device to touch and to revoke the same way", async () => {
     const { store, devices } = await storeWithThreeDevices();
 
