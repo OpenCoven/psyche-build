@@ -3,6 +3,7 @@ import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import path from 'node:path';
 import { execFileSync, execSync } from 'node:child_process';
 import { readOrCreateToken, tokenFilePath } from './token.js';
+import { verifyLoopbackClient } from './loopbackOrigin.js';
 import {
   listPaneSurfaceBindings,
   listPanes,
@@ -390,10 +391,9 @@ export async function runDaemon(opts: Partial<DaemonOptions> = {}): Promise<void
     // send repeatedly to exhaust the daemon's heap. Control frames are JSON
     // plus base64 keystrokes; 1 MiB is well above any real request.
     maxPayload: MAX_CLIENT_FRAME_BYTES,
-    verifyClient: () => {
-      // Auth is enforced after the WebSocket upgrade (hello frame or Bearer header).
-      return true;
-    },
+    // Auth is enforced after the WebSocket upgrade (hello frame or Bearer
+    // header). Before it, a request from a browser is turned away.
+    verifyClient: verifyLoopbackClient,
   });
 
   // Without an 'error' listener the EventEmitter rethrows and the daemon dies.

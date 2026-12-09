@@ -187,6 +187,9 @@ Three distinct crash routes, all of which were reachable:
   unauthenticated peer can send repeatedly to exhaust the heap).
 - The legacy loopback daemon closes a connection that has not authenticated
   within `AUTH_DEADLINE_MS` (10 s). This is not a LAN bridge guarantee.
+- The canonical control socket closes a connection that has not authenticated
+  within `CONTROL_PRE_AUTH_DEADLINE_MS` (10 s), with `auth_timeout`. It does
+  not cap how many such connections are open at once.
 - The LAN `WSSListener` holds a connection that has not authenticated to the
   limits under [LAN bridge pre-authentication limits](#lan-bridge-pre-authentication-limits)
   below. They bound how many such connections exist and how long each lives.
@@ -505,9 +508,8 @@ What this rule does not cover:
   schedule of rule 8.
 - There is no command in the cockpit to reset the bridge identity or the device
   list. Recovery is by hand.
-- The legacy loopback daemon's token (`src/daemon/token.ts`) still creates a
-  new token after any read failure. That is the same fault on a different
-  credential and is tracked in #506.
+- The legacy loopback daemon's token had the same fault and is covered by
+  rule 11.
 - Only the shape of the device list is checked. Its contents are not signed,
   so anything that can write the file can add a device.
 
@@ -562,6 +564,78 @@ What this rule does not cover:
   title and launching a ritual are not deduplicated.
 - The canonical control socket keeps its own idempotency records, scoped as
   [Control Plane](CONTROL-PLANE.md) describes. This rule does not touch them.
+
+### 11. The local listeners before authentication
+
+The loopback daemon and the canonical control socket can be reached only from
+this machine. Four things about them before anyone has authenticated were
+looser than they needed to be.
+
+**The loopback WebSocket took upgrade requests from browsers.** Its
+`verifyClient` returned `true` for everything. The token still decided who was
+authenticated, but a web page open in the user's browser could reach the
+listener, hold connections and try tokens. `verifyLoopbackClient`
+(`src/daemon/loopbackOrigin.ts`) now answers 403 to any upgrade request that
+carries an `Origin` header, whatever its value: a browser always sends one, and
+the local tools this daemon is for do not. There is no list of allowed
+origins. A client that is a web page, or that sets `Origin` itself, can no
+longer connect; none in this repository does.
+
+**The loopback token was replaced after any read failure.** `readOrCreateToken`
+created a new token when the file could not be read, and when it was shorter
+than a token. Every client holding the old token was locked out. Now a file
+that is not there is the only thing read as "no token yet":
+
+| State of `~/.config/psyche/token` | What happens |
+|---|---|
+| Absent | A token is created, once, by an exclusive hard link |
+| Cannot be read | `Could not read the daemon token`, with the errno name; the daemon does not start |
+| Empty, blank or shorter than 32 characters | `Invalid daemon token`; the daemon does not start and the file is left as it is |
+| Cannot be created | `Could not create the daemon token`, with the errno name |
+
+To recover from an invalid token file, restore it or delete it. Deleting it
+creates a new token at the next start, and every client must read the file
+again. Two daemons that start together with no token end up with the same one.
+
+**The control socket was restricted after it was already listening, and a
+failure to restrict it was ignored.** A Unix socket is created with whatever
+the umask leaves, and `chmod 0600` came after `listen`, with errors swallowed.
+The directory's mode was applied only when the directory was created. Now:
+
+- before the socket exists, `secureControlEndpointParent` checks the directory
+  it will be in: a real directory, not a link, owned by this user. The
+  product's own directory, `~/.psyche/runtime/sockets`, is tightened to `0700`.
+  Any other directory is refused if group or others can write to it, and is
+  never changed;
+- if the socket cannot be set to `0600` the server closes it, removes it and
+  does not start.
+
+With the directory at `0700`, no other user can reach the socket in the moment
+before it is restricted.
+
+**A peer could hold a control-socket connection without ever authenticating.**
+One that has not completed `hello` within `CONTROL_PRE_AUTH_DEADLINE_MS`
+(10 s) is now sent `auth_timeout` and closed, as on the loopback WebSocket.
+The option that sets the deadline can only shorten it.
+
+What this rule does not cover:
+
+- **Code running as the same user.** It can read the token and the control
+  credentials, leave out `Origin`, and connect to the socket. None of this
+  rule is a defence against it.
+- The loopback token is still never rotated or revoked, and open connections
+  are not re-validated. That needs an approved design and is tracked in #506.
+- The token file's own mode is not repaired if it was loosened after it was
+  created, and the token is read through a symbolic link if one is there.
+- Neither listener caps the number of unauthenticated connections. Each is
+  bounded in time only.
+- The control socket still removes whatever is at its path before it binds,
+  and still sends the text of an unexpected error to an authenticated or
+  unauthenticated local peer in its `internal` and `bad_request` errors.
+- Directory checks are skipped on Windows, where the endpoint is a named pipe.
+- A crash while the token is being created can leave a `*.tmp` file beside it.
+- Creating the token needs a file system with hard links. On one without them
+  the daemon reports `Could not create the daemon token` and does not start.
 
 ## Config integrity
 
@@ -637,6 +711,8 @@ The rules above are pinned by:
 | `__tests__/bridge/TLSCertificate.test.ts`, `__tests__/bridge/TokenStore.test.ts` | identity files: missing, incomplete, invalid, unreadable and linked files are refused and left as found; failed writes; two processes creating the pair together; the unchanged fingerprint |
 | `__tests__/bridge/bridgeIdentityFailClosed.test.ts` | the same through the daemon over a real TLS WebSocket with the real device store: start, restart, a device list that goes bad while running, and its recovery |
 | `__tests__/bridge/spawnKeyScope.test.ts`, `__tests__/bridge/mobileControlGateway.test.ts` | spawn keys: two paired devices sending one key each get their own pane, over a real TLS WebSocket; replay for one device across connections; concurrent spawns; the per-device and device-count bounds; revocation |
+| `__tests__/controlSocketHardening.test.ts` | control socket over a real Unix socket: a silent or trickling peer is closed at the deadline and an authenticated one is not; the socket and its directory are owner-only; a socket that cannot be restricted is not served; a shared or linked directory is refused and left unchanged |
+| `__tests__/daemon/loopbackPreAuth.test.ts` | loopback WebSocket over a real listener: any `Origin` is answered 403; the token file is created once, and an unreadable, short or uncreatable one is an error that changes nothing |
 | `__tests__/bridge/clientErrors.test.ts` | the length bound applied to kept messages; the reviewed list of places where bridge code reads an error's message |
 | `__tests__/daemon/daemonConnection.test.ts` | auth, project scoping, crash resistance, stream limits |
 | `__tests__/daemon/bridgeConfigIntegrity.test.ts` | config reads, atomic writes, concurrent mutation |

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { chmod, lstat, mkdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 
@@ -21,4 +22,54 @@ export function controlEndpointForProject(canonicalProjectRoot: string): string 
 export function controlEndpointParent(endpoint: string): string | undefined {
   if (process.platform === 'win32') return undefined;
   return path.dirname(endpoint);
+}
+
+function errnoName(error: unknown): string | undefined {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,31}$/.test(code) ? code : undefined;
+}
+
+/**
+ * Make sure the directory a control socket is about to be bound in keeps
+ * other users away from it, before the socket exists.
+ *
+ * A socket is created with whatever the umask leaves and is restricted a
+ * moment later; what covers that moment, and what stops another user from
+ * replacing the socket afterwards, is the directory. It must be a real
+ * directory, not a link, owned by this user.
+ *
+ * `ownedByProduct` says the directory is the product's own runtime directory
+ * (see `controlEndpointForProject`). That one is tightened to 0700. A
+ * directory the caller chose is only checked: it is refused if group or
+ * others can write to it, and its mode is never changed here, because it may
+ * be a project directory or one shared for a reason.
+ *
+ * The error names no path. It is thrown, never repaired around.
+ */
+export async function secureControlEndpointParent(
+  endpoint: string,
+  options: { ownedByProduct: boolean },
+): Promise<void> {
+  const parent = controlEndpointParent(endpoint);
+  if (!parent) return;
+  const refuse = (reason: string): never => {
+    throw new Error(`Could not secure the control socket directory (${reason})`);
+  };
+  try {
+    await mkdir(parent, { recursive: true, mode: 0o700 });
+    const info = await lstat(parent);
+    if (!info.isDirectory()) refuse('not a directory');
+    const uid = process.getuid?.();
+    if (uid !== undefined && info.uid !== uid) refuse('not owned by this user');
+    if (options.ownedByProduct) {
+      if ((info.mode & 0o077) !== 0) await chmod(parent, 0o700);
+    } else if ((info.mode & 0o022) !== 0) {
+      refuse('writable by other users');
+    }
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith('Could not secure the control socket directory')) {
+      throw error;
+    }
+    refuse(errnoName(error) ?? 'unknown error');
+  }
 }
