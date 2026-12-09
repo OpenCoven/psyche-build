@@ -25,8 +25,10 @@
   source checkout or an installed CLI (#585). It needs Node.js; see Known
   Limitations.
 
-- The desktop composer row is hidden until summoned with ⌘K (or any path that
-  focuses it, such as ⌘F); Escape or ⌘K again dismisses it (#535).
+- The desktop composer row is hidden until summoned with ⌘⇧K (or any path
+  that focuses it, such as ⌘F); Escape or ⌘⇧K again dismisses it. ⌘K clears
+  the scrollback of the focused terminal, as it does in Terminal and iTerm
+  (#535, #622).
 
 ### Fixed
 
