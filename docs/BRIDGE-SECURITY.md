@@ -445,6 +445,9 @@ What this rule does not cover:
   the manual step above.
 - A crash during creation can leave a `*.tmp` file in the directory. It is
   mode `0600` inside a `0700` directory, and can be deleted.
+- Creating the pair needs a file system with hard links. On one without them
+  the bridge reports `Could not create bridge TLS material` and does not
+  start.
 - Two cockpits changing the device list at the same moment can still lose one
   change: each reads, changes and writes without a lock between processes.
 - There is no command in the cockpit to reset the bridge identity or the device
