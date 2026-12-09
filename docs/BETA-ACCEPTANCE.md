@@ -34,9 +34,9 @@ it, not what it contains.
 | #625 | A window reload reconciles project authority and re-attaches sessions | Yes |
 | #621 | The sidebar lists only the Coven sessions the app launched | Yes |
 | #627 | `cross-spawn` 7.1.2 in the root lockfile | Yes |
-| #622 | ⌘⇧K toggles the composer; ⌘K clears the terminal | Only if ready with the fixes |
-| #623 | Coven design for the shell; one Settings dialog | Only if ready with the fixes |
-| #624 | Branched sidebar trees | Only if ready with the fixes |
+| #622 | ⌘⇧K toggles the composer; ⌘K clears the terminal | Yes (owner decision, 9 December) |
+| #623 | Coven design for the shell; one Settings dialog | Yes (owner decision, 9 December) |
+| #624 | Branched sidebar trees | Yes (owner decision, 9 December) |
 
 Every row gets a fresh observation and its own evidence digest in the new
 manifest, on each architecture. Nothing is copied from the
@@ -187,12 +187,11 @@ CLI run from a source checkout. In the packaged app, Git is changed from a
 terminal pane. These two rows can therefore only be observed as Git work done
 in a pane, with the app's Git views as the thing under observation.
 
-Whether that satisfies the row is the owner's ruling, recorded on #555. Until
-it is recorded, run the steps and record the row as `gap` with this reason:
-"Observed as Git work in a terminal pane of the installed app; the app has no
-merge, pull request or cleanup action of its own. Owner ruling on this row's
-scope is not recorded." Do not record `succeeded` on your own reading of the
-row.
+The owner ruled on 9 December, recorded on #553 and #555, that Git work done
+in a terminal pane of the installed app, observed through the app's Git views,
+is how these two rows are judged for the beta. Give each row the outcome its
+steps below produce. A step that could not be staged still makes the row a
+`gap` that names the step.
 
 Type every command below in a terminal pane of the installed candidate, with
 the disposable repository open as the project. A digest means the SHA-256 of
