@@ -399,10 +399,16 @@ describe('security and supply-chain baseline contract', () => {
     );
     expect(workflow.match(/security-events: write/g) ?? []).toHaveLength(1);
     expect(workflow).not.toMatch(/: write-all|contents: write|pull-requests: write/);
+    // Workflows, TypeScript and Rust, all on Linux. Swift would need a macOS
+    // runner on every pull request; Python and Ruby here are two test fixtures.
+    expect(workflow).toContain('- language: actions');
     expect(workflow).toContain('- language: javascript-typescript');
     expect(workflow).toContain('- language: rust');
-    expect(workflow.match(/build-mode: none/g) ?? []).toHaveLength(2);
+    expect(workflow.match(/build-mode: none/g) ?? []).toHaveLength(3);
     expect(workflow).not.toContain('language: swift');
+    expect(workflow).not.toMatch(/language: (?:python|ruby)/);
+    expect(workflow).toContain('runs-on: ubuntu-24.04');
+    expect(workflow).not.toContain('macos');
     expect(workflow).toContain('cancel-in-progress: true');
     expect(workflow).toMatch(/timeout-minutes: \d+/);
     expect(workflow).toContain('persist-credentials: false');
