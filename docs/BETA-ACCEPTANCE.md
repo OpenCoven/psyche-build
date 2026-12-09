@@ -66,8 +66,8 @@ silicon:
 | `G4.1`, `G4.2` | Full | Full | #607 and #625 run against state written by `v0.0.2` |
 | `G4.3`, `G4.4` | Smoke | Full | #623 rewrites the saved appearance settings that `v0.0.2` reads back after rollback |
 
-Three observations ride on rows above because the pull requests name them as
-their packaged proof:
+Four observations ride on rows above. The first three are the packaged proof
+the pull requests name for themselves:
 
 - In `G2.3` and `G3.3`, after closing a pane's view and after the restart,
   check that the session's shell is the same process and that no stray newline
@@ -80,6 +80,11 @@ their packaged proof:
   separately: the unsaved notice, **Retry save**, the repository untouched, and
   the new selection kept after writes are restored and the app is restarted
   (#607).
+- If #623 is in the candidate: before `G4.1`, choose a theme other than the
+  default in `v0.0.2`, turn vibrancy on and move the opacity. The candidate
+  has none of those controls and saves its own values under the same key. In
+  `G4.4`, record whether `v0.0.2` shows the earlier choices after rollback. If
+  it does not, that is state dropped without a report, and the row says so.
 
 ## What you need before you start
 
