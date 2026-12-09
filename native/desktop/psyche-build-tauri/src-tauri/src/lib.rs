@@ -241,6 +241,8 @@ struct NativeProjectRootAuthority {
 struct NativeProjectAuthorityInner {
     roots: Mutex<HashMap<PathBuf, NativeProjectRootAuthority>>,
     startup_reconciled: AtomicBool,
+    /// Counts main-window documents. Changed only under the `roots` lock.
+    main_document: AtomicU64,
     changed: Condvar,
 }
 
@@ -255,6 +257,10 @@ struct NativeProjectSubmissionLease {
 }
 
 const MAX_NATIVE_PROJECTS: usize = 10;
+/// How long a reloaded document's reconciliation waits for submissions the
+/// previous document started to finish. New submissions cannot begin while it
+/// waits, because authority is suspended until reconciliation.
+const RECONCILE_SUBMISSION_DRAIN: Duration = Duration::from_secs(10);
 
 impl Drop for NativeProjectSubmissionLease {
     fn drop(&mut self) {
@@ -307,17 +313,44 @@ impl NativeProjectAuthority {
         Ok(authority)
     }
 
+    /// The main-window document current now. A request records it before any
+    /// slow step (a folder picker) so its result can be refused if the
+    /// document that asked is gone by the time it lands.
+    pub(crate) fn main_document(&self) -> u64 {
+        self.inner.main_document.load(Ordering::Acquire)
+    }
+
     fn authorize_native_open(&self, root: &Path) -> Result<String, String> {
+        self.authorize_native_open_for(root, self.main_document())
+    }
+
+    fn authorize_native_open_for(&self, root: &Path, document: u64) -> Result<String, String> {
         if !self.inner.startup_reconciled.load(Ordering::Acquire) {
             return Err("native project authority startup reconciliation is pending".to_string());
         }
         let root = canonical_project_root(&root.to_string_lossy())?;
-        self.authorize_canonical_native_open(root)
+        let mut roots = self.inner.roots.lock();
+        // Canonicalizing touched the filesystem outside the lock; a reload may
+        // have begun meanwhile. Only the document that asked may gain the root.
+        if !self.inner.startup_reconciled.load(Ordering::Acquire) {
+            return Err("native project authority startup reconciliation is pending".to_string());
+        }
+        if self.main_document() != document {
+            return Err("the window reloaded before this project opened".to_string());
+        }
+        Self::insert_native_open(&mut roots, root)
     }
 
     fn authorize_canonical_native_open(&self, root: PathBuf) -> Result<String, String> {
-        let root_text = root.to_string_lossy().into_owned();
         let mut roots = self.inner.roots.lock();
+        Self::insert_native_open(&mut roots, root)
+    }
+
+    fn insert_native_open(
+        roots: &mut HashMap<PathBuf, NativeProjectRootAuthority>,
+        root: PathBuf,
+    ) -> Result<String, String> {
+        let root_text = root.to_string_lossy().into_owned();
         if let Some(existing) = roots.get(&root) {
             if existing.revoking {
                 return Err("native project authority is closing".to_string());
@@ -340,6 +373,14 @@ impl NativeProjectAuthority {
     }
 
     fn reconcile_startup_roots(&self, retained_roots: &[String]) -> Result<(), String> {
+        self.reconcile_startup_roots_within(retained_roots, RECONCILE_SUBMISSION_DRAIN)
+    }
+
+    fn reconcile_startup_roots_within(
+        &self,
+        retained_roots: &[String],
+        drain: Duration,
+    ) -> Result<(), String> {
         let retained_roots = retained_roots
             .iter()
             .map(|root| {
@@ -347,9 +388,31 @@ impl NativeProjectAuthority {
                     .map_err(|_| "restored project root is unavailable".to_string())
             })
             .collect::<Result<HashSet<_>, _>>()?;
+        let deadline = Instant::now() + drain;
         let mut roots = self.inner.roots.lock();
-        if self.inner.startup_reconciled.load(Ordering::Acquire) {
-            return Err("startup project authority was already reconciled".to_string());
+        // A submission the previous document started may still hold a lease.
+        // Never reconcile it away: wait, bounded, for it to finish. Nothing new
+        // can start meanwhile, because authority stays suspended.
+        loop {
+            if self.inner.startup_reconciled.load(Ordering::Acquire) {
+                return Err("startup project authority was already reconciled".to_string());
+            }
+            if !roots
+                .values()
+                .any(|authority| authority.in_flight_submissions > 0)
+            {
+                break;
+            }
+            if self.inner.changed.wait_until(&mut roots, deadline).timed_out()
+                && roots
+                    .values()
+                    .any(|authority| authority.in_flight_submissions > 0)
+            {
+                return Err(
+                    "startup project authority cannot reconcile after submissions begin"
+                        .to_string(),
+                );
+            }
         }
         if retained_roots
             .iter()
@@ -357,17 +420,23 @@ impl NativeProjectAuthority {
         {
             return Err("restored project root was not authorized at startup".to_string());
         }
-        if roots
-            .values()
-            .any(|authority| authority.in_flight_submissions > 0)
-        {
-            return Err(
-                "startup project authority cannot reconcile after submissions begin".to_string(),
-            );
-        }
         roots.retain(|root, _| retained_roots.contains(root));
         self.inner.startup_reconciled.store(true, Ordering::Release);
         Ok(())
+    }
+
+    /// The trusted main webview started a new document (a reload or a fresh
+    /// navigation). Reconciliation is one-shot per *document*, not per
+    /// process: the new page restores its saved workspace and must reconcile
+    /// again. Until it does, every authority check fails closed exactly as at
+    /// launch, and the next reconciliation can still only keep roots that are
+    /// already authorized; it never grants one.
+    pub(crate) fn begin_main_document(&self) {
+        let _roots = self.inner.roots.lock();
+        self.inner
+            .startup_reconciled
+            .store(false, Ordering::Release);
+        self.inner.main_document.fetch_add(1, Ordering::AcqRel);
     }
 
     fn revoke_native_open_with<F>(&self, root: &Path, remove: F) -> Result<bool, String>
@@ -496,6 +565,7 @@ async fn native_project_open(
     default_path: Option<String>,
 ) -> Result<Option<String>, String> {
     ensure_trusted_project_caller(webview.label())?;
+    let document = authority.main_document();
     let selected = tauri::async_runtime::spawn_blocking(move || {
         let mut dialog = app.dialog().file().set_title("Open project");
         let default_path = acceptance::profile()
@@ -517,7 +587,7 @@ async fn native_project_open(
     let selected = selected
         .into_path()
         .map_err(|error| format!("project picker returned an unavailable path: {error}"))?;
-    authority.authorize_native_open(&selected).map(Some)
+    authority.authorize_native_open_for(&selected, document).map(Some)
 }
 
 #[tauri::command]
@@ -4896,6 +4966,138 @@ mod native_project_authority_tests {
     }
 
     #[test]
+    fn a_new_main_document_reconciles_again_without_gaining_authority() {
+        let tree = tempfile::TempDir::new().unwrap();
+        let retained_root = tree.path().join("retained");
+        let dropped_root = tree.path().join("dropped");
+        let arbitrary_root = tree.path().join("arbitrary");
+        for root in [&retained_root, &dropped_root, &arbitrary_root] {
+            std::fs::create_dir_all(root).unwrap();
+        }
+        let authority = NativeProjectAuthority::default();
+        for root in [&retained_root, &dropped_root] {
+            authority
+                .authorize_canonical_native_open(root.canonicalize().unwrap())
+                .unwrap();
+        }
+        let both = [
+            retained_root.to_string_lossy().into_owned(),
+            dropped_root.to_string_lossy().into_owned(),
+        ];
+        authority.reconcile_startup_roots(&both).unwrap();
+        assert!(authority.reconcile_startup_roots(&both).is_err());
+
+        // Reload: the old document's grants are suspended until the new one
+        // reconciles, so nothing can act on a project mid-reload.
+        authority.begin_main_document();
+        assert!(authority.claim_submission(&retained_root).is_err());
+        assert!(authority.authorize_native_open(&arbitrary_root).is_err());
+        assert!(authority.open_project_roots().is_empty());
+
+        // The new document cannot widen authority to a root never opened.
+        assert!(authority
+            .reconcile_startup_roots(&[arbitrary_root.to_string_lossy().into_owned()])
+            .is_err());
+        assert!(authority.claim_submission(&arbitrary_root).is_err());
+
+        // It can narrow it, and is again one-shot for its own lifetime.
+        authority
+            .reconcile_startup_roots(&[retained_root.to_string_lossy().into_owned()])
+            .unwrap();
+        assert!(authority.claim_submission(&retained_root).is_ok());
+        assert!(authority.claim_submission(&dropped_root).is_err());
+        assert!(authority
+            .reconcile_startup_roots(&[retained_root.to_string_lossy().into_owned()])
+            .is_err());
+    }
+
+    #[test]
+    fn a_new_main_document_cannot_reconcile_away_an_in_flight_submission() {
+        let tree = tempfile::TempDir::new().unwrap();
+        let root = tree.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let authority = NativeProjectAuthority::default();
+        authority
+            .authorize_canonical_native_open(root.canonicalize().unwrap())
+            .unwrap();
+        authority
+            .reconcile_startup_roots(&[root.to_string_lossy().into_owned()])
+            .unwrap();
+        let lease = authority.claim_submission(&root).unwrap();
+
+        authority.begin_main_document();
+        assert!(authority
+            .reconcile_startup_roots_within(&[], Duration::ZERO)
+            .is_err());
+        // Suspended authority admits no new submission while it waits.
+        assert!(authority.claim_submission(&root).is_err());
+
+        drop(lease);
+        authority.reconcile_startup_roots(&[]).unwrap();
+        assert!(authority.claim_submission(&root).is_err());
+    }
+
+    #[test]
+    fn a_new_main_document_waits_for_the_previous_documents_submission_to_finish() {
+        let tree = tempfile::TempDir::new().unwrap();
+        let root = tree.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let retained = [root.to_string_lossy().into_owned()];
+        let authority = NativeProjectAuthority::default();
+        authority
+            .authorize_canonical_native_open(root.canonicalize().unwrap())
+            .unwrap();
+        authority.reconcile_startup_roots(&retained).unwrap();
+        let lease = authority.claim_submission(&root).unwrap();
+
+        authority.begin_main_document();
+        let finishing = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            drop(lease);
+        });
+        authority
+            .reconcile_startup_roots_within(&retained, Duration::from_secs(5))
+            .unwrap();
+        finishing.join().unwrap();
+        assert!(authority.claim_submission(&root).is_ok());
+    }
+
+    #[test]
+    fn a_project_picked_for_a_replaced_document_is_refused() {
+        let tree = tempfile::TempDir::new().unwrap();
+        let open_root = tree.path().join("open");
+        let picked_root = tree.path().join("picked");
+        for root in [&open_root, &picked_root] {
+            std::fs::create_dir_all(root).unwrap();
+        }
+        let retained = [open_root.to_string_lossy().into_owned()];
+        let authority = NativeProjectAuthority::default();
+        authority
+            .authorize_canonical_native_open(open_root.canonicalize().unwrap())
+            .unwrap();
+        authority.reconcile_startup_roots(&retained).unwrap();
+
+        // The old page opens a folder picker, then the window reloads and the
+        // new page reconciles before the picker returns.
+        let asked_by = authority.main_document();
+        authority.begin_main_document();
+        authority.reconcile_startup_roots(&retained).unwrap();
+
+        assert!(authority
+            .authorize_native_open_for(&picked_root, asked_by)
+            .is_err());
+        assert!(authority.claim_submission(&picked_root).is_err());
+        assert_eq!(
+            authority.open_project_roots(),
+            vec![open_root.canonicalize().unwrap()]
+        );
+        // The live document can still open it.
+        assert!(authority
+            .authorize_native_open_for(&picked_root, authority.main_document())
+            .is_ok());
+    }
+
+    #[test]
     fn native_project_open_authority_waits_for_startup_reconciliation() {
         let tree = tempfile::TempDir::new().unwrap();
         let root = tree.path().join("project");
@@ -6949,6 +7151,65 @@ pub(crate) mod workspace_panel_tests {
         let attach =
             bytes_seen_by_terminal(|master| pty_launch::attach_client_writer(master).unwrap());
         assert_eq!(attach, b"typed");
+    }
+
+    #[test]
+    fn attach_clients_belong_to_the_document_that_started_them() {
+        let mut clients = pty_launch::AttachClients::default();
+        let first = clients.document();
+        assert!(clients.record(first, "kept", 5));
+
+        // A reload takes the previous document's clients in one step, and
+        // their exits are not reported to the new page.
+        assert_eq!(clients.begin_document(), vec![("kept".to_string(), 5)]);
+        assert!(!clients.report_exit("kept", 5));
+
+        // An attach the old document started that lands after the reload is
+        // refused, and its exit is not reported either.
+        assert!(!clients.record(first, "late", 6));
+        assert!(!clients.report_exit("late", 6));
+
+        // A client of the live document reports its exit and is forgotten,
+        // so the next reload has nothing to release for it.
+        let second = clients.document();
+        assert_ne!(first, second);
+        assert!(clients.record(second, "live", 7));
+        assert!(clients.report_exit("live", 7));
+        assert!(clients.begin_document().is_empty());
+
+        // A raw pty_start process is never listed: its exit is reported.
+        assert!(clients.report_exit("work", 8));
+    }
+
+    // Serializes tests that use the process-wide attach-client registry.
+    static ATTACH_CLIENT_TEST: Mutex<()> = parking_lot::const_mutex(());
+
+    #[test]
+    fn releasing_an_attach_client_never_stops_a_newer_pty_under_the_same_id() {
+        let _serial = ATTACH_CLIENT_TEST.lock();
+        let thread_id = format!("reload-attach-stale-{}", std::process::id());
+        let stale = PendingPtyStart::reserve(&thread_id).unwrap();
+        let stale_generation = stale.token.generation;
+        drop(stale);
+        let newer = PendingPtyStart::reserve(&thread_id).unwrap();
+        assert!(newer.token.generation > stale_generation);
+        {
+            let mut clients = pty_launch::ATTACH_CLIENTS.lock();
+            let document = clients.document();
+            assert!(clients.record(document, &thread_id, stale_generation));
+        }
+        let previous = pty_launch::ATTACH_CLIENTS.lock().begin_document();
+        assert!(previous.contains(&(thread_id.clone(), stale_generation)));
+
+        assert_eq!(pty_launch::release_attach_clients(previous), 0);
+        // Nothing will report the stale client's exit, so it is not
+        // remembered as released.
+        assert!(pty_launch::ATTACH_CLIENTS
+            .lock()
+            .report_exit(&thread_id, stale_generation));
+        drop(newer);
+        // The newer reservation was never asked to stop, so it releases cleanly.
+        assert!(PendingPtyStart::reserve(&thread_id).is_ok());
     }
 
     #[test]
