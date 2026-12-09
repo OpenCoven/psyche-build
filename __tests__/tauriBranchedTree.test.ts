@@ -539,4 +539,18 @@ describe('branched file tree', () => {
     expect(mainJs).toContain('var FILE_TREE_INDENT = 14;');
     expect(styles).toMatch(/left:\s*calc\(14\.5px \+ var\(--tree-col\) \* var\(--tree-indent\)\)/);
   });
+
+  it('moves the selection and its reach as soon as the active file changes', () => {
+    expect(functionSource('activateFileTabNow')).toMatch(/renderFileView\(\);\s*syncFileTreeSelection\(\);\s*return true;/);
+    const rendered: unknown[] = [];
+    const sync = (rows: unknown[]) => Function(
+      'fileTreeEl', 'renderedFileRows', 'renderFileRows',
+      `"use strict"; return (${functionSource('syncFileTreeSelection')});`,
+    )({}, rows, (r: unknown) => rendered.push(r)) as () => void;
+    sync([])();
+    expect(rendered).toHaveLength(0);
+    const rows = [{ key: 'a' }];
+    sync(rows)();
+    expect(rendered).toEqual([rows]);
+  });
 });
