@@ -300,8 +300,9 @@ The codes are the ones the bridge already used; only the messages changed.
 What a peer is sent before authentication is unchanged apart from the welcome:
 the fixed refusals under
 [LAN bridge pre-authentication limits](#lan-bridge-pre-authentication-limits),
-and `invalid_token`, `not_authenticated`, `pairRejected` and the `closing`
-notice, all worded by the bridge.
+`invalid_token`, `not_authenticated`, `pairRejected` and the `closing` notice,
+all worded by the bridge; `pairChallenge` while a pairing window is open; and
+`pong`, which returns the token the peer put in its own `ping`.
 
 Two kinds of error keep their own message, because it was written for the
 client. Each is cut to one line of at most 160 characters
@@ -313,23 +314,33 @@ spaces:
   client this way only when they are a `MobileInspectionError` or a
   `RemoteActionSessionError`, whose wording is fixed where they are raised; an
   error that merely carries one of their codes is treated as a host failure.
-- A `ClientVisibleError`, which host code the bridge calls can throw to say
-  something of its own. The launcher used before the cockpit is ready throws
-  one: "psyche UI not ready — try again in a moment".
+- A `ClientVisibleError`, which a ritual launcher can throw to say something
+  of its own. Its message is always a literal where it is thrown. Two places
+  throw one: the launcher used before the cockpit is ready ("psyche UI not
+  ready — try again in a moment"), and the cockpit's launcher when a ritual
+  stopped being published between the check and the launch. It is honoured
+  on the ritual launch path only. Thrown from any other handler it is treated
+  as a host failure.
 
 **A new error path sends a constant from `CLIENT_ERRORS`
 (`src/services/bridge/clientErrors.ts`), a `MobileControlGatewayError` or a
 `ClientVisibleError`. It never sends `String(err)` or
 `err.message` of an error whose wording it does not own.**
 
-**The host log gets the class of the failure, not its text.** Each replaced
-failure is noted under source `bridge` as a fixed label, the error's class name
-and its errno name if it has one, for example
+**The host log gets the class of the failure, not its text.** A failure the
+host raised is noted under source `bridge` as a fixed label, the error's class
+name and its errno name if it has one, for example
 `bridge request failed (Error, ENOENT)`. The message and the stack are not
 logged: they can hold private paths and tool output, and the log can be copied
-out of the cockpit. Each kind of failure is written on its 1st, 2nd, 4th, 8th…
-occurrence, so a client that keeps sending while the host is degraded does not
-fill the 1,000-entry log.
+out of the cockpit. A failed workspace broadcast is noted the same way. A
+malformed frame and a refusal the bridge worded itself are not host failures
+and are not logged.
+
+Each kind of failure is written on its 1st, 2nd, 4th, 8th… occurrence, so a
+client that keeps sending while the host is degraded does not fill the
+1,000-entry log through this path. A kind is also written whenever its last
+entry is a minute old, so a later failure is not lost behind an old count. At
+most 64 kinds are counted apart; further kinds are counted and named together.
 
 What this rule does not cover:
 
@@ -344,9 +355,15 @@ What this rule does not cover:
   not yet logged on the host.
 - Because the log holds no message, it says that something failed and of what
   kind, not why. The component that failed is where the cause is reported.
-- The bound on a kept message removes control characters only. Zero-width and
+- The bound on a kept message replaces control characters only. Zero-width and
   direction-override characters in a command or field name the client sent are
   echoed back to that client.
+- A transport error on the listener is still logged with the message `ws` or
+  Node gave it, at warning level and one entry each time. Those messages are
+  worded by the library, not by a provider.
+- The class name and the errno name are checked for their shape, not against a
+  list. An error whose author put other text of that shape in `name` or `code`
+  would have it logged.
 - The loopback daemon and the canonical control socket have their own error
   paths and are not changed by this rule.
 

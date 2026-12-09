@@ -102,6 +102,8 @@ export interface BridgeDaemonOptions {
 
 /** Distinct kinds of host failure counted separately before they share one count. */
 const MAX_HOST_FAILURE_KINDS = 64;
+/** A kind of host failure not logged for this long is logged again, whatever its count. */
+const HOST_FAILURE_QUIET_MS = 60_000;
 
 /** A loggable label for a scope-read failure: the error's class name, nothing it carries. */
 function classifyScopeError(error: unknown): string {
@@ -135,7 +137,7 @@ export class BridgeDaemon {
   /** Bumped by every workspace-change notification; stales the pane scope. */
   private workspaceGeneration = 0;
   /** Occurrences of each kind of host failure, for `logHostFailure`. */
-  private readonly hostFailureCounts = new Map<string, number>();
+  private readonly hostFailureCounts = new Map<string, { count: number; loggedAt: number }>();
   /** Published tmux pane ids from the most recent workspace read. */
   private legacyPaneScope: { paneIds: ReadonlySet<string>; generation: number; readAt: number } | null = null;
   readonly serverId: string;
@@ -346,19 +348,31 @@ export class BridgeDaemon {
    * A client that keeps sending while the host is degraded would otherwise
    * write one entry per frame and push everything else out of the log, so
    * each kind of failure is written on its 1st, 2nd, 4th, 8th… occurrence.
+   * Since the entry is the only sign of the failure on the host, a kind is
+   * also written whenever its last entry is a minute old, so a later failure
+   * is not lost behind an old count.
+   *
+   * At most `MAX_HOST_FAILURE_KINDS` kinds are counted separately. Past that,
+   * new kinds are counted and named together as "other kinds".
    *
    * Never throws: the caller is on a path that has already failed once.
    */
   private logHostFailure(what: string, error: unknown): void {
     try {
-      const kind = classifyForHostLog(error);
-      const known = this.hostFailureCounts.has(`${what}|${kind}`);
-      const key = known || this.hostFailureCounts.size < MAX_HOST_FAILURE_KINDS
-        ? `${what}|${kind}`
-        : `${what}|other`;
-      const count = (this.hostFailureCounts.get(key) ?? 0) + 1;
-      this.hostFailureCounts.set(key, count);
-      if ((count & (count - 1)) !== 0) return;
+      let kind = classifyForHostLog(error);
+      let key = `${what}|${kind}`;
+      if (!this.hostFailureCounts.has(key) && this.hostFailureCounts.size >= MAX_HOST_FAILURE_KINDS) {
+        kind = "other kinds";
+        key = `${what}|${kind}`;
+      }
+      const now = Date.now();
+      const entry = this.hostFailureCounts.get(key) ?? { count: 0, loggedAt: 0 };
+      entry.count += 1;
+      this.hostFailureCounts.set(key, entry);
+      const { count } = entry;
+      const due = (count & (count - 1)) === 0 || now - entry.loggedAt >= HOST_FAILURE_QUIET_MS;
+      if (!due) return;
+      entry.loggedAt = now;
       LogService.getInstance().error(
         count === 1
           ? `bridge ${what} failed (${kind})`
@@ -686,13 +700,9 @@ export class BridgeDaemon {
         try {
           await this.broadcastWorkspaceChanged();
         } catch (error) {
-          const message = error instanceof Error ? error.message : String(error);
-          LogService.getInstance().error(
-            `bridge workspace change broadcast failed: ${message}`,
-            "BridgeDaemon",
-            undefined,
-            error instanceof Error ? error : undefined,
-          );
+          // A paired device can set this off with any change it makes, and
+          // the provider's message and stack can hold private paths.
+          this.logHostFailure("workspace change broadcast", error);
         }
       } while (this.workspaceBroadcastPending);
     } finally {
