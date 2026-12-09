@@ -4551,6 +4551,7 @@
         sessionId: thread.id,
         cols: thread.term ? thread.term.cols : 120,
         rows: thread.term ? thread.term.rows : 40,
+        document: (state.env || {}).main_document,
       },
     }).then(function (ptyStartResult) {
       thread.startInFlight = false;
@@ -16538,6 +16539,7 @@
       var defaultPath = (state.env && state.env.home) || undefined;
       selected = await invoke("native_project_open", {
         defaultPath: defaultPath,
+        document: (state.env || {}).main_document,
       });
       if (!selected || typeof selected !== "string") return; // user cancelled
       await addProject(selected, admission);
@@ -17211,6 +17213,9 @@
   }
 
   async function boot(env) {
+    // env.main_document numbers this page load. Requests whose result belongs
+    // to one page (reconcile, the folder picker, terminal attach) send it, so
+    // the native side refuses them if they land after a reload replaced it.
     state.env = env || {};
     await installTerminalImageDrop();
     if (typeof statusController !== "undefined" && statusController) statusController.start();
@@ -17233,6 +17238,7 @@
         }
         await invoke("native_project_reconcile", {
           roots: state.projects.map(function (savedProject) { return savedProject.root; }),
+          document: (state.env || {}).main_document,
         });
         state.projects.forEach(function (savedProject) {
           savedProject.nativeAuthorityReady = true;
@@ -17242,7 +17248,10 @@
           return refreshProjectWorktrees(savedProject);
         }));
       } else {
-        await invoke("native_project_reconcile", { roots: [] });
+        await invoke("native_project_reconcile", {
+          roots: [],
+          document: (state.env || {}).main_document,
+        });
       }
       var liveSessionIds = [];
       if (!legacyWorkspaceMigration.projectsPreserved) {

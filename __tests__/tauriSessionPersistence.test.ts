@@ -1753,15 +1753,35 @@ describe('Tauri workspace persistence model', () => {
     const hook = app.slice(app.indexOf('.on_page_load('), app.indexOf('.invoke_handler('));
     // Only the trusted main webview's own navigations, never a child browser.
     expect(hook).toContain('webview.label() == "main" && matches!(payload.event(), PageLoadEvent::Started)');
-    expect(hook).toContain('.begin_main_document();');
-    // The previous document's clients are taken synchronously; only their
+    expect(hook).toMatch(/let document = webview[\s\S]*?\.begin_main_document\(\);/);
+    // The registry adopts the authority's new document number, and the
+    // previous document's clients are taken synchronously; only their
     // termination runs off the event loop.
-    const take = hook.indexOf('pty_launch::ATTACH_CLIENTS.lock().begin_document()');
+    const take = hook.indexOf('pty_launch::ATTACH_CLIENTS.lock().begin_document(document)');
     const release = hook.indexOf('pty_launch::release_attach_clients(previous)');
     expect(take).toBeGreaterThan(hook.indexOf('.begin_main_document();'));
     expect(release).toBeGreaterThan(take);
     expect(hook.slice(take, release)).toContain('spawn_blocking');
     expect(hook.slice(0, take)).not.toContain('spawn_blocking');
+  });
+
+  test('a page names its own document on every request whose result belongs to it', () => {
+    const page = '(state.env || {}).main_document';
+    const boot = functionSource('boot');
+    const reconciles = boot.split('invoke("native_project_reconcile"').slice(1);
+    expect(reconciles).toHaveLength(2);
+    for (const call of reconciles) {
+      expect(call.slice(0, call.indexOf(');'))).toContain(`document: ${page}`);
+    }
+    const open = mainSource.slice(mainSource.indexOf('invoke("native_project_open"'));
+    expect(open.slice(0, open.indexOf(');'))).toContain(`document: ${page}`);
+    const attach = functionSource('attachThreadClient');
+    const options = attach.slice(attach.indexOf('attachPtyAfterReload({'));
+    expect(options.slice(0, options.indexOf('.then('))).toContain(`document: ${page}`);
+    // The native side reads the number for the page in a synchronous command.
+    const lib = readFileSync(join(tauriRoot, 'src-tauri/src/lib.rs'), 'utf8');
+    expect(lib).toMatch(/#\[tauri::command\]\s*fn app_environment\(\)/);
+    expect(lib).toContain('main_document: pty_launch::current_main_document(),');
   });
 
   test('explicit close stops the durable session before removing its descriptor', () => {

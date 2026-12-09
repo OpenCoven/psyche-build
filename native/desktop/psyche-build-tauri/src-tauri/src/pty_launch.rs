@@ -87,6 +87,26 @@ pub struct PtyAttachOptions {
     pub session_id: String,
     pub cols: Option<u16>,
     pub rows: Option<u16>,
+    /// The main-window document that asked for this client.
+    pub document: u64,
+}
+
+const ATTACH_DOCUMENT_REPLACED: &str = "the window reloaded while this pane was attaching";
+
+/// The main-window document current now. `app_environment` reports it to the
+/// page. The page-load hook bumps the authority's number and this registry
+/// adopts it in one step on the main thread, where `app_environment` (a
+/// synchronous command) also runs, so the two never disagree for a request.
+pub(crate) fn current_main_document() -> u64 {
+    ATTACH_CLIENTS.lock().document()
+}
+
+/// Refuses an attach that a replaced main-window document asked for.
+pub(crate) fn admit_attach_document(document: u64) -> Result<(), String> {
+    if ATTACH_CLIENTS.lock().document() != document {
+        return Err(ATTACH_DOCUMENT_REPLACED.to_string());
+    }
+    Ok(())
 }
 
 pub(crate) fn prepare_pty_start(
@@ -508,8 +528,12 @@ pub(crate) async fn pty_attach(
     options: PtyAttachOptions,
 ) -> Result<PtyStartResult, String> {
     ensure_trusted_pty_caller(webview.label())?;
-    // The document this request came from, read before any blocking work.
-    let document = ATTACH_CLIENTS.lock().document();
+    // The page that asked names its own document (see
+    // `NativeProjectAuthority::main_document`). A request from a replaced page
+    // is refused here, or, if the reload lands while it attaches, when the
+    // client is recorded.
+    let document = options.document;
+    admit_attach_document(document)?;
     match tauri::async_runtime::spawn_blocking(move || pty_attach_blocking(app, options, document))
         .await
     {
@@ -567,7 +591,7 @@ fn pty_attach_blocking(
         // attached: no page will ever show it, and the new document must be
         // able to attach the same session.
         release_attach_clients(vec![(thread_id, result.generation)]);
-        return Err("the window reloaded while this pane was attaching".to_string());
+        return Err(ATTACH_DOCUMENT_REPLACED.to_string());
     }
     Ok(result)
 }
@@ -576,9 +600,9 @@ fn pty_attach_blocking(
 /// document, keyed by thread identifier and PTY generation. A raw `pty_start`
 /// process is the user's work itself and is never listed here.
 ///
-/// A new main document (a reload) bumps `document` and takes every current
-/// client in one step under this lock, so an attach that finishes later can
-/// tell that its document is gone. Clients released that way are remembered
+/// A new main document (a reload) adopts the authority's new document number
+/// as `document` and takes every current client in one step under this lock,
+/// so an attach that finishes later can tell that its document is gone. Clients released that way are remembered
 /// until they exit, and their exit is not reported: it belongs to no page, and
 /// reaching the new page while that page re-attaches the same thread would
 /// read as the new client failing.
@@ -596,8 +620,8 @@ impl AttachClients {
 
     /// A new main document begins: returns the previous document's clients,
     /// which the caller must release.
-    pub(crate) fn begin_document(&mut self) -> Vec<(String, u64)> {
-        self.document = self.document.wrapping_add(1);
+    pub(crate) fn begin_document(&mut self, document: u64) -> Vec<(String, u64)> {
+        self.document = document;
         let previous: Vec<(String, u64)> = self.current.drain().collect();
         self.released.extend(previous.iter().cloned());
         previous
