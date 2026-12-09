@@ -195,8 +195,9 @@ Three distinct crash routes, all of which were reachable:
 - Mobile control requests time out on the client after 15 seconds
   (`ControlRequestClient.defaultTimeout`). A timeout is not proof the host did
   not act.
-- Mobile pane-spawn idempotency remembers 128 hot keys. Pending remote action
-  sessions are capped at 64 and expire after five minutes.
+- Mobile pane-spawn idempotency remembers 128 keys for each paired device, for
+  at most 64 devices (rule 10). Pending remote action sessions are capped at
+  64 and expire after five minutes.
 - Mobile file preview reads are capped at 200,000 bytes and browser/diff git
   output is capped at 16 MiB.
 - The encoded workspace-cache file is capped at 256 KiB total, across its
@@ -499,6 +500,48 @@ What this rule does not cover:
 - Only the shape of the device list is checked. Its contents are not signed,
   so anything that can write the file can add a device.
 
+### 10. A spawn key belongs to the device that sent it
+
+A `panes.spawn` request carries an `idempotencyKey` chosen by the client, so
+that a retry after a lost reply returns the first pane instead of opening a
+second. The gateway kept those keys in one map for the whole host. A second
+paired device that sent a key the first had used:
+
+- with the same launch, was answered with the first device's pane, worktree
+  path and branch, and nothing was spawned for it;
+- with a different launch, was refused with `idempotency_conflict`, which told
+  it the key was in use;
+- by spawning 128 times, pushed the first device's keys out of the map, so the
+  first device's retry opened a second pane.
+
+Keys are now remembered per device. `BridgeDaemon` gives the gateway a
+`deviceScope` with every control request: a SHA-256 digest of the device's
+token under a fixed prefix. It is the same on every connection the device
+makes, which a retry after a reconnect needs; the client cannot choose it, as
+it can its `clientId`; and the gateway never holds the token. Each device has
+its own 128 keys. The gateway remembers keys for 64 devices and drops those of
+the device idle longest. Revoking a device drops its keys. A spawn request
+with no device scope is refused: there is no shared fallback.
+
+For one device nothing changes: the same key and launch replays the first
+outcome on any of its connections, the same key with a different launch is an
+`idempotency_conflict`, and a failed spawn can be retried under the same key.
+
+What this rule does not cover:
+
+- Keys are held in memory. After the cockpit restarts, a retry of a spawn that
+  succeeded before the restart opens a second pane.
+- A device is its token. A device that pairs again is a new device to this
+  rule, and two installations that hold a copy of one token are one device.
+- Within one device, a 129th key pushes out the oldest even if that spawn is
+  still running.
+- With more than 64 paired devices spawning, the one idle longest loses its
+  remembered keys.
+- Only `panes.spawn` has an idempotency key. Killing a pane, changing its
+  title and launching a ritual are not deduplicated.
+- The canonical control socket keeps its own idempotency records, scoped as
+  [Control Plane](CONTROL-PLANE.md) describes. This rule does not touch them.
+
 ## Config integrity
 
 `.psyche/psyche.config.json` is the pane registry — the only record mapping a
@@ -572,6 +615,7 @@ The rules above are pinned by:
 | `__tests__/bridge/bridgeDisclosure.test.ts` | over a real TLS WebSocket: no frame before authentication names the project; a failed request is answered with a fixed message; the host log holds the failure's class only, written on the 1st, 2nd, 4th, 8th… occurrence |
 | `__tests__/bridge/TLSCertificate.test.ts`, `__tests__/bridge/TokenStore.test.ts` | identity files: missing, incomplete, invalid, unreadable and linked files are refused and left as found; failed writes; two processes creating the pair together; the unchanged fingerprint |
 | `__tests__/bridge/bridgeIdentityFailClosed.test.ts` | the same through the daemon over a real TLS WebSocket with the real device store: start, restart, a device list that goes bad while running, and its recovery |
+| `__tests__/bridge/spawnKeyScope.test.ts`, `__tests__/bridge/mobileControlGateway.test.ts` | spawn keys: two paired devices sending one key each get their own pane, over a real TLS WebSocket; replay for one device across connections; concurrent spawns; the per-device and device-count bounds; revocation |
 | `__tests__/bridge/clientErrors.test.ts` | the length bound applied to kept messages; the reviewed list of places where bridge code reads an error's message |
 | `__tests__/daemon/daemonConnection.test.ts` | auth, project scoping, crash resistance, stream limits |
 | `__tests__/daemon/bridgeConfigIntegrity.test.ts` | config reads, atomic writes, concurrent mutation |
