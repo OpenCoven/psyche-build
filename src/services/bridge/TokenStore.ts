@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import { tokensPath, bridgeDir } from "./paths.js";
 import { randomBytes } from "node:crypto";
-import { readStateFile } from "./readStateFile.js";
+import { BridgeStateError, readStateFile } from "./readStateFile.js";
 import { atomicWriteFile } from "../../utils/atomicWrite.js";
 
 export interface DeviceRecord {
@@ -16,6 +16,16 @@ interface TokensFile {
   version: 1;
   devices: DeviceRecord[];
 }
+
+/**
+ * The device file is the list of credentials the bridge accepts. A file that
+ * is there but cannot be read as that list is an error, never an empty list:
+ * treating it as empty would let the next pairing rewrite it and revoke every
+ * device without anyone having asked.
+ */
+export const DEVICE_STORE_INVALID_MESSAGE =
+  "Invalid bridge device store: devices.json is not a device list and was left as it is. "
+  + "Restore it, or move it aside to start with no paired devices.";
 
 function isDeviceRecord(value: unknown): value is DeviceRecord {
   if (typeof value !== "object" || value === null) return false;
@@ -42,7 +52,7 @@ export class TokenStore {
     } catch {
       // Parser diagnostics can include credential contents.
     }
-    throw new Error("Invalid bridge device store");
+    throw new BridgeStateError(DEVICE_STORE_INVALID_MESSAGE);
   }
 
   async list(): Promise<DeviceRecord[]> {
@@ -106,10 +116,7 @@ export class TokenStore {
       // Synced temp-plus-rename preserves the previous device list on failure.
       await atomicWriteFile(tokensPath, JSON.stringify(file, null, 2), { mode: 0o600 });
     } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      throw Object.assign(new Error("Could not write bridge device store"), {
-        code: typeof code === "string" && /^[A-Z][A-Z0-9_]{0,31}$/.test(code) ? code : undefined,
-      });
+      throw new BridgeStateError("Could not write bridge device store", error);
     }
   }
 }

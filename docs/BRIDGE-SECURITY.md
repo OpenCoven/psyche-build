@@ -351,8 +351,10 @@ What this rule does not cover:
 - A handler failure on a v2 message is still reported as `parse_failed`, which
   misnames it. Changing the code is a wire change and was left alone.
 - A handler failure before authentication, such as an unreadable device store
-  during `hello`, is answered with the fixed pre-authentication error and is
-  not yet logged on the host.
+  during `hello`, is answered with the fixed pre-authentication error. The host
+  log notes it under the label `request before authentication`, on the same
+  1st, 2nd, 4th, 8th… schedule, since a peer that has not authenticated can
+  cause it at will.
 - Because the log holds no message, it says that something failed and of what
   kind, not why. The component that failed is where the cause is reported.
 - The bound on a kept message replaces control characters only. Zero-width and
@@ -366,6 +368,92 @@ What this rule does not cover:
   would have it logged.
 - The loopback daemon and the canonical control socket have their own error
   paths and are not changed by this rule.
+
+### 9. A missing file is the only empty state
+
+The LAN bridge keeps three files in `~/.psyche/bridge`: `cert.pem` and
+`key.pem`, the self-signed certificate every paired device pins, and
+`devices.json`, the tokens it accepts. Two reads used to fail open:
+
+- `loadOrCreateTLS` created a new certificate after *any* read error, not only
+  a missing file. One spell of denied access changed the fingerprint, and every
+  paired device then saw a different host.
+- `TokenStore` read a device file it could not parse as an empty list. The next
+  pairing wrote that list back and every paired device was revoked without
+  anyone having asked.
+
+Now a file that is absent is the only thing read as "nothing stored yet".
+Everything else is a `BridgeStateError`, and nothing is regenerated, replaced
+or rewritten:
+
+| State on disk | What happens |
+|---|---|
+| Neither `cert.pem` nor `key.pem` | A new pair is created, once |
+| One of the two without the other | `Incomplete bridge TLS material`; the bridge does not start |
+| Both, but not a matching certificate and key | `Invalid bridge TLS material`; the bridge does not start |
+| Either cannot be read, or is not a regular file | `Could not read bridge TLS material`, with the errno name; the bridge does not start |
+| No `devices.json` | No devices are paired |
+| `devices.json` is not version 1 with a list of complete device records | `Invalid bridge device store` |
+| `devices.json` cannot be read, or is not a regular file | `Could not read bridge device store`, with the errno name |
+| A write of `devices.json` fails | `Could not write bridge device store`, with the errno name; the previous file is kept |
+
+A symbolic link in place of any of the three files counts as "not a regular
+file". Before this rule the device store read through a link and replaced it
+on the next write; it now refuses it.
+
+The daemon reads the device list before it creates or opens anything, so a bad
+list stops the bridge at start instead of surfacing at the first pairing. If
+the list goes bad while the bridge is running, each `hello`, pairing and
+revocation fails and the file is left as it is; when the file is restored the
+running bridge accepts its devices again. The device list is no longer cached
+in memory, for two reasons: a write that failed used to leave the cache
+changed, so a device could be revoked in memory and paired again after a
+restart; and a revocation made by a second cockpit on the same files was not
+seen by the first.
+
+These messages are written for the host's user and hold no path, so they are
+shown in the cockpit and written to the host log in full. They are not sent to
+a client: a peer gets the fixed errors of rule 8.
+
+**To recover.** The bridge will not choose for you.
+
+- *Device list:* restore `~/.psyche/bridge/devices.json` from a backup, or move
+  it aside. With no file, no device is paired and each must pair again.
+- *Certificate:* restore the missing or damaged file. If that is not possible,
+  delete both `cert.pem` and `key.pem`. The next start creates a new identity,
+  and every paired device must be removed and paired again, because the
+  fingerprint it pinned no longer matches.
+
+Other properties of these files:
+
+- `~/.psyche/bridge` is tightened to mode `0700` at start if it has group or
+  other access; the bridge does not start if that fails. Not checked on
+  Windows.
+- The pair is created by writing each file under a temporary name and
+  hard-linking it into place. A link fails if the name is taken, so an existing
+  file is never replaced and a reader never sees half a file. If the key cannot
+  be put in place, the certificate just placed is removed again.
+- Two cockpits started together on a machine with no identity end up with the
+  same pair: the one that loses the race reads the winner's files.
+- The fingerprint is computed as before, SHA-256 over the certificate's DER
+  bytes, so devices paired with an earlier build keep working.
+
+What this rule does not cover:
+
+- A crash between placing the certificate and placing the key leaves a
+  certificate alone, which the next start reports as incomplete. Recovery is
+  the manual step above.
+- A crash during creation can leave a `*.tmp` file in the directory. It is
+  mode `0600` inside a `0700` directory, and can be deleted.
+- Two cockpits changing the device list at the same moment can still lose one
+  change: each reads, changes and writes without a lock between processes.
+- There is no command in the cockpit to reset the bridge identity or the device
+  list. Recovery is by hand.
+- The legacy loopback daemon's token (`src/daemon/token.ts`) still creates a
+  new token after any read failure. That is the same fault on a different
+  credential and is tracked in #506.
+- Only the shape of the device list is checked. Its contents are not signed,
+  so anything that can write the file can add a device.
 
 ## Config integrity
 
@@ -438,6 +526,8 @@ The rules above are pinned by:
 | `__tests__/bridge/bridgeDaemonHardening.test.ts` | pairing, input validation, v2 pane scope (races, cache), socket errors, frame cap — over a real TLS WebSocket |
 | `__tests__/bridge/legacyPaneScope.test.ts` | every pane v2 `listPanes` advertises passes the v2 pane scope |
 | `__tests__/bridge/bridgeDisclosure.test.ts` | over a real TLS WebSocket: no frame before authentication names the project; a failed request is answered with a fixed message; the host log holds the failure's class only, written on the 1st, 2nd, 4th, 8th… occurrence |
+| `__tests__/bridge/TLSCertificate.test.ts`, `__tests__/bridge/TokenStore.test.ts` | identity files: missing, incomplete, invalid, unreadable and linked files are refused and left as found; failed writes; two processes creating the pair together; the unchanged fingerprint |
+| `__tests__/bridge/bridgeIdentityFailClosed.test.ts` | the same through the daemon over a real TLS WebSocket with the real device store: start, restart, a device list that goes bad while running, and its recovery |
 | `__tests__/bridge/clientErrors.test.ts` | the length bound applied to kept messages; the reviewed list of places where bridge code reads an error's message |
 | `__tests__/daemon/daemonConnection.test.ts` | auth, project scoping, crash resistance, stream limits |
 | `__tests__/daemon/bridgeConfigIntegrity.test.ts` | config reads, atomic writes, concurrent mutation |
