@@ -6,9 +6,11 @@ import type { IncomingMessage } from 'node:http';
  *
  * A browser sends `Origin` on every WebSocket it opens and a page cannot
  * remove it; the local tools this daemon is for do not send one. The token
- * still decides who is authenticated. This only stops a web page the user
- * happens to have open from reaching the listener at all, so it cannot probe
- * it, hold connections open or try tokens.
+ * still decides who is authenticated. This stops a web page the user happens
+ * to have open from opening a WebSocket to the listener, so it cannot hold
+ * one open or try tokens. It does not hide the listener: a page's plain HTTP
+ * request to the port is still answered, with 426, by the HTTP server
+ * underneath.
  *
  * Every value is refused, `null` and the empty string included: there is no
  * list of allowed origins to get wrong. A program that is not a browser can

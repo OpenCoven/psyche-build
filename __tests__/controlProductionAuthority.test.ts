@@ -1,4 +1,3 @@
-import { randomBytes } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { connect } from 'node:net';
@@ -54,7 +53,10 @@ async function startAsProductionDoes(): Promise<{
     readEvents: () => ({ events: [], nextSequence: 0, gap: false }),
   };
   const credentials = await createControlCredentialStore({ projectRoot, filePath, stateRoot });
-  const endpoint = path.join(tmpdir(), `psyche-prod-${randomBytes(6).toString('hex')}.sock`);
+  // In a directory of its own: the server refuses one that others can write
+  // to, which the shared temporary directory is on Linux.
+  const socketDirectory = await mkdtemp(path.join(tmpdir(), 'pprod-'));
+  const endpoint = path.join(socketDirectory, 's.sock');
   // The same options the daemon passes, less the browser broker: no
   // `operatorCommandPolicy`.
   const server = await ControlServer.start({
@@ -63,6 +65,7 @@ async function startAsProductionDoes(): Promise<{
   cleanups.push(async () => {
     await server.close();
     await rm(projectRoot, { recursive: true, force: true });
+    await rm(socketDirectory, { recursive: true, force: true });
   });
   return {
     projectRoot,

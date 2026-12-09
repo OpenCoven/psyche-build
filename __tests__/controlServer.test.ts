@@ -1,7 +1,8 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdir, realpath, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
 import { createConnection } from 'node:net';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import type {
@@ -180,7 +181,11 @@ function wrapJournal(
 describe('control server runtime integration', () => {
   it('does not execute a frame queued after a terminal connection failure', async () => {
     const root = await testProject();
-    const endpoint = `.control-server-${randomBytes(6).toString('hex')}.sock`;
+    // In a directory of its own, not the checkout: the server refuses a
+    // directory that group or others can write to.
+    const socketDirectory = await mkdtemp(path.join(tmpdir(), 'pcs-'));
+    testRoots.push(socketDirectory);
+    const endpoint = path.join(socketDirectory, 's.sock');
     const snapshot = vi.fn(() => ({
       ownerEpoch: 1,
       sequence: 0,

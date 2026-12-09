@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createControlCredentialStore } from '../src/control/credentials.js';
+import { controlEndpointForProject } from '../src/control/endpoint.js';
 import { ControlServer } from '../src/control/server.js';
 
 /**
@@ -17,6 +18,8 @@ import { ControlServer } from '../src/control/server.js';
 
 const posix = process.platform !== 'win32';
 const failChmodFor = new Set<string>();
+/** Runs just before an injected failure, while the server is still listening. */
+let beforeChmodFails: ((target: string) => Promise<void>) | undefined;
 
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
@@ -24,6 +27,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
     ...actual,
     chmod: async (target: Parameters<typeof actual.chmod>[0], mode: Parameters<typeof actual.chmod>[1]) => {
       if (failChmodFor.has(String(target))) {
+        await beforeChmodFails?.(String(target));
         throw Object.assign(new Error(`EPERM: operation not permitted, chmod '${String(target)}'`), { code: 'EPERM' });
       }
       return actual.chmod(target, mode);
@@ -37,6 +41,8 @@ let sockets: Socket[] = [];
 
 afterEach(async () => {
   failChmodFor.clear();
+  beforeChmodFails = undefined;
+  vi.restoreAllMocks();
   for (const socket of sockets) socket.destroy();
   sockets = [];
   await Promise.all(servers.map((server) => server.close().catch(() => undefined)));
@@ -125,18 +131,25 @@ describe.skipIf(!posix)('control socket: a peer that does not authenticate', () 
     } finally {
       clearInterval(trickle);
     }
-    expect(peer.frames().map((frame) => frame.code)).toEqual(['auth_timeout']);
+    // A byte written as the server closes can cost this peer the error frame,
+    // so only its absence of anything else is asserted here. The silent peer
+    // above, which writes nothing, pins the frame itself.
+    const codes = peer.frames().map((frame) => frame.code);
+    expect(codes.length).toBeLessThanOrEqual(1);
+    expect(codes.every((code) => code === 'auth_timeout')).toBe(true);
   });
 
   it('is not given longer by a second connection, and does not take the first one down', async () => {
     const root = await sandbox();
     const endpoint = path.join(root, 's.sock');
     const { credentials, project } = await startServer(root, endpoint, { preAuthDeadlineMs: 200 });
+    // Fetched before connecting: nothing but the hello stands inside the deadline.
+    const operatorToken = await credentials.operatorToken();
     const silent = await connect(endpoint);
     const client = await connect(endpoint);
     client.send({
       version: 1, type: 'hello', requestId: 'hello',
-      token: await credentials.operatorToken(), clientName: 'deadline-test', projectRoot: project,
+      token: operatorToken, clientName: 'deadline-test', projectRoot: project,
     });
 
     expect(await within(silent.closed, 2000)).toBe('closed');
@@ -180,6 +193,51 @@ describe.skipIf(!posix)('control socket: who can reach it', () => {
     expect((await stat(endpoint)).mode & 0o777).toBe(0o600);
   });
 
+  it('closes what it had accepted when it cannot restrict the socket', async () => {
+    const root = await sandbox();
+    const endpoint = path.join(root, 's.sock');
+    failChmodFor.add(endpoint);
+    let early: Awaited<ReturnType<typeof connect>> | undefined;
+    // The socket is listening and not yet restricted: a peer gets in here.
+    beforeChmodFails = async () => { early = await connect(endpoint); };
+
+    await expect(startServer(root, endpoint, { preAuthDeadlineMs: 5000 }))
+      .rejects.toThrow('Could not secure the control socket (EPERM)');
+
+    expect(early).toBeDefined();
+    // Closed by the failed start, well before the deadline would have.
+    expect(await within(early!.closed, 1500)).toBe('closed');
+    const refused = createConnection(endpoint);
+    sockets.push(refused);
+    const [error] = await once(refused, 'error') as [NodeJS.ErrnoException];
+    expect(error.code).toBe('ENOENT');
+  });
+
+  it("tightens the product's own directory when it starts there", async () => {
+    const root = await sandbox();
+    const endpoint = controlEndpointForProject(root);
+    await mkdir(path.dirname(endpoint), { recursive: true });
+    await chmod(path.dirname(endpoint), 0o755);
+
+    await startServer(root, endpoint);
+
+    expect((await stat(path.dirname(endpoint))).mode & 0o777).toBe(0o700);
+    expect((await stat(endpoint)).mode & 0o777).toBe(0o600);
+  });
+
+  it('does not start in a directory that belongs to another user', async () => {
+    const root = await sandbox();
+    const directory = path.join(root, 'theirs');
+    await mkdir(directory, { mode: 0o700 });
+    const owner = process.getuid!();
+    vi.spyOn(process, 'getuid').mockReturnValue(owner + 1);
+
+    await expect(startServer(root, path.join(directory, 's.sock')))
+      .rejects.toThrow('Could not secure the control socket directory (not owned by this user)');
+
+    await expect(stat(path.join(directory, 's.sock'))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
   it('does not start in a directory other users can write to, and does not change it', async () => {
     const root = await sandbox();
     const shared = path.join(root, 'shared');
@@ -200,7 +258,7 @@ describe.skipIf(!posix)('control socket: who can reach it', () => {
     await writeFile(path.join(root, 'file'), '');
 
     await expect(startServer(root, path.join(root, 'link', 's.sock')))
-      .rejects.toThrow('Could not secure the control socket directory');
+      .rejects.toThrow('Could not secure the control socket directory (a symbolic link)');
     await expect(startServer(root, path.join(root, 'file', 's.sock')))
       .rejects.toThrow('Could not secure the control socket directory');
   });

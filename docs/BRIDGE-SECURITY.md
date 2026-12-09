@@ -579,7 +579,8 @@ listener, hold connections and try tokens. `verifyLoopbackClient`
 carries an `Origin` header, whatever its value: a browser always sends one, and
 the local tools this daemon is for do not. There is no list of allowed
 origins. A client that is a web page, or that sets `Origin` itself, can no
-longer connect; none in this repository does.
+longer connect; none in this repository does. A page can therefore no longer
+open a WebSocket, hold one open or try tokens.
 
 **The loopback token was replaced after any read failure.** `readOrCreateToken`
 created a new token when the file could not be read, and when it was shorter
@@ -591,11 +592,18 @@ that is not there is the only thing read as "no token yet":
 | Absent | A token is created, once, by an exclusive hard link |
 | Cannot be read | `Could not read the daemon token`, with the errno name; the daemon does not start |
 | Empty, blank or shorter than 32 characters | `Invalid daemon token`; the daemon does not start and the file is left as it is |
+| A symbolic link that points at nothing | `Could not read the daemon token: the token file is a symbolic link that points at nothing`; nothing is written through the link |
 | Cannot be created | `Could not create the daemon token`, with the errno name |
 
 To recover from an invalid token file, restore it or delete it. Deleting it
 creates a new token at the next start, and every client must read the file
 again. Two daemons that start together with no token end up with the same one.
+
+The token is the first thing the daemon reads, and the control socket's
+directory is checked when its server starts. `psyche mcp` starts the daemon
+detached, with its output discarded, so either failure reaches the caller
+only as `control_owner_unavailable`. Run the daemon by hand to see the
+message, as [Agent surface control](./AGENT-SURFACE-CONTROL.md) describes.
 
 **The control socket was restricted after it was already listening, and a
 failure to restrict it was ignored.** A Unix socket is created with whatever
@@ -627,6 +635,19 @@ What this rule does not cover:
   are not re-validated. That needs an approved design and is tracked in #506.
 - The token file's own mode is not repaired if it was loosened after it was
   created, and the token is read through a symbolic link if one is there.
+- A web page can still tell that something is listening on the port. A plain
+  HTTP request from a page is answered with `426 Upgrade Required` by the HTTP
+  server under the WebSocket, and the page can hold such a connection for as
+  long as that server keeps it alive.
+- Only the socket's own directory is examined: not the directories above it,
+  and not access control lists.
+- A directory the caller chose is accepted when others can read and enter it
+  (mode `0755`). With a permissive umask the socket is then reachable by
+  other users between `listen` and `chmod`. The product's own directory is
+  `0700`, and it is the only one the daemon uses.
+- The timeout's message says the `hello` was not received, also when it was
+  received and its verification outlasted the deadline. The connection stays
+  unauthenticated either way.
 - Neither listener caps the number of unauthenticated connections. Each is
   bounded in time only.
 - The control socket still removes whatever is at its path before it binds,
