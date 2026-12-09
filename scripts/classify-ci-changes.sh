@@ -30,7 +30,7 @@ if valid_sha "$head_sha" && [[ "$base_sha" != "$(printf '0%.0s' {1..40})" ]] && 
         changed_paths+=("$path")
       done < <(git diff --no-renames --name-only -z "$base_sha...$head_sha")
       classification_complete=true
-    elif [[ "$event_name" == "push" ]]; then
+    elif [[ "$event_name" == "push" || "$event_name" == "merge_group" ]]; then
       while IFS= read -r -d '' path; do
         changed_paths+=("$path")
       done < <(git diff --no-renames --name-only -z "$base_sha" "$head_sha")
@@ -68,9 +68,16 @@ if "$classification_complete"; then
           typescript=true
           ;;
         *)
-          desktop=true
-          ios=true
-          typescript=true
+          # Root-level prose (README, CHANGELOG, SECURITY and the like) is
+          # read by the docs and release-notes checks, not by any native
+          # build. Anything else unrecognized still runs every surface.
+          if [[ "$path" != */* && ( "$path" == *.md || "$path" == LICENSE ) ]]; then
+            typescript=true
+          else
+            desktop=true
+            ios=true
+            typescript=true
+          fi
           ;;
       esac
     done

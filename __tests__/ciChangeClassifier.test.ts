@@ -33,7 +33,7 @@ function classify(
   cwd: string,
   baseSha: string,
   headSha: string,
-  eventName: 'pull_request' | 'push',
+  eventName: 'pull_request' | 'push' | 'merge_group',
 ): Record<string, string> {
   const output = join(cwd, 'github-output.txt');
   execFileSync('bash', [classifier], {
@@ -117,6 +117,53 @@ describe('CI change classifier', () => {
 
     expect(classify(cwd, base, head, 'pull_request')).toMatchObject({
       desktop: 'true',
+      typescript: 'true',
+    });
+  });
+
+  it('runs only the TypeScript and docs surface for root-level prose', () => {
+    const cwd = createRepository();
+    const base = git(cwd, 'rev-parse', 'HEAD');
+    writeFileSync(join(cwd, 'CHANGELOG.md'), '# Changelog\n');
+    writeFileSync(join(cwd, 'README.md'), 'changed\n');
+    writeFileSync(join(cwd, 'LICENSE'), 'license\n');
+    const head = commitAll(cwd, 'change root prose');
+
+    expect(classify(cwd, base, head, 'pull_request')).toEqual({
+      desktop: 'false',
+      ios: 'false',
+      typescript: 'true',
+    });
+  });
+
+  it('keeps every surface for prose that is not at the root, or a root file that is not prose', () => {
+    const cwd = createRepository();
+    const base = git(cwd, 'rev-parse', 'HEAD');
+    mkdirSync(join(cwd, 'release'), { recursive: true });
+    writeFileSync(join(cwd, 'release/NOTES.md'), 'notes\n');
+    const nested = commitAll(cwd, 'change nested prose');
+    writeFileSync(join(cwd, 'tsconfig.json'), '{}\n');
+    const rootConfig = commitAll(cwd, 'change root config');
+
+    for (const [from, to] of [[base, nested], [nested, rootConfig]]) {
+      expect(classify(cwd, from, to, 'pull_request')).toEqual({
+        desktop: 'true',
+        ios: 'true',
+        typescript: 'true',
+      });
+    }
+  });
+
+  it('classifies a merge group by the change between its base and head', () => {
+    const cwd = createRepository();
+    const base = git(cwd, 'rev-parse', 'HEAD');
+    mkdirSync(join(cwd, 'native/ios'), { recursive: true });
+    writeFileSync(join(cwd, 'native/ios/Feature.swift'), 'struct Feature {}\n');
+    const head = commitAll(cwd, 'queued iOS change');
+
+    expect(classify(cwd, base, head, 'merge_group')).toEqual({
+      desktop: 'false',
+      ios: 'true',
       typescript: 'true',
     });
   });

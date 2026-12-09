@@ -84,6 +84,43 @@ describe('pull request CI workflow contract', () => {
     expect(workflow.match(/^\s{4}timeout-minutes: 60$/gm)).toHaveLength(2);
   });
 
+  it('reports the required checks on merge queue groups, classified by the group change', () => {
+    const workflow = workflowSource();
+    const changes = workflowJobSource(workflow, 'changes');
+
+    expect(workflow).toMatch(/^on:\n  pull_request:\n(?:  #.*\n)*  merge_group:\n  push:\n/m);
+    expect(changes).toContain(
+      'BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}',
+    );
+    expect(changes).toContain(
+      'HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}',
+    );
+  });
+
+  it('keeps macOS runners for the jobs that need macOS', () => {
+    const workflow = workflowSource();
+    const runner = (job: string) => workflowJobSource(workflow, job).match(/^    runs-on: (.+)$/m)?.[1];
+
+    // The organization has few concurrent macOS runners, so a job that does
+    // not depend on macOS must not hold one.
+    expect(runner('quality')).toBe('macos-15');
+    expect(runner('rust-test')).toBe('macos-15');
+    expect(runner('ios-core')).toBe('macos-15');
+    expect(runner('ios-app')).toBe('macos-15');
+    expect(runner('changes')).toBe('ubuntu-24.04');
+    expect(runner('desktop-web')).toBe('ubuntu-24.04');
+    expect(runner('typescript-rust')).toBe('ubuntu-24.04');
+    expect(runner('ios')).toBe('ubuntu-24.04');
+  });
+
+  it('cancels a superseded run in every pull request workflow that uses macOS', () => {
+    for (const file of ['contributor-acceptance.yml', 'psyche-lifecycle.yml', 'psyche-receipt-binding.yml']) {
+      const source = readFileSync(path.resolve('.github/workflows', file), 'utf8');
+      expect(source, file).toContain('macos-15');
+      expect(source, file).toMatch(/^concurrency:\n  group: [a-z-]+-\$\{\{ github\.ref \}\}\n  cancel-in-progress: true$/m);
+    }
+  });
+
   it('does not trigger CI or release workflows for the retired sync lock branch', () => {
     const workflow = workflowSource();
     const releaseWorkflow = readFileSync(releaseWorkflowPath, 'utf8');
