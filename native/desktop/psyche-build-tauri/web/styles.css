@@ -4973,19 +4973,20 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
 
 /* -------- Grid: sidebar | inset card -------- */
 /* .titlebar and .workbench step out of the box tree so their children share
-   one grid with the update notice and footer; every element keeps its id and
+   one grid with the save and update notices and the footer; every element keeps its id and
    place in the DOM, so nothing that queries or measures them moves. */
 .app {
   isolation: isolate;
   grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
-  grid-template-rows: var(--titlebar-h) minmax(0, 1fr) auto auto;
+  /* titlebar, workbench, save and update notices (empty unless shown), footer */
+  grid-template-rows: var(--titlebar-h) minmax(0, 1fr) auto auto auto;
   background: rgb(var(--rgb-deep));
 }
 .app[data-sidebar="collapsed"] { grid-template-columns: var(--mini-rail-w) minmax(0, 1fr); }
 .app > .titlebar,
 .app > .workbench { display: contents; }
 
-/* The raised card is painted once, behind the four rows it frames. */
+/* The raised card is painted once, behind the rows it frames. */
 .app::before {
   content: "";
   grid-column: 2;
@@ -5041,14 +5042,19 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
   background: transparent;
   border-radius: 0;
 }
-.app > .update-banner {
+.app > .workspace-save-notice {
   grid-column: 2;
   grid-row: 3;
   margin: 0 calc(var(--inset-gap) + 1px) 0 1px;
 }
-.app > .footer-stack {
+.app > .update-banner {
   grid-column: 2;
   grid-row: 4;
+  margin: 0 calc(var(--inset-gap) + 1px) 0 1px;
+}
+.app > .footer-stack {
+  grid-column: 2;
+  grid-row: 5;
   margin: 0 calc(var(--inset-gap) + 1px) calc(var(--inset-gap) + 1px) 1px;
 }
 .app > .footer-stack > .status-bar {

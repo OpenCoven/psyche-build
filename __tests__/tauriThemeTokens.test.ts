@@ -174,7 +174,24 @@ describe('theme tokens', () => {
     expect(ruleBlock('.app')).toMatch(/background:\s*rgb\(var\(--rgb-deep\)\);/);
     expect(stylesCss).toMatch(/\.app > \.titlebar,\s*\.app > \.workbench \{ display: contents; \}/);
     expect(ruleBlock('.app > .workbench > .detail')).toMatch(/grid-column:\s*2;/);
-    expect(ruleBlock('.app > .footer-stack')).toMatch(/grid-row:\s*4;/);
+    expect(ruleBlock('.app > .footer-stack')).toMatch(/grid-row:\s*5;/);
+  });
+
+  it('keeps the workspace save notice, update notice and footer in their own rows inside the card', () => {
+    const shell = stylesCss.slice(stylesCss.lastIndexOf('/* -------- Grid: sidebar | inset card'));
+    const app = shell.match(/\n\.app \{([^}]*)\}/)![1];
+    // titlebar, workbench, save notice, update notice, footer: the same rows as main.
+    expect(app).toMatch(/grid-template-rows: var\(--titlebar-h\) minmax\(0, 1fr\) auto auto auto;/);
+    const rows: Array<[string, number]> = [
+      ['.app > .workspace-save-notice', 3],
+      ['.app > .update-banner', 4],
+      ['.app > .footer-stack', 5],
+    ];
+    for (const [selector, row] of rows) {
+      const block = ruleBlock(selector) ?? '';
+      expect(block, selector).toMatch(/grid-column:\s*2;/);
+      expect(block, selector).toMatch(new RegExp(`grid-row:\\s*${row};`));
+    }
   });
 
   it('titles the workspace header with the active project and its branch', () => {
