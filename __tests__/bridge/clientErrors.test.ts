@@ -144,6 +144,9 @@ describe("LAN bridge sources", () => {
       // (Same source line as the one above; both sites are listed.)
       // A constant from PRE_AUTH_ERRORS, used as the close reason.
       "Session.ts|this.ctx.socket.close(closeCode, error.message);",
+      // BridgeStateError only: worded by the bridge, no path. Shown to the
+      // host's user in the status line, never sent to a client.
+      "readStateFile.ts|return error instanceof BridgeStateError ? error.message : otherwise;",
       // The decoder's own error. WSSListener catches it and sends a constant.
       "wireProtocol.ts|throw new Error(`wireProtocol: invalid JSON: ${String(e)}`);",
     ];

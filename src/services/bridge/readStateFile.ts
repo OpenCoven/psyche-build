@@ -39,6 +39,15 @@ export class BridgeStateError extends Error {
  * not a regular file (a directory, a symbolic link, a FIFO), is an error: the
  * caller must not treat it as "nothing stored yet" and create a replacement.
  */
+/**
+ * What to show the host's user when a bridge command failed: the message of a
+ * `BridgeStateError`, which was written for them and holds no path, or else
+ * the given fixed words. Never the text of any other error.
+ */
+export function bridgeFailureStatus(error: unknown, otherwise: string): string {
+  return error instanceof BridgeStateError ? error.message : otherwise;
+}
+
 export async function readStateFile(filePath: string, label: string): Promise<string | null> {
   try {
     const entry = await fs.lstat(filePath).catch((error: unknown) => {
@@ -46,9 +55,15 @@ export async function readStateFile(filePath: string, label: string): Promise<st
       throw error;
     });
     if (entry === null) return null;
-    if (!entry.isFile()) throw new Error("Expected a regular file");
-    return await fs.readFile(filePath, "utf8");
+    if (!entry.isFile()) throw new BridgeStateError(`Could not read ${label} (not a regular file)`);
+    return await fs.readFile(filePath, "utf8").catch((error: unknown) => {
+      // Removed between the two calls, as another process does when it takes
+      // back a certificate whose key it could not place. That is absent.
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw error;
+    });
   } catch (error) {
+    if (error instanceof BridgeStateError) throw error;
     throw new BridgeStateError(`Could not read ${label}`, error);
   }
 }
