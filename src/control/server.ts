@@ -787,6 +787,9 @@ export class ControlServer {
             getIdentity: () => identity,
             getToken: () => token,
             setIdentity: (value, id, authenticatedToken) => {
+              // The deadline can pass while a hello is being verified. The
+              // connection is closed by then and stays unauthenticated.
+              if (closing) return;
               identity = value;
               clientId = id;
               token = authenticatedToken;

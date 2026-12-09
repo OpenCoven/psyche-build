@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -157,6 +157,24 @@ describe.skipIf(!posix)('loopback daemon token file', () => {
 
     await expect((await load()).readOrCreateToken()).rejects.toThrow('Could not read the daemon token (EISDIR)');
     expect((await stat(tokenFile())).isDirectory()).toBe(true);
+  });
+
+  it.skipIf(!posix)('reads a token through a link, and says so when the link points at nothing', async () => {
+    const elsewhere = path.join(home, 'kept-elsewhere');
+    await mkdir(tokenDirectory(), { recursive: true });
+    await symlink(elsewhere, tokenFile());
+
+    const failure = await (await load()).readOrCreateToken().catch((error: Error) => error);
+
+    expect((failure as Error).message).toContain('a symbolic link that points at nothing');
+    expect((failure as Error).message).not.toContain(home);
+    // Nothing was written through the link, and the link is still there.
+    await expect(stat(elsewhere)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await readdir(tokenDirectory())).toEqual(['token']);
+
+    const token = 'c'.repeat(64);
+    await writeFile(elsewhere, `${token}\n`, { mode: 0o600 });
+    expect(await (await load()).readOrCreateToken()).toBe(token);
   });
 
   it.skipIf(!notRoot)('reports a token it could not create, and leaves nothing behind', async () => {

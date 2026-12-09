@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { link, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { link, lstat, mkdir, open, readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { psycheUserConfigDirectory } from '../control/credentialPaths.js';
 
@@ -11,6 +11,10 @@ const CREATE_ATTEMPTS = 3;
 export const DAEMON_TOKEN_INVALID_MESSAGE =
   'Invalid daemon token: the token file is too short to be a token and was left as it is. '
   + 'Restore it, or delete it to create a new token; clients read the token from that file.';
+
+export const DAEMON_TOKEN_DANGLING_LINK_MESSAGE =
+  'Could not read the daemon token: the token file is a symbolic link that points at nothing, and was left as it is. '
+  + 'Restore what it points at, or delete the link to create a new token.';
 
 function errnoName(error: unknown): string {
   const code = (error as { code?: unknown } | null)?.code;
@@ -35,6 +39,9 @@ export async function readOrCreateToken(): Promise<string> {
     if (created !== null) return created;
     // Another process created it first: read that one.
   }
+  // The name is taken, yet there is nothing to read behind it.
+  const entry = await lstat(TOKEN_FILE).catch(() => null);
+  if (entry?.isSymbolicLink()) throw new Error(DAEMON_TOKEN_DANGLING_LINK_MESSAGE);
   throw new Error('Could not create the daemon token (EEXIST)');
 }
 
@@ -61,7 +68,15 @@ async function createToken(): Promise<string | null> {
   const temporary = `${TOKEN_FILE}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
   try {
     await mkdir(TOKEN_DIR, { recursive: true, mode: 0o700 });
-    await writeFile(temporary, token + '\n', { mode: 0o600, flag: 'wx' });
+    // Flushed before it is linked: a power loss must not leave an empty file
+    // under the token's name, which would then need deleting by hand.
+    const handle = await open(temporary, 'wx', 0o600);
+    try {
+      await handle.writeFile(token + '\n');
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
     try {
       await link(temporary, TOKEN_FILE);
     } catch (error) {

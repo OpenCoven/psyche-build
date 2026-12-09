@@ -58,6 +58,7 @@ export async function secureControlEndpointParent(
   try {
     await mkdir(parent, { recursive: true, mode: 0o700 });
     const info = await lstat(parent);
+    if (info.isSymbolicLink()) refuse('a symbolic link');
     if (!info.isDirectory()) refuse('not a directory');
     const uid = process.getuid?.();
     if (uid !== undefined && info.uid !== uid) refuse('not owned by this user');
