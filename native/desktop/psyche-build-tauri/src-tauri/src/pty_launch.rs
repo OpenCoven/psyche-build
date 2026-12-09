@@ -559,7 +559,10 @@ fn pty_attach_blocking(
         child,
         attach_client_writer,
     )?;
-    if !ATTACH_CLIENTS.lock().record(document, &thread_id, result.generation) {
+    if !ATTACH_CLIENTS
+        .lock()
+        .record(document, &thread_id, result.generation)
+    {
         // The document that asked for this client was replaced while it
         // attached: no page will ever show it, and the new document must be
         // able to attach the same session.
@@ -647,7 +650,9 @@ pub(crate) fn release_attach_clients(clients: Vec<(String, u64)>) -> usize {
             Ok(StopSessionOutcome::RecordedDuringStart { .. }) => released += 1,
             // Its exit is still to come, and stays unreported.
             Err(PtyLifecycleError::AlreadyStopping { .. }) => {}
-            Err(_) => ATTACH_CLIENTS.lock().forget_released(&thread_id, generation),
+            Err(_) => ATTACH_CLIENTS
+                .lock()
+                .forget_released(&thread_id, generation),
         }
     }
     released

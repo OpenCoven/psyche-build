@@ -403,7 +403,11 @@ impl NativeProjectAuthority {
             {
                 break;
             }
-            if self.inner.changed.wait_until(&mut roots, deadline).timed_out()
+            if self
+                .inner
+                .changed
+                .wait_until(&mut roots, deadline)
+                .timed_out()
                 && roots
                     .values()
                     .any(|authority| authority.in_flight_submissions > 0)
@@ -587,7 +591,9 @@ async fn native_project_open(
     let selected = selected
         .into_path()
         .map_err(|error| format!("project picker returned an unavailable path: {error}"))?;
-    authority.authorize_native_open_for(&selected, document).map(Some)
+    authority
+        .authorize_native_open_for(&selected, document)
+        .map(Some)
 }
 
 #[tauri::command]
