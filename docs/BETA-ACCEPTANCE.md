@@ -64,7 +64,7 @@ silicon:
 | `G3.4`, `G3.5` | Full | Full | Failed on `rc-4ed92de5903a`; repaired by #607 |
 | `G3.6` | Full | Full | Checked after each `G3` case |
 | `G4.1`, `G4.2` | Full | Full | #607 and #625 run against state written by `v0.0.2` |
-| `G4.3`, `G4.4` | Smoke | Full | #623 rewrites the saved appearance settings that `v0.0.2` reads back after rollback |
+| `G4.3`, `G4.4` | Smoke | Full | #623 ignores the saved appearance settings and must hand them back unchanged to `v0.0.2` after rollback |
 
 Four observations ride on rows above. The first three are the packaged proof
 the pull requests name for themselves:
@@ -82,9 +82,10 @@ the pull requests name for themselves:
   (#607).
 - If #623 is in the candidate: before `G4.1`, choose a theme other than the
   default in `v0.0.2`, turn vibrancy on and move the opacity. The candidate
-  has none of those controls and saves its own values under the same key. In
-  `G4.4`, record whether `v0.0.2` shows the earlier choices after rollback. If
-  it does not, that is state dropped without a report, and the row says so.
+  has none of those controls; it ignores the saved values and keeps them in
+  storage. In `G4.4`, record whether `v0.0.2` shows the earlier choices after
+  rollback. If it does not, that is state dropped without a report, and the
+  row says so.
 
 ## What you need before you start
 
