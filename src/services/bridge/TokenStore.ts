@@ -37,8 +37,13 @@ function isDeviceRecord(value: unknown): value is DeviceRecord {
     && typeof device.lastSeenAt === "string";
 }
 
+/**
+ * Over UTF-16 code units, not UTF-8: encoding as UTF-8 turns every unpaired
+ * surrogate into the same replacement character, so two different strings
+ * would compare as equal where `===` told them apart.
+ */
 function tokenDigest(token: string): Buffer {
-  return createHash("sha256").update(token, "utf8").digest();
+  return createHash("sha256").update(Buffer.from(token, "utf16le")).digest();
 }
 
 /**
