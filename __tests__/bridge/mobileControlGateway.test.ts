@@ -804,20 +804,105 @@ describe('MobileControlGateway pane mutations', () => {
     expect(state.launches).toBe(130);
   });
 
-  it('remembers keys for a bounded number of devices, dropping the one idle longest', async () => {
+  it('remembers keys for 64 devices and drops the one that spawned least recently', async () => {
     const { gateway, state } = countingGateway();
-    await gateway.handle(spawnRequest(), from('device-idle'));
+    // `device-busy` is the older of the two, so dropping by age of first use
+    // would drop it. It keeps spawning, so by last use `device-idle` goes.
     await gateway.handle(spawnRequest(), from('device-busy'));
-    for (let i = 0; i < 63; i += 1) {
+    await gateway.handle(spawnRequest(), from('device-idle'));
+    for (let i = 0; i < 62; i += 1) {
       await gateway.handle(spawnRequest(), from(`device-${i}`));
       await gateway.handle(spawnRequest({ requestId: 'again' }), from('device-busy'));
     }
-    expect(state.launches).toBe(65);
+    expect(state.launches).toBe(64);
 
-    await gateway.handle(spawnRequest({ requestId: 'busy-retry' }), from('device-busy'));
-    expect(state.launches).toBe(65);
+    // Exactly 64 devices: all are still remembered.
     await gateway.handle(spawnRequest({ requestId: 'idle-retry' }), from('device-idle'));
+    expect(state.launches).toBe(64);
+    await gateway.handle(spawnRequest({ requestId: 'again' }), from('device-busy'));
+
+    // A 65th pushes out the one that spawned least recently, which is now device-0.
+    await gateway.handle(spawnRequest(), from('device-new'));
+    expect(state.launches).toBe(65);
+    await gateway.handle(spawnRequest({ requestId: 'busy-retry' }), from('device-busy'));
+    await gateway.handle(spawnRequest({ requestId: 'idle-retry-2' }), from('device-idle'));
+    expect(state.launches).toBe(65);
+    await gateway.handle(spawnRequest({ requestId: 'zero-retry' }), from('device-0'));
     expect(state.launches).toBe(66);
+  });
+
+  it('removes only its own entry when a spawn fails after the device was forgotten', async () => {
+    let launches = 0;
+    const settle: Array<{ resolve: (id: string) => void; reject: (error: Error) => void }> = [];
+    const gateway = mutationGateway({
+      spawnPane: () => {
+        launches += 1;
+        return new Promise((resolve, reject) => {
+          settle.push({ resolve: (id) => resolve({ id }), reject });
+        });
+      },
+    });
+
+    const first = gateway.handle(spawnRequest({ requestId: 'first' }), from('device-a'));
+    await vi.waitFor(() => expect(settle).toHaveLength(1));
+    gateway.forgetDevice('device-a');
+    const second = gateway.handle(spawnRequest({ requestId: 'second' }), from('device-a'));
+    await vi.waitFor(() => expect(settle).toHaveLength(2));
+
+    settle[0].reject(new Error('first launch failed'));
+    await expect(first).rejects.toThrow('first launch failed');
+    // The failed first launch must not take the second one's entry with it.
+    const third = gateway.handle(spawnRequest({ requestId: 'third' }), from('device-a'));
+    settle[1].resolve('%202');
+
+    await expect(second).resolves.toMatchObject({ id: '%202' });
+    await expect(third).resolves.toMatchObject({ id: '%202' });
+    expect(launches).toBe(2);
+  });
+
+  it('remembers nothing for a spawn whose executor throws at once', async () => {
+    let available = false;
+    let launches = 0;
+    const gateway = mutationGateway({
+      spawnPane: () => {
+        if (!available) throw new Error('no executor yet');
+        launches += 1;
+        return Promise.resolve({ id: `%${300 + launches}` });
+      },
+    });
+    await gateway.handle(spawnRequest(), from('device-first')).catch(() => undefined);
+    available = true;
+    await gateway.handle(spawnRequest(), from('device-first'));
+    for (let i = 0; i < 63; i += 1) await gateway.handle(spawnRequest(), from(`device-${i}`));
+    available = false;
+
+    // A device whose spawn cannot even start takes no one's place...
+    await expect(gateway.handle(spawnRequest(), from('device-failing'))).rejects.toThrow('no executor yet');
+    available = true;
+    await gateway.handle(spawnRequest({ requestId: 'retry' }), from('device-first'));
+    expect(launches).toBe(64);
+    // ...and can retry the key.
+    await gateway.handle(spawnRequest({ requestId: 'retry' }), from('device-failing'));
+    expect(launches).toBe(65);
+  });
+
+  it('tells long keys apart and replays them like any other', async () => {
+    const { gateway, state } = countingGateway();
+    const long = 'k'.repeat(200_000);
+
+    const first = await gateway.handle(spawnRequest({ idempotencyKey: `${long}a` }), from('device-a')) as { id: string };
+    await gateway.handle(spawnRequest({ idempotencyKey: `${long}b` }), from('device-a'));
+    const retry = await gateway.handle(
+      spawnRequest({ requestId: 'retry', idempotencyKey: `${long}a` }),
+      from('device-a'),
+    );
+
+    expect(state.launches).toBe(2);
+    expect(retry).toMatchObject({ id: first.id });
+    await expect(gateway.handle(
+      spawnRequest({ requestId: 'other', idempotencyKey: `${long}a`, title: 'different' }),
+      from('device-a'),
+    )).rejects.toMatchObject({ code: 'idempotency_conflict' });
   });
 
   it('forgets the keys of a device it is told to forget, and no other', async () => {
