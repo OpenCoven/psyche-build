@@ -584,6 +584,49 @@ describe('Tauri project/worktree/pane rail', () => {
     );
   });
 
+  it('keeps the previous release\'s appearance in storage so a rollback restores it', () => {
+    const storage = new Map<string, string>();
+    const localStorage = {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => { storage.set(key, value); },
+    };
+    const api = Function(
+      'localStorage', 'PsycheSessions',
+      `"use strict";
+      var SETTINGS_KEY = "psyche.tauri.settings.v1";
+      var DEFAULT_THEME = "coven", DEFAULT_BG_OPACITY = 0.94, MIN_BG_OPACITY = 0.5, MAX_BG_OPACITY = 1;
+      var HARD_MAX_PROJECTS = 10, HARD_MAX_BROWSER_TABS_PER_PROJECT = 10;
+      ${functionSource(mainJs, 'clampInt')}
+      ${functionSource(mainJs, 'clampFloat')}
+      ${functionSource(mainJs, 'loadSettings')}
+      var settings = loadSettings();
+      ${functionSource(mainJs, 'saveSettings')}
+      return { settings: settings, saveSettings: saveSettings };`,
+    );
+    const previousRelease = {
+      maxProjects: 5, maxBrowserTabsPerProject: 4, bgOpacity: 0.6, theme: 'midnight',
+      solidBg: false, sessionFilter: 'agents', selectedSessionKey: 'old',
+    };
+    storage.set('psyche.tauri.settings.v1', JSON.stringify(previousRelease));
+    const { settings, saveSettings } = api(localStorage, { normalizeSidebarFilter: (value: string) => value });
+
+    // This release runs on the Coven appearance and an unfiltered sidebar...
+    expect(settings).toMatchObject({ theme: 'coven', solidBg: true, sessionFilter: 'all', maxProjects: 5 });
+    settings.selectedSessionKey = 'new';
+    saveSettings();
+    // ...but persisting leaves the earlier choices for a rollback to find.
+    expect(JSON.parse(storage.get('psyche.tauri.settings.v1')!)).toEqual({
+      ...previousRelease,
+      selectedSessionKey: 'new',
+    });
+    expect(settings).toMatchObject({ theme: 'coven', solidBg: true });
+
+    // A fresh install has nothing to keep and stores this release's values.
+    storage.clear();
+    saveSettings();
+    expect(JSON.parse(storage.get('psyche.tauri.settings.v1')!)).toMatchObject({ theme: 'coven', solidBg: true });
+  });
+
   it('offers reversible session context actions and labels destructive close explicitly', () => {
     expect(mainJs).toMatch(/function\s+hideThread\(id\)/);
     expect(mainJs).toMatch(/function\s+reopenThreads\(projectId,\s*worktreePath\)/);
