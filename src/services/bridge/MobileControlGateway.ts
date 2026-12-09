@@ -77,6 +77,14 @@ export interface MobileControlGatewayOptions {
 }
 
 export interface MobileControlGatewayContext {
+  /**
+   * Stands for the paired device the request came from, on whatever
+   * connection it arrives. Derived by the bridge from the device's token, so
+   * a client cannot choose it. Idempotency keys are remembered per device
+   * scope: a retry has to work after a reconnect, which rules out the
+   * connection, and `clientId` is whatever a `hello` says it is.
+   */
+  deviceScope: string;
   ownerId: string;
   connectionId: string;
   sendBinary: (streamId: StreamId, sequence: number, payload: Uint8Array) => void;
@@ -93,13 +101,25 @@ export class MobileControlGatewayError extends Error {
   }
 }
 
+/** Spawn keys remembered for one device. */
 const MAX_REMEMBERED_SPAWNS = 128;
+/** Devices whose spawn keys are remembered. The one idle longest goes first. */
+const MAX_SPAWN_DEVICE_SCOPES = 64;
+
+interface RememberedSpawn {
+  fingerprint: string;
+  execution: Promise<PaneSpawnResult>;
+}
 
 export class MobileControlGateway {
-  private readonly spawnByKey = new Map<string, {
-    fingerprint: string;
-    execution: Promise<PaneSpawnResult>;
-  }>();
+  /**
+   * Device scope, then idempotency key. A key means something only together
+   * with the device that sent it: on one shared map a second paired device
+   * that sent the same key was handed the first device's pane, or was told by
+   * a conflict that the key was taken, or could push the first device's keys
+   * out and turn its retry into a second pane.
+   */
+  private readonly spawnsByDevice = new Map<string, Map<string, RememberedSpawn>>();
 
   private readonly mobileInspection: MobileInspection;
   private readonly remoteActions = new RemoteActionSessions({
@@ -196,6 +216,7 @@ export class MobileControlGateway {
           'launch target is not a published project or worktree');
 
         const { result, replayed } = await this.runSpawnOnce(
+          context.deviceScope,
           key,
           requestId,
           spawn,
@@ -380,20 +401,31 @@ export class MobileControlGateway {
     this.remoteActions.clearAll();
   }
 
+  /** Drop the spawn keys remembered for a device, for instance once it is revoked. */
+  forgetDevice(deviceScope: string): void {
+    this.spawnsByDevice.delete(deviceScope);
+  }
+
   /**
-   * One execution per idempotency key. A retry after a dropped reply replays
-   * the first outcome rather than spawning a second pane; the same key with a
-   * different payload is a client bug and is refused instead of silently
-   * returning something the caller did not ask for.
+   * One execution per device and idempotency key. A retry after a dropped
+   * reply replays the first outcome rather than spawning a second pane; the
+   * same key with a different payload from the same device is a client bug
+   * and is refused instead of silently returning something the caller did not
+   * ask for. Another device's use of the key is not looked at.
    */
   private async runSpawnOnce(
+    deviceScope: string,
     key: string,
     requestId: string,
     request: MobilePaneSpawnRequest,
     launch: () => Promise<PaneSpawnResult>,
   ): Promise<{ result: PaneSpawnResult; replayed: boolean }> {
+    // Without a scope every caller would share one set of keys again.
+    if (deviceScope.length === 0) throw new Error('spawn request has no device scope');
+
     const fingerprint = spawnFingerprint(request);
-    const prior = this.spawnByKey.get(key);
+    const remembered = this.spawnsForDevice(deviceScope);
+    const prior = remembered.get(key);
     if (prior) {
       if (prior.fingerprint !== fingerprint) {
         throw new MobileControlGatewayError(
@@ -406,21 +438,39 @@ export class MobileControlGateway {
     }
 
     const execution = launch();
-    this.spawnByKey.set(key, { fingerprint, execution });
+    remembered.set(key, { fingerprint, execution });
     // Bounded: the map would otherwise grow for the life of the daemon.
-    if (this.spawnByKey.size > MAX_REMEMBERED_SPAWNS) {
-      const oldest = this.spawnByKey.keys().next().value;
-      if (oldest !== undefined) this.spawnByKey.delete(oldest);
+    if (remembered.size > MAX_REMEMBERED_SPAWNS) {
+      const oldest = remembered.keys().next().value;
+      if (oldest !== undefined) remembered.delete(oldest);
     }
 
     try {
       return { result: await execution, replayed: false };
     } catch (error) {
       // A failure is not an outcome worth replaying — the client must be able
-      // to retry the same key once the cause is fixed.
-      this.spawnByKey.delete(key);
+      // to retry the same key once the cause is fixed. Only this execution's
+      // entry is removed: the device may have been forgotten and have started
+      // again under the same key while this one was running.
+      const current = this.spawnsByDevice.get(deviceScope);
+      if (current?.get(key)?.execution === execution) {
+        current.delete(key);
+        if (current.size === 0) this.spawnsByDevice.delete(deviceScope);
+      }
       throw error;
     }
+  }
+
+  /** The keys remembered for a device, marking it as the most recently used. */
+  private spawnsForDevice(deviceScope: string): Map<string, RememberedSpawn> {
+    const remembered = this.spawnsByDevice.get(deviceScope) ?? new Map<string, RememberedSpawn>();
+    this.spawnsByDevice.delete(deviceScope);
+    this.spawnsByDevice.set(deviceScope, remembered);
+    if (this.spawnsByDevice.size > MAX_SPAWN_DEVICE_SCOPES) {
+      const idlest = this.spawnsByDevice.keys().next().value;
+      if (idlest !== undefined) this.spawnsByDevice.delete(idlest);
+    }
+    return remembered;
   }
 
   /** Nothing mutates a target the workspace does not publish. */
