@@ -2459,7 +2459,19 @@
     settings.solidBg = true;
     settings.sessionFilter = PsycheSessions.normalizeSidebarFilter(settings.sessionFilter);
     settings.selectedSessionKey = typeof settings.selectedSessionKey === "string" ? settings.selectedSessionKey.slice(0, 1024) : "";
-    localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+    // The appearance the previous release let users choose (theme, vibrancy,
+    // opacity, sidebar filter) is ignored at run time but kept in storage, so
+    // rolling back to that release restores it instead of the Coven defaults.
+    var stored = Object.assign({}, settings);
+    try {
+      var previous = JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}");
+      if (previous && typeof previous === "object" && !Array.isArray(previous)) {
+        ["theme", "solidBg", "bgOpacity", "sessionFilter"].forEach(function (key) {
+          if (Object.prototype.hasOwnProperty.call(previous, key)) stored[key] = previous[key];
+        });
+      }
+    } catch (_) { /* unreadable settings are replaced, as before */ }
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(stored));
   }
   function saveProjectAppearances() {
     try {
