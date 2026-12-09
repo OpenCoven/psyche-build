@@ -5,8 +5,8 @@ import type { BridgeError } from "./wireProtocol.js";
  *
  * A client is told a code and a message the bridge wrote. Text raised by a
  * provider, an executor, the file system or a child process can carry
- * absolute paths and tool output, so it is logged on the host and replaced
- * here by a fixed message. This holds for authenticated clients too: a paired
+ * absolute paths and tool output, so it is replaced here by a fixed message
+ * and the failure is noted in the host's log by class only. This holds for authenticated clients too: a paired
  * phone has no use for the host's file layout, and the text is shown to its
  * user as is.
  *
@@ -15,9 +15,6 @@ import type { BridgeError } from "./wireProtocol.js";
 
 /** Longest error message the bridge sends, in UTF-16 code units. */
 export const CLIENT_ERROR_MESSAGE_MAX_CHARS = 160;
-
-/** Longest error description written to the host's own log. */
-const HOST_LOG_DESCRIPTION_MAX_CHARS = 2000;
 
 /** The fixed errors an authenticated client receives when the host fails. */
 export const CLIENT_ERRORS = Object.freeze({
@@ -59,8 +56,8 @@ function clip(text: string, maxChars: number): string {
 }
 
 /**
- * Make a message the bridge wrote safe to send: one line, no control
- * characters, at most `CLIENT_ERROR_MESSAGE_MAX_CHARS` long.
+ * Make a message the bridge wrote safe to send: one line, control characters
+ * replaced by spaces, at most `CLIENT_ERROR_MESSAGE_MAX_CHARS` long.
  *
  * This is for messages whose wording is the bridge's own but which name
  * something the client sent, such as an unknown command or field. It is not a
@@ -73,13 +70,36 @@ export function boundedClientMessage(message: string, fallback: string): string 
 }
 
 /**
- * Describe a caught value for the host's own log. Never sent to a client.
+ * An error whose message was written for the person holding the client.
  *
- * A value that is not an `Error` is described by its type only: it has no
- * agreed shape, so nothing about its content can be assumed printable.
+ * Host code that the bridge calls, such as a ritual launcher, throws this
+ * when it has something to tell that person: "not ready yet, try again". The
+ * bridge sends the message, cut by `boundedClientMessage`. Any other error is
+ * answered with a fixed message. Never build one from a caught error's text.
  */
-export function describeForHostLog(error: unknown): string {
-  if (!(error instanceof Error)) return `non-Error value (${typeof error})`;
-  const oneLine = `${error.name}: ${error.message}`.replace(UNPRINTABLE, " ").trim();
-  return clip(oneLine, HOST_LOG_DESCRIPTION_MAX_CHARS);
+export class ClientVisibleError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ClientVisibleError";
+  }
+}
+
+const CLASS_NAME = /^[A-Za-z][A-Za-z0-9]{0,39}$/;
+const ERRNO_NAME = /^[A-Z][A-Z0-9_]{0,31}$/;
+
+/**
+ * Classify a caught value for the host's own log: the error's class name and,
+ * if it has one, its errno name. Nothing else it carries.
+ *
+ * A message or a stack from a provider can hold private paths and tool
+ * output, and the log is shown in the cockpit and can be copied out of it. So
+ * the log records that a failure happened and what kind, and the component
+ * that failed remains the place to see why.
+ */
+export function classifyForHostLog(error: unknown): string {
+  if (!(error instanceof Error)) return "non-Error value";
+  const name: unknown = error.name;
+  const code: unknown = (error as NodeJS.ErrnoException).code;
+  const className = typeof name === "string" && CLASS_NAME.test(name) ? name : "Error";
+  return typeof code === "string" && ERRNO_NAME.test(code) ? `${className}, ${code}` : className;
 }

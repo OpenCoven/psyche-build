@@ -271,56 +271,82 @@ This rule covers the LAN bridge. Two things were sent that should not have
 been.
 
 **The project name went to peers that had not authenticated.** `welcome`
-carries `projectName`, and the bridge sends `welcome` on connect and again in
-answer to a v3 `hello`, both before any token is checked. `sendWelcome` now
-fills the field for an authenticated session only, so on the wire it is `null`.
-The protocol has always allowed `null` there, and the iOS client does not read
-the field. A paired device gets project names from `projectList`, the pane
-lists and the workspace snapshot, which all require authentication. The host
-name in `welcome` is unchanged: it is already in the Bonjour advert.
+carries `projectName`. The bridge sends `welcome` on connect, and again in
+answer to a v3 `hello` ahead of the token lookup. `sendWelcome` now fills the
+field for an authenticated session only, so both of those carry `null`. The
+protocol has always allowed `null` there, and the iOS client does not read the
+field. One welcome still carries the name: the v3 welcome to a device that
+paired first and sent its `hello` afterwards on the same connection. A paired
+device otherwise gets project names from `projectList`, the pane lists and the
+workspace snapshot, which all require authentication. The host name in
+`welcome` is unchanged: it is already in the Bonjour advert.
 
 **Error text from the host went to clients.** An exception from a provider, an
 executor, the device store or a launcher can carry an absolute path or a
 tool's output, and the bridge forwarded it as the error `message`. The decoder's
-own message quoted the frame it could not read. Clients now get these, and the
-caught text goes to the host log (`LogService`, source `bridge`):
+own message quoted the frame it could not read. Clients now get these:
 
 | Failure | Code | Message |
 |---|---|---|
 | Frame is not a JSON message with a string `type` and an object `payload` | `parse_failed` | `frame could not be parsed` |
 | A v2 handler threw | `parse_failed` | `request could not be handled` |
 | Ritual is not published by the host | `ritual_failed` | `ritual is not published by this host project` |
-| Session stopped being authenticated during the launch | `ritual_failed` | `session is no longer authenticated` |
+| Session is no longer authenticated when the launcher is about to run | `ritual_failed` | `session is no longer authenticated` |
 | The launcher, or the read of published rituals, threw | `ritual_failed` | `ritual could not be launched` |
 | State could not be re-read after a launch | `state_update_failed` | `state update failed` |
 | A v3 control request failed outside the gateway's own checks | `internal_error` | `control request failed` |
 
 The codes are the ones the bridge already used; only the messages changed.
-Peers that have not authenticated still get the four fixed errors under
-[LAN bridge pre-authentication limits](#lan-bridge-pre-authentication-limits).
+What a peer is sent before authentication is unchanged apart from the welcome:
+the fixed refusals under
+[LAN bridge pre-authentication limits](#lan-bridge-pre-authentication-limits),
+and `invalid_token`, `not_authenticated`, `pairRejected` and the `closing`
+notice, all worded by the bridge.
 
-A `MobileControlGatewayError` keeps its message, because the gateway words it.
-It can name a command or a field the client sent, so it is cut to one line of
-at most 160 characters (`CLIENT_ERROR_MESSAGE_MAX_CHARS`) with control
-characters removed.
+Two kinds of error keep their own message, because it was written for the
+client. Each is cut to one line of at most 160 characters
+(`CLIENT_ERROR_MESSAGE_MAX_CHARS`), with control characters replaced by
+spaces:
+
+- A `MobileControlGatewayError`, which the gateway words. It can name a command
+  or a field the client sent. Inspection and action-session refusals reach the
+  client this way only when they are a `MobileInspectionError` or a
+  `RemoteActionSessionError`, whose wording is fixed where they are raised; an
+  error that merely carries one of their codes is treated as a host failure.
+- A `ClientVisibleError`, which host code the bridge calls can throw to say
+  something of its own. The launcher used before the cockpit is ready throws
+  one: "psyche UI not ready — try again in a moment".
 
 **A new error path sends a constant from `CLIENT_ERRORS`
-(`src/services/bridge/clientErrors.ts`) or a `MobileControlGatewayError` with
-a message written for the client. It never sends `String(err)` or
-`err.message`.**
+(`src/services/bridge/clientErrors.ts`), a `MobileControlGatewayError` or a
+`ClientVisibleError`. It never sends `String(err)` or
+`err.message` of an error whose wording it does not own.**
+
+**The host log gets the class of the failure, not its text.** Each replaced
+failure is noted under source `bridge` as a fixed label, the error's class name
+and its errno name if it has one, for example
+`bridge request failed (Error, ENOENT)`. The message and the stack are not
+logged: they can hold private paths and tool output, and the log can be copied
+out of the cockpit. Each kind of failure is written on its 1st, 2nd, 4th, 8th…
+occurrence, so a client that keeps sending while the host is degraded does not
+fill the 1,000-entry log.
 
 What this rule does not cover:
 
+- **Text inside successful answers is not filtered.** An `actions.result`
+  carries a message written by the action that ran, and several actions build
+  it from a caught error, so it can contain exception text and paths. That is a
+  remaining gap of the same kind, tracked in #506.
 - A handler failure on a v2 message is still reported as `parse_failed`, which
   misnames it. Changing the code is a wire change and was left alone.
-- A failed request from an authenticated client writes one error entry to the
-  host log each time. The log is a ring of 1,000 entries, so a paired device
-  that keeps failing can push older entries out.
 - A handler failure before authentication, such as an unreadable device store
   during `hello`, is answered with the fixed pre-authentication error and is
   not yet logged on the host.
-- Messages inside successful results, such as an action's own result text, are
-  written by the host application and are sent as they are.
+- Because the log holds no message, it says that something failed and of what
+  kind, not why. The component that failed is where the cause is reported.
+- The bound on a kept message removes control characters only. Zero-width and
+  direction-override characters in a command or field name the client sent are
+  echoed back to that client.
 - The loopback daemon and the canonical control socket have their own error
   paths and are not changed by this rule.
 
@@ -394,8 +420,8 @@ The rules above are pinned by:
 | `__tests__/bridge/bridgePreAuthLimits.test.ts` | the same limits over a real TLS WebSocket with test-controlled timers: deadline expiry, cap exhaustion and recovery, frame bound, `hello` rejection, unchanged wire fixtures and pairing budget |
 | `__tests__/bridge/bridgeDaemonHardening.test.ts` | pairing, input validation, v2 pane scope (races, cache), socket errors, frame cap — over a real TLS WebSocket |
 | `__tests__/bridge/legacyPaneScope.test.ts` | every pane v2 `listPanes` advertises passes the v2 pane scope |
-| `__tests__/bridge/bridgeDisclosure.test.ts` | over a real TLS WebSocket: no frame before authentication names the project; a failed request is answered with a fixed message and the caught text is logged on the host |
-| `__tests__/bridge/clientErrors.test.ts` | the length bound and control-character removal applied to gateway messages |
+| `__tests__/bridge/bridgeDisclosure.test.ts` | over a real TLS WebSocket: no frame before authentication names the project; a failed request is answered with a fixed message; the host log holds the failure's class only, written on the 1st, 2nd, 4th, 8th… occurrence |
+| `__tests__/bridge/clientErrors.test.ts` | the length bound applied to kept messages; the reviewed list of places where bridge code reads an error's message |
 | `__tests__/daemon/daemonConnection.test.ts` | auth, project scoping, crash resistance, stream limits |
 | `__tests__/daemon/bridgeConfigIntegrity.test.ts` | config reads, atomic writes, concurrent mutation |
 | `__tests__/securityDocsContract.test.ts` | documentation claim guards; not runtime security or end-to-end acceptance |
