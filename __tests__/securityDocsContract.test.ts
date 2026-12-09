@@ -29,8 +29,10 @@ describe('bridge security documentation truthfulness', () => {
     assert.match(security, /trusted-test-only.*not a production workaround/);
   });
   it('limits the timing-safe claim to implementations that actually use it', () => {
-    assert.match(security, /TokenStore\.validate/);
-    assert.match(security, /ordinary JavaScript string equality/);
+    // This pinned a stated gap: the device store compared tokens with `===`.
+    // #506 item 4 closed it, so the statement it pins is now what the store does.
+    assert.match(security, /The LAN `TokenStore` finds a device by comparing SHA-256 digests/);
+    assert.match(security, /in `validate`,\s+`touch` and `revoke`/);
     assert.doesNotMatch(security, /Code and\ntoken comparisons use `timingSafeEqual`/);
   });
   it('distinguishes first-pair TOFU from authenticated identity binding', () => {
@@ -93,5 +95,12 @@ describe('bridge security documentation truthfulness', () => {
     assert.match(security, /Keys are held in memory\. After the cockpit restarts, a retry of a spawn that\s+succeeded before the restart opens a second pane/);
     assert.match(security, /Only `panes\.spawn` has an idempotency key/);
     assert.doesNotMatch(security, /exactly[- ]once/i);
+  });
+  it('states how device tokens are compared without claiming a constant-time lookup', () => {
+    // #506 item 4.
+    assert.match(security, /comparing SHA-256 digests of the\s+presented token and of each stored one with `timingSafeEqual`/);
+    assert.match(security, /"constant-time lookup", which is not claimed/);
+    assert.match(security, /the tokens are still stored as they are issued/);
+    assert.doesNotMatch(security, /ordinary JavaScript string equality to search device/);
   });
 });
