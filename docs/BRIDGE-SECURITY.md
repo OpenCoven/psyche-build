@@ -520,8 +520,10 @@ token under a fixed prefix. It is the same on every connection the device
 makes, which a retry after a reconnect needs; the client cannot choose it, as
 it can its `clientId`; and the gateway never holds the token. Each device has
 its own 128 keys. The gateway remembers keys for 64 devices and drops those of
-the device idle longest. Revoking a device drops its keys. A spawn request
-with no device scope is refused: there is no shared fallback.
+the device whose last spawn is oldest. Revoking a device through the cockpit
+drops its keys. A spawn request with no device scope is refused: there is no
+shared fallback. A key and its launch are remembered as SHA-256 digests, so an
+entry has one size however long they were.
 
 For one device nothing changes: the same key and launch replays the first
 outcome on any of its connections, the same key with a different launch is an
@@ -535,8 +537,16 @@ What this rule does not cover:
   rule, and two installations that hold a copy of one token are one device.
 - Within one device, a 129th key pushes out the oldest even if that spawn is
   still running.
-- With more than 64 paired devices spawning, the one idle longest loses its
-  remembered keys.
+- With more than 64 paired devices spawning, the one whose last spawn is
+  oldest loses its remembered keys, even if it has been busy in other ways.
+- A remembered key does not expire. A key used again much later replays the
+  first answer, whose pane may have been closed since.
+- A spawn already past its checks when the device is revoked still opens its
+  pane, and its key is then remembered until the device's entry is pushed
+  out. `panes.spawn` does not check again that the session is live after it
+  has read the workspace, as pane input does. Tracked in #506.
+- Only revoking through the cockpit drops a device's keys. Removing a device
+  by editing `devices.json` does not.
 - Only `panes.spawn` has an idempotency key. Killing a pane, changing its
   title and launching a ritual are not deduplicated.
 - The canonical control socket keeps its own idempotency records, scoped as

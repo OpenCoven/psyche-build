@@ -126,7 +126,11 @@ export const BRIDGE_NOT_RUNNING_MESSAGE =
  */
 function deviceScopeForToken(token: string | null): string {
   if (!token) return "";
-  return createHash("sha256").update("psyche-bridge-device-scope\0").update(token).digest("hex");
+  // Over UTF-16 code units, so that no two different tokens share a scope.
+  return createHash("sha256")
+    .update("psyche-bridge-device-scope\0")
+    .update(Buffer.from(token, "utf16le"))
+    .digest("hex");
 }
 
 function sendUnpublishedPaneError(s: Session): void {

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import { BridgeDaemon } from "../../src/services/bridge/BridgeDaemon";
 import { PaneStreamHub } from "../../src/services/bridge/PaneStreamHub";
@@ -63,7 +63,7 @@ afterEach(async () => {
 });
 
 /** A daemon whose spawn executor counts its calls and numbers its panes. */
-function startDaemon(tokens = new FakeTokenStore(), spawned: unknown[] = []) {
+function startDaemon(tokens = new FakeTokenStore(), spawned: unknown[] = [], hold?: Promise<void>) {
   if (tokens.records.length === 0) tokens.records = [device(DEVICE_A), device(DEVICE_B)];
   const daemon = new BridgeDaemon({
     serverId: "test-srv",
@@ -81,7 +81,9 @@ function startDaemon(tokens = new FakeTokenStore(), spawned: unknown[] = []) {
   daemon.setMobilePaneExecutors({
     spawn: async (request) => {
       spawned.push(request);
-      return { id: `%${900 + spawned.length}` };
+      const id = `%${900 + spawned.length}`;
+      await hold;
+      return { id };
     },
     kill: async () => {},
     updateMeta: async () => {},
@@ -191,13 +193,22 @@ describe("LAN bridge: a spawn key belongs to the device that sent it", () => {
   });
 
   it("keeps two devices apart when their spawns are in flight together", async () => {
-    const { daemon, spawned } = startDaemon();
+    let release!: () => void;
+    const hold = new Promise<void>((resolve) => { release = resolve; });
+    const { daemon, spawned } = startDaemon(new FakeTokenStore(), [], hold);
     const { port } = await daemon.start();
     const a = await connectAs(port, DEVICE_A);
     const a2 = await connectAs(port, DEVICE_A);
     const b = await connectAs(port, DEVICE_B);
 
-    const [one, two, three] = await Promise.all([a.spawn("a-1"), a2.spawn("a-2"), b.spawn("b-1")]);
+    const answers = Promise.all([a.spawn("a-1"), a2.spawn("a-2"), b.spawn("b-1")]);
+    // Both launches are running and neither has answered: a third would have
+    // started by now if the second connection of device A were not joined.
+    await vi.waitFor(() => expect(spawned).toHaveLength(2));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(spawned).toHaveLength(2);
+    release();
+    const [one, two, three] = await answers;
 
     expect(spawned).toHaveLength(2);
     expect(one.id).toBe(two.id);

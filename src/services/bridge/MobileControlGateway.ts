@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { PaneSpawnResult, StreamId } from '../../daemon/protocol.js';
 import { PaneAction, type ActionResult, type RemoteActionResponse } from '../../actions/types.js';
 import { RemoteActionSessionError, RemoteActionSessions } from '../../actions/remoteActionSessions.js';
@@ -109,6 +110,15 @@ const MAX_SPAWN_DEVICE_SCOPES = 64;
 interface RememberedSpawn {
   fingerprint: string;
   execution: Promise<PaneSpawnResult>;
+}
+
+/**
+ * SHA-256 of a string, taken over its UTF-16 code units so that two different
+ * strings never share a digest. What a client sent is remembered as this, so
+ * an entry has one size however long the key or the launch was.
+ */
+function digestOf(text: string): string {
+  return createHash('sha256').update(Buffer.from(text, 'utf16le')).digest('hex');
 }
 
 export class MobileControlGateway {
@@ -423,10 +433,11 @@ export class MobileControlGateway {
     // Without a scope every caller would share one set of keys again.
     if (deviceScope.length === 0) throw new Error('spawn request has no device scope');
 
-    const fingerprint = spawnFingerprint(request);
-    const remembered = this.spawnsForDevice(deviceScope);
-    const prior = remembered.get(key);
+    const fingerprint = digestOf(spawnFingerprint(request));
+    const rememberedKey = digestOf(key);
+    const prior = this.spawnsByDevice.get(deviceScope)?.get(rememberedKey);
     if (prior) {
+      this.spawnsForDevice(deviceScope);
       if (prior.fingerprint !== fingerprint) {
         throw new MobileControlGatewayError(
           'idempotency_conflict',
@@ -437,8 +448,11 @@ export class MobileControlGateway {
       return { result: await prior.execution, replayed: true };
     }
 
+    // Launched before anything is remembered: an executor that throws at
+    // once leaves no entry, and takes no other device's place.
     const execution = launch();
-    remembered.set(key, { fingerprint, execution });
+    const remembered = this.spawnsForDevice(deviceScope);
+    remembered.set(rememberedKey, { fingerprint, execution });
     // Bounded: the map would otherwise grow for the life of the daemon.
     if (remembered.size > MAX_REMEMBERED_SPAWNS) {
       const oldest = remembered.keys().next().value;
@@ -453,8 +467,8 @@ export class MobileControlGateway {
       // entry is removed: the device may have been forgotten and have started
       // again under the same key while this one was running.
       const current = this.spawnsByDevice.get(deviceScope);
-      if (current?.get(key)?.execution === execution) {
-        current.delete(key);
+      if (current?.get(rememberedKey)?.execution === execution) {
+        current.delete(rememberedKey);
         if (current.size === 0) this.spawnsByDevice.delete(deviceScope);
       }
       throw error;
