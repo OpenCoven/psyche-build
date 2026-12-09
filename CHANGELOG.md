@@ -21,6 +21,9 @@
   lists what a bundle does not collect, and the support-bundle document gives
   the reason for each (#584).
 - The persisted project config is versioned and its read path is gated (#464).
+- The desktop app can create a support bundle for the open project without a
+  source checkout or an installed CLI (#585). It needs Node.js; see Known
+  Limitations.
 
 - The desktop composer row is hidden until summoned with ⌘K (or any path that
   focuses it, such as ⌘F); Escape or ⌘K again dismisses it (#535).
@@ -48,6 +51,19 @@
   #469).
 - A project lease request is no longer refused because the project's canonical
   root is longer than 128 bytes (#565, #578).
+- The desktop app finds installed agents when it is opened from Finder, and a
+  Coven session it launches no longer inherits another session's variables
+  (#607).
+- When the workspace cannot be saved, for example on a full or read-only state
+  directory, the desktop app says the changes are unsaved and offers **Retry
+  save**. Before, it showed nothing and came back with the earlier selection
+  after a restart (#607).
+- Closing a terminal's view of a durable tmux session no longer types Enter
+  and Ctrl-D into that session, which could end its shell (#620).
+- Reloading the desktop window restores the workspace and re-attaches its
+  terminal sessions. Before, the reloaded window failed to start (#625).
+- The desktop sidebar lists only the Coven sessions Psyche Build launched, and
+  no longer reports a load failure when it has launched none (#621).
 
 ### Security
 
@@ -65,6 +81,11 @@
   pane creation, pane restore, merge, hooks setup, and the tmux service, so a
   branch name, pane title, commit message, path, or typed text is passed as
   data and is not parsed as a command (#554).
+- The TUI checks for its tmux session from an argument vector instead of a
+  shell command built from the session name (#614).
+- The root lockfile resolves `cross-spawn`, a development-only dependency, to
+  7.1.2, which closes one critical and two high advisories against 7.0.6
+  (#627).
 
 ### Documentation
 
