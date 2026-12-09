@@ -74,7 +74,6 @@
   --sidebar-w: 276px;
   --sidebar-min: 220px;
   --sidebar-max: 420px;
-  --mini-rail-w: 46px;
   --tab-h: 30px;
   --command-h: 46px;
   --composer-h: 36px;
@@ -146,9 +145,8 @@ kbd {
   overflow: hidden;
   background: var(--sidebar-surface);
 }
-.app[data-sidebar="collapsed"] .workbench { grid-template-columns: var(--mini-rail-w) minmax(0, 1fr); }
+.app[data-sidebar="collapsed"] .workbench { grid-template-columns: 0 minmax(0, 1fr); }
 .app[data-sidebar="collapsed"] .sidebar { display: none; }
-.app[data-sidebar="open"] .sidebar-mini { display: none; }
 
 /* -------- Sessions sidebar --------
    The sidebar lives outside .detail on purpose: the browser preview is a
@@ -175,37 +173,6 @@ kbd {
   min-height: 0;
   background: var(--sidebar-surface);
 }
-
-/* Collapsed rails stay inert except for their explicit controls. */
-.mini-rail {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 4px;
-  padding: 8px 0;
-  background: var(--sidebar-surface);
-  backdrop-filter: blur(24px) saturate(1.4);
-  -webkit-backdrop-filter: blur(24px) saturate(1.4);
-  user-select: none;
-  overflow: hidden;
-}
-.mini-rail[hidden] { display: none; }
-.sidebar-mini { border-right: 1px solid var(--border); justify-content: flex-end; }
-.mini-rail-btn {
-  position: relative;
-  width: 32px;
-  height: 30px;
-  border-radius: 8px;
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--muted);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: none;
-}
-.mini-rail-btn:hover { background: var(--surface-3); color: var(--text); }
-.mini-rail-btn[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); border-color: var(--accent-line); }
 
 /* Drag handle sits just past the sidebar's own edge so it never eats a click
    meant for a session row. */
@@ -1045,10 +1012,12 @@ kbd {
 .titlebar-spacer { flex: 1 1 auto; -webkit-app-region: drag; }
 
 .app[data-sidebar="collapsed"] .titlebar {
-  grid-template-columns: var(--mini-rail-w) minmax(0, 1fr);
+  grid-template-columns: 0 minmax(0, 1fr);
 }
+.app[data-sidebar="collapsed"] .titlebar-sidebar { display: none; }
+/* The native title bar holds the traffic lights, so nothing here clears them. */
 .app[data-sidebar="collapsed"] .titlebar-workspace {
-  padding-left: calc(var(--titlebar-pad-l) - var(--mini-rail-w) + 10px);
+  padding-left: 0;
 }
 .titlebar-sidebar,
 .titlebar-workspace {
@@ -4121,7 +4090,6 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
 :root[data-surface="solid"] body { background: rgb(var(--rgb-term)); }
 :root[data-surface="solid"] .titlebar-sidebar,
 :root[data-surface="solid"] .rail,
-:root[data-surface="solid"] .mini-rail,
 :root[data-surface="solid"] .tab-strip,
 :root[data-surface="solid"] .composer,
 :root[data-surface="solid"] .browser-bar,
@@ -4982,7 +4950,7 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
   grid-template-rows: var(--titlebar-h) minmax(0, 1fr) auto auto auto;
   background: rgb(var(--rgb-deep));
 }
-.app[data-sidebar="collapsed"] { grid-template-columns: var(--mini-rail-w) minmax(0, 1fr); }
+.app[data-sidebar="collapsed"] { grid-template-columns: 0 minmax(0, 1fr); }
 .app > .titlebar,
 .app > .workbench { display: contents; }
 
@@ -5030,8 +4998,7 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
   background: transparent;
   gap: 6px;
 }
-.app > .workbench > .sidebar,
-.app > .workbench > .sidebar-mini {
+.app > .workbench > .sidebar {
   grid-column: 1;
   grid-row: 2 / -1;
 }
@@ -5060,8 +5027,27 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
 .app > .footer-stack > .status-bar {
   border-radius: 0 0 calc(var(--inset-radius) - 1px) calc(var(--inset-radius) - 1px);
 }
+/* Collapsed, the sidebar takes no room at all: the card meets the window's
+   left edge with square corners, and the toggle sits at its far left. */
+.app[data-sidebar="collapsed"] > .titlebar > .titlebar-sidebar { display: none; }
+.app[data-sidebar="collapsed"]::before {
+  border-left-width: 0;
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+.app[data-sidebar="collapsed"] > .titlebar > .titlebar-workspace,
+.app[data-sidebar="collapsed"] > .workbench > .detail,
+.app[data-sidebar="collapsed"] > .workspace-save-notice,
+.app[data-sidebar="collapsed"] > .update-banner,
+.app[data-sidebar="collapsed"] > .footer-stack {
+  margin-left: 0;
+}
 .app[data-sidebar="collapsed"] .titlebar-workspace {
-  padding-left: calc(var(--titlebar-pad-l) - var(--mini-rail-w) + 4px);
+  padding-left: 0;
+  border-top-left-radius: 0;
+}
+.app[data-sidebar="collapsed"] > .footer-stack > .status-bar {
+  border-bottom-left-radius: 0;
 }
 
 /* -------- Brand --------
@@ -5162,8 +5148,7 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
 }
 
 /* -------- Sidebar -------- */
-.app .rail.sidebar,
-.app .mini-rail {
+.app .rail.sidebar {
   background: transparent;
   border-right: 0;
   backdrop-filter: none;

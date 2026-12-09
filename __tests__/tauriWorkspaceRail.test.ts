@@ -291,8 +291,10 @@ describe('Tauri project/worktree/pane rail', () => {
     expect(ruleBlock(styles, '.titlebar-sidebar-toggle')).toMatch(/left:\s*auto;/);
     expect(ruleBlock(styles, '.titlebar-sidebar-toggle')).toMatch(/top:\s*auto;/);
     expect(ruleBlock(styles, '.titlebar-sidebar-toggle')).toMatch(/transform:\s*none;/);
+    // The native title bar holds the traffic lights, so the collapsed header
+    // starts its toggle at the window's left edge.
     expect(ruleBlock(styles, '.app[data-sidebar="collapsed"] .titlebar-workspace')).toMatch(
-      /padding-left:\s*calc\(var\(--titlebar-pad-l\)\s*-\s*var\(--mini-rail-w\)\s*\+\s*10px\);/,
+      /padding-left:\s*0;/,
     );
   });
 
@@ -327,29 +329,23 @@ describe('Tauri project/worktree/pane rail', () => {
     expect(ruleBlock(styles, '.titlebar-brand-name')).toMatch(/pointer-events:\s*none;/);
   });
 
-  it('syncs both sidebar toggle controls with the collapsed state', () => {
+  it('syncs the titlebar sidebar toggle with the collapsed state', () => {
     const sidebarCollapseEl = createMockButton();
-    const sidebarExpandEl = createMockButton();
     const syncSidebarToggleState = compileFunction<
       (collapsed: boolean) => void
     >(mainJs, 'syncSidebarToggleState', {
       sidebarCollapseEl,
-      sidebarExpandEl,
     });
 
     syncSidebarToggleState(true);
     expect(sidebarCollapseEl.getAttribute('aria-label')).toBe('Expand sidebar');
+    expect(sidebarCollapseEl.getAttribute('title')).toBe('Expand sidebar (⌘B)');
     expect(sidebarCollapseEl.getAttribute('aria-pressed')).toBe('true');
-    expect(sidebarExpandEl.hidden).toBe(false);
-    expect(sidebarExpandEl.getAttribute('aria-label')).toBe('Expand sidebar');
-    expect(sidebarExpandEl.getAttribute('aria-pressed')).toBe('true');
 
     syncSidebarToggleState(false);
     expect(sidebarCollapseEl.getAttribute('aria-label')).toBe('Collapse sidebar');
+    expect(sidebarCollapseEl.getAttribute('title')).toBe('Collapse sidebar (⌘B)');
     expect(sidebarCollapseEl.getAttribute('aria-pressed')).toBe('false');
-    expect(sidebarExpandEl.hidden).toBe(true);
-    expect(sidebarExpandEl.getAttribute('aria-label')).toBe('Expand sidebar');
-    expect(sidebarExpandEl.getAttribute('aria-pressed')).toBe('false');
   });
 
   it('routes sidebar state changes and handlers through the shared toggle helper', () => {
@@ -368,14 +364,14 @@ describe('Tauri project/worktree/pane rail', () => {
     expect(closeNewPaneMenu).toHaveBeenCalledTimes(1);
     expect(scheduleSidebarLayout).toHaveBeenCalledTimes(2);
     expect(mainJs).toContain('onRailClick("sidebar-collapse", function () { toggleSidebar(); });');
-    expect(mainJs).toContain('onRailClick("sidebar-expand", function () { setSidebarOpen(true); });');
   });
 
-  it('keeps the collapsed sidebar rail inert outside its explicit expand control', () => {
-    expect(mainJs).toContain(
-      'onRailClick("sidebar-expand", function () { setSidebarOpen(true); });',
-    );
-    expect(mainJs).not.toContain('sidebarMiniEl.addEventListener("click"');
+  it('collapses the sidebar to nothing: the titlebar toggle is the only way back', () => {
+    // No mini rail, no second expand button: the card meets the window edge.
+    expect(indexHtml).not.toMatch(/id="sidebar-mini"|id="sidebar-expand"|class="mini-rail/);
+    expect(mainJs).not.toMatch(/sidebar-mini|sidebar-expand|sidebarMiniEl|sidebarExpandEl/);
+    expect(styles).not.toMatch(/mini-rail|sidebar-mini/);
+    expect(indexHtml).toMatch(/<button\s+id="sidebar-collapse"\s+class="titlebar-sidebar-toggle"/);
   });
 
   it('discovers canonical Git worktrees through a read-only native command', () => {

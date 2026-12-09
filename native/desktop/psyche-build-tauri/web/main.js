@@ -2797,9 +2797,7 @@
 
   var appEl = document.getElementById("app");
   var sidebarEl = document.getElementById("sidebar");
-  var sidebarMiniEl = document.getElementById("sidebar-mini");
   var sidebarCollapseEl = document.getElementById("sidebar-collapse");
-  var sidebarExpandEl = document.getElementById("sidebar-expand");
   var sidebarResizeEl = document.getElementById("sidebar-resize");
   var newPaneMenuEl = document.getElementById("new-pane-menu");
   var newPaneMenuHeadEl = document.getElementById("new-pane-menu-head");
@@ -15226,12 +15224,6 @@
       sidebarCollapseEl.setAttribute("aria-label", titlebarLabel);
       sidebarCollapseEl.setAttribute("aria-pressed", collapsed ? "true" : "false");
     }
-    if (sidebarExpandEl) {
-      sidebarExpandEl.hidden = !collapsed;
-      sidebarExpandEl.setAttribute("title", "Expand sidebar (⌘B)");
-      sidebarExpandEl.setAttribute("aria-label", "Expand sidebar");
-      sidebarExpandEl.setAttribute("aria-pressed", collapsed ? "true" : "false");
-    }
   }
   function setSidebarOpen(open) {
     if (!appEl) return;
@@ -15250,7 +15242,6 @@
         var open = pendingSidebarOpen;
         pendingSidebarOpen = null;
         appEl.dataset.sidebar = open ? "open" : "collapsed";
-        if (sidebarMiniEl) sidebarMiniEl.hidden = open;
         syncSidebarToggleState(!open);
         layoutChanged = true;
       }
@@ -15269,7 +15260,6 @@
   function toggleSidebar() { setSidebarOpen(!sidebarOpen()); }
 
   onRailClick("sidebar-collapse", function () { toggleSidebar(); });
-  onRailClick("sidebar-expand", function () { setSidebarOpen(true); });
   // Sidebar width is a CSS custom property shared by the grid and the rail.
   if (sidebarResizeEl) {
     sidebarResizeEl.addEventListener("pointerdown", function (event) {
