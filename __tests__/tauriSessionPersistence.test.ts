@@ -1784,6 +1784,40 @@ describe('Tauri workspace persistence model', () => {
     expect(lib).toContain('main_document: pty_launch::current_main_document(),');
   });
 
+  test('each command checks the document its page named, never one it reads itself', () => {
+    const lib = readFileSync(join(tauriRoot, 'src-tauri/src/lib.rs'), 'utf8');
+    const launch = readFileSync(join(tauriRoot, 'src-tauri/src/pty_launch.rs'), 'utf8');
+    const body = (source: string, start: string) => {
+      const from = source.indexOf(start);
+      expect(from).toBeGreaterThan(-1);
+      const open = source.indexOf('{', source.indexOf(')', from));
+      let depth = 0;
+      for (let index = open; index < source.length; index += 1) {
+        if (source[index] === '{') depth += 1;
+        if (source[index] === '}') depth -= 1;
+        if (depth === 0) return source.slice(from, index + 1);
+      }
+      throw new Error(`unterminated ${start}`);
+    };
+    const reconcile = body(lib, 'async fn native_project_reconcile(');
+    expect(reconcile).toMatch(/document: u64,/);
+    expect(reconcile).toContain('reconcile_startup_roots_for(&roots, document)');
+    expect(reconcile).not.toContain('main_document()');
+
+    const open = body(lib, '#[cfg(desktop)]\n#[tauri::command]\nasync fn native_project_open(');
+    expect(open).toMatch(/document: u64,/);
+    expect(open).toContain('if authority.main_document() != document {');
+    expect(open).toContain('authorize_native_open_for(&selected, document)');
+    expect(open).not.toMatch(/let document = /);
+
+    const attach = body(launch, 'pub(crate) async fn pty_attach(');
+    expect(attach).toContain('let document = options.document;');
+    expect(attach).toContain('admit_attach_document(document)?;');
+    expect(attach).not.toContain('.document()');
+    const attachBlocking = body(launch, 'fn pty_attach_blocking(');
+    expect(attachBlocking).toMatch(/\.record\(document, &thread_id, result\.generation\)/);
+  });
+
   test('explicit close stops the durable session before removing its descriptor', () => {
     const close = functionSource('closeThread');
     expect(close).toContain('invoke("native_session_stop"');

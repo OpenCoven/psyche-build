@@ -402,6 +402,11 @@ impl NativeProjectAuthority {
         document: u64,
         drain: Duration,
     ) -> Result<(), String> {
+        // A replaced page is refused before anything else, and again under
+        // the lock below, because canonicalizing touches the filesystem.
+        if self.main_document() != document {
+            return Err(RECONCILE_DOCUMENT_REPLACED.to_string());
+        }
         let retained_roots = retained_roots
             .iter()
             .map(|root| {
@@ -411,6 +416,9 @@ impl NativeProjectAuthority {
             .collect::<Result<HashSet<_>, _>>()?;
         let deadline = Instant::now() + drain;
         let mut roots = self.inner.roots.lock();
+        if self.main_document() != document {
+            return Err(RECONCILE_DOCUMENT_REPLACED.to_string());
+        }
         // A list that could never be accepted is refused before any wait.
         if retained_roots
             .iter()
@@ -5228,6 +5236,47 @@ mod native_project_authority_tests {
     }
 
     #[test]
+    fn only_the_current_document_number_is_accepted() {
+        let tree = tempfile::TempDir::new().unwrap();
+        let root = tree.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let retained = [root.to_string_lossy().into_owned()];
+        let authority = NativeProjectAuthority::default();
+        authority
+            .authorize_canonical_native_open(root.canonicalize().unwrap())
+            .unwrap();
+        let current = authority.main_document();
+        // A number from the past, or one not issued yet, is refused, and
+        // ahead of any other reason (here, an unknown root would also fail).
+        for wrong in [current.wrapping_sub(1), current + 1] {
+            assert_eq!(
+                authority
+                    .reconcile_startup_roots_for(&retained, wrong)
+                    .unwrap_err(),
+                RECONCILE_DOCUMENT_REPLACED
+            );
+            assert_eq!(
+                authority
+                    .reconcile_startup_roots_for(&["/nonexistent-psyche-root".to_string()], wrong)
+                    .unwrap_err(),
+                RECONCILE_DOCUMENT_REPLACED
+            );
+        }
+        authority
+            .reconcile_startup_roots_for(&retained, current)
+            .unwrap();
+        for wrong in [current.wrapping_sub(1), current + 1] {
+            assert_eq!(
+                authority
+                    .authorize_native_open_for(&root, wrong)
+                    .unwrap_err(),
+                OPEN_DOCUMENT_REPLACED
+            );
+        }
+        assert!(authority.authorize_native_open_for(&root, current).is_ok());
+    }
+
+    #[test]
     fn a_reconcile_that_could_never_succeed_is_refused_without_waiting() {
         let tree = tempfile::TempDir::new().unwrap();
         let root = tree.path().join("project");
@@ -7362,10 +7411,22 @@ pub(crate) mod workspace_panel_tests {
         let _serial = ATTACH_CLIENT_TEST.lock();
         let current = pty_launch::ATTACH_CLIENTS.lock().document();
         assert!(pty_launch::admit_attach_document(current).is_ok());
-        assert_eq!(
-            pty_launch::admit_attach_document(current.wrapping_sub(1)).unwrap_err(),
-            "the window reloaded while this pane was attaching"
-        );
+        for wrong in [current.wrapping_sub(1), current + 1] {
+            assert_eq!(
+                pty_launch::admit_attach_document(wrong).unwrap_err(),
+                "the window reloaded while this pane was attaching"
+            );
+        }
+    }
+
+    #[test]
+    fn an_attach_request_without_its_document_is_rejected() {
+        let request = serde_json::json!({ "threadId": "t", "sessionId": "s" });
+        assert!(serde_json::from_value::<pty_launch::PtyAttachOptions>(request.clone()).is_err());
+        let mut named = request;
+        named["document"] = serde_json::json!(3);
+        let options: pty_launch::PtyAttachOptions = serde_json::from_value(named).unwrap();
+        assert_eq!(options.document, 3);
     }
 
     #[test]
