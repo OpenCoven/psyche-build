@@ -4,6 +4,7 @@ import { WebSocketServer, WebSocket } from "ws";
 import type { TLSMaterial } from "./TLSCertificate.js";
 import { Session } from "./Session.js";
 import { ClientMessage, decodeClientMessage } from "./wireProtocol.js";
+import { CLIENT_ERRORS } from "./clientErrors.js";
 import {
   CLOSE_MESSAGE_TOO_BIG,
   PRE_AUTH_ERRORS,
@@ -23,6 +24,12 @@ export interface WSSListenerEvents {
   onClose: (session: Session) => void;
   /** Transport-level failures. Optional: absent means "log nothing, but stay up". */
   onServerError?: (err: Error) => void;
+  /**
+   * `onClientMessage` threw or rejected for an authenticated session. The
+   * client has been sent a fixed error; what was caught is handed over here
+   * so the owner can log it on the host. It is never sent to the client.
+   */
+  onClientMessageError?: (err: unknown) => void;
   /**
    * A pre-authentication cap refused a connection. `refusedTotal` counts
    * refusals since the listener started. The peer's address is deliberately
@@ -255,19 +262,33 @@ export class WSSListener {
       session.reject(PRE_AUTH_ERRORS.frameTooLarge, CLOSE_MESSAGE_TOO_BIG);
       return;
     }
+    // The decoder's message quotes the frame it could not read, and a
+    // handler's can carry host detail: a path, a tool's output. Neither is
+    // sent to anyone. A peer that has not authenticated gets one fixed error
+    // for both; an authenticated client is also told which of the two it was.
+    let msg: ClientMessage;
     try {
-      const msg = decodeClientMessage(frameText(raw));
-      await this.events.onClientMessage(session, msg);
-    } catch (err) {
+      msg = decodeClientMessage(frameText(raw));
+    } catch {
       session.send({
         type: "error",
-        // The decoder's message quotes the frame it could not read, and a
-        // handler's can carry host detail. Neither goes to a peer that has
-        // not authenticated.
         payload: session.state === "authenticated"
-          ? { code: "parse_failed", message: String(err) }
+          ? CLIENT_ERRORS.malformedFrame
           : PRE_AUTH_ERRORS.malformedFrame,
       });
+      return;
+    }
+    try {
+      await this.events.onClientMessage(session, msg);
+    } catch (err) {
+      // Read after the handler ran: a hello that fails once its token has
+      // been accepted leaves an authenticated session behind.
+      if (session.state !== "authenticated") {
+        session.send({ type: "error", payload: PRE_AUTH_ERRORS.malformedFrame });
+        return;
+      }
+      session.send({ type: "error", payload: CLIENT_ERRORS.requestFailed });
+      this.events.onClientMessageError?.(err);
     }
   }
 }

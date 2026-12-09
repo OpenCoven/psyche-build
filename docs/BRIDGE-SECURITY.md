@@ -265,6 +265,65 @@ returns them, so a remote client cannot destroy uncommitted work as a side
 effect of closing a pane. Deletion stays an explicit act in the TUI. Keep it
 that way.
 
+### 8. A peer is told what the bridge wrote, never what the host threw
+
+This rule covers the LAN bridge. Two things were sent that should not have
+been.
+
+**The project name went to peers that had not authenticated.** `welcome`
+carries `projectName`, and the bridge sends `welcome` on connect and again in
+answer to a v3 `hello`, both before any token is checked. `sendWelcome` now
+fills the field for an authenticated session only, so on the wire it is `null`.
+The protocol has always allowed `null` there, and the iOS client does not read
+the field. A paired device gets project names from `projectList`, the pane
+lists and the workspace snapshot, which all require authentication. The host
+name in `welcome` is unchanged: it is already in the Bonjour advert.
+
+**Error text from the host went to clients.** An exception from a provider, an
+executor, the device store or a launcher can carry an absolute path or a
+tool's output, and the bridge forwarded it as the error `message`. The decoder's
+own message quoted the frame it could not read. Clients now get these, and the
+caught text goes to the host log (`LogService`, source `bridge`):
+
+| Failure | Code | Message |
+|---|---|---|
+| Frame is not a JSON message with a string `type` and an object `payload` | `parse_failed` | `frame could not be parsed` |
+| A v2 handler threw | `parse_failed` | `request could not be handled` |
+| Ritual is not published by the host | `ritual_failed` | `ritual is not published by this host project` |
+| Session stopped being authenticated during the launch | `ritual_failed` | `session is no longer authenticated` |
+| The launcher, or the read of published rituals, threw | `ritual_failed` | `ritual could not be launched` |
+| State could not be re-read after a launch | `state_update_failed` | `state update failed` |
+| A v3 control request failed outside the gateway's own checks | `internal_error` | `control request failed` |
+
+The codes are the ones the bridge already used; only the messages changed.
+Peers that have not authenticated still get the four fixed errors under
+[LAN bridge pre-authentication limits](#lan-bridge-pre-authentication-limits).
+
+A `MobileControlGatewayError` keeps its message, because the gateway words it.
+It can name a command or a field the client sent, so it is cut to one line of
+at most 160 characters (`CLIENT_ERROR_MESSAGE_MAX_CHARS`) with control
+characters removed.
+
+**A new error path sends a constant from `CLIENT_ERRORS`
+(`src/services/bridge/clientErrors.ts`) or a `MobileControlGatewayError` with
+a message written for the client. It never sends `String(err)` or
+`err.message`.**
+
+What this rule does not cover:
+
+- A handler failure on a v2 message is still reported as `parse_failed`, which
+  misnames it. Changing the code is a wire change and was left alone.
+- A failed request from an authenticated client writes one error entry to the
+  host log each time. The log is a ring of 1,000 entries, so a paired device
+  that keeps failing can push older entries out.
+- A handler failure before authentication, such as an unreadable device store
+  during `hello`, is answered with the fixed pre-authentication error and is
+  not yet logged on the host.
+- Messages inside successful results, such as an action's own result text, are
+  written by the host application and are sent as they are.
+- The loopback daemon and the canonical control socket have their own error
+  paths and are not changed by this rule.
+
 ## Config integrity
 
 `.psyche/psyche.config.json` is the pane registry — the only record mapping a
@@ -335,6 +394,8 @@ The rules above are pinned by:
 | `__tests__/bridge/bridgePreAuthLimits.test.ts` | the same limits over a real TLS WebSocket with test-controlled timers: deadline expiry, cap exhaustion and recovery, frame bound, `hello` rejection, unchanged wire fixtures and pairing budget |
 | `__tests__/bridge/bridgeDaemonHardening.test.ts` | pairing, input validation, v2 pane scope (races, cache), socket errors, frame cap — over a real TLS WebSocket |
 | `__tests__/bridge/legacyPaneScope.test.ts` | every pane v2 `listPanes` advertises passes the v2 pane scope |
+| `__tests__/bridge/bridgeDisclosure.test.ts` | over a real TLS WebSocket: no frame before authentication names the project; a failed request is answered with a fixed message and the caught text is logged on the host |
+| `__tests__/bridge/clientErrors.test.ts` | the length bound and control-character removal applied to gateway messages |
 | `__tests__/daemon/daemonConnection.test.ts` | auth, project scoping, crash resistance, stream limits |
 | `__tests__/daemon/bridgeConfigIntegrity.test.ts` | config reads, atomic writes, concurrent mutation |
 | `__tests__/securityDocsContract.test.ts` | documentation claim guards; not runtime security or end-to-end acceptance |

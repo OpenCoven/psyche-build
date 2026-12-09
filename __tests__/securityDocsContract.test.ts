@@ -51,4 +51,16 @@ describe('bridge security documentation truthfulness', () => {
     assert.doesNotMatch(security, /no pre-authentication connection cap/);
     assert.match(security, /4 MiB.*128 frames.*8 MiB/);
   });
+  it('states what a LAN peer is told, and what that leaves uncovered', () => {
+    // #506 items 2 and 3. The claims are bounded to what the code does: the
+    // welcome's project name and the error messages, not every string sent.
+    assert.match(security, /fills the field for an authenticated session only/);
+    assert.match(security, /\| A v3 control request failed outside the gateway's own checks \| `internal_error` \| `control request failed` \|/);
+    assert.match(security, /\| A v2 handler threw \| `parse_failed` \| `request could not be handled` \|/);
+    assert.match(security, /`CLIENT_ERROR_MESSAGE_MAX_CHARS`/);
+    assert.match(security, /It never sends `String\(err\)` or\s+`err\.message`/);
+    assert.match(security, /is\s+not yet logged on the host/);
+    assert.match(security, /loopback daemon and the canonical control socket have their own error\s+paths/);
+    assert.doesNotMatch(security, /no error text (ever )?reaches a client/i);
+  });
 });
