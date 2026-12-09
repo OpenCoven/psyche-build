@@ -118,6 +118,53 @@ describe("TLS identity on disk", () => {
     expect((await fs.readdir(directory)).sort()).toEqual(["cert.pem", "key.pem"]);
   });
 
+  it("waits for another process that has placed the certificate and not yet the key", async () => {
+    const pair = await loadOrCreateTLS();
+    await fs.rm(keyPath);
+    // The other process is between its two links; its key arrives shortly.
+    // The path is taken now: it must not follow a later test's directory.
+    const keyFile = keyPath;
+    const arrives = new Promise<void>((resolve) => {
+      setTimeout(() => {
+        fs.writeFile(keyFile, pair.key, { mode: 0o600 }).then(resolve, () => resolve());
+      }, 150);
+    });
+
+    const loaded = await loadOrCreateTLS().finally(() => arrives);
+
+    expect(loaded.fingerprint).toBe(pair.fingerprint);
+    expect(loaded.key).toBe(pair.key);
+  });
+
+  it("gives up on a lone certificate after a bounded wait and leaves it there", async () => {
+    const pair = await loadOrCreateTLS();
+    await fs.rm(keyPath);
+    const started = Date.now();
+
+    await expect(loadOrCreateTLS()).rejects.toThrow("Incomplete bridge TLS material");
+
+    expect(Date.now() - started).toBeGreaterThanOrEqual(400);
+    expect(await fs.readFile(certPath, "utf8")).toBe(pair.cert);
+    expect(await fs.readdir(directory)).toEqual(["cert.pem"]);
+  });
+
+  it.skipIf(isWindows)("names what is in the way when a file is not a regular file", async () => {
+    const pair = await loadOrCreateTLS();
+    const outside = path.join(directory, "elsewhere.pem");
+    for (const plant of [
+      () => fs.mkdir(keyPath),
+      () => fs.symlink(path.join(directory, "nothing-there"), keyPath),
+      async () => { await fs.writeFile(outside, pair.key); await fs.symlink(outside, keyPath); },
+    ]) {
+      await fs.rm(keyPath, { recursive: true, force: true });
+      await plant();
+      const failure = await loadOrCreateTLS().catch((error: Error) => error);
+      expect((failure as Error).message).toBe("Could not read bridge TLS material (not a regular file)");
+      expect((failure as Error).message).not.toContain(directory);
+    }
+    expect(await fs.readFile(certPath, "utf8")).toBe(pair.cert);
+  });
+
   it("uses the same identity after a restart", async () => {
     const initial = await loadOrCreateTLS();
     vi.resetModules();

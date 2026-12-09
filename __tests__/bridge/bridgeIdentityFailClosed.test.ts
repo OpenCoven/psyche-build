@@ -71,6 +71,8 @@ function newDaemon() {
     ritualProvider: () => [],
     launchRitual: async () => {},
     pairingFlow: pairing,
+    // Nothing is advertised on the network the tests run on.
+    bonjourFactory: () => ({ publish() {}, async stop() {} }),
     // No tokenStore override: this is the production device store.
   });
   running.push(daemon);
@@ -235,6 +237,41 @@ describe("bridge identity on disk: the device list goes bad while the bridge run
     expect(client.errors()).toEqual([{ code: "parse_failed", message: "frame rejected" }]);
     expect(await fs.readFile(devicesFile(), "utf8")).toBe(CORRUPT);
     expect((await fs.readdir(directory)).sort()).toEqual(["cert.pem", "devices.json", "key.pem"]);
+  });
+
+  it("opens no pairing window on a list it cannot read, and opens one again when it can", async () => {
+    const { daemon, pairing } = newDaemon();
+    await daemon.start();
+    const opened = vi.fn();
+    pairing.on("open", opened);
+    await fs.writeFile(devicesFile(), CORRUPT, "utf8");
+
+    await expect(daemon.openPairWindow()).rejects.toThrow("Invalid bridge device store");
+    expect(opened).not.toHaveBeenCalled();
+    expect(pairing.attempt("000000")).toBe("no_window_open");
+    expect(await fs.readFile(devicesFile(), "utf8")).toBe(CORRUPT);
+
+    await fs.rm(devicesFile());
+    const window = await daemon.openPairWindow();
+    expect(window.code).toMatch(/^\d{6}$/);
+    expect(opened).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens no pairing window on a bridge that did not start or has stopped", async () => {
+    await fs.writeFile(devicesFile(), CORRUPT, "utf8");
+    const failed = newDaemon();
+    const opened = vi.fn();
+    failed.pairing.on("open", opened);
+    await expect(failed.daemon.start()).rejects.toThrow("Invalid bridge device store");
+    await expect(failed.daemon.openPairWindow()).rejects.toThrow("The bridge is not running");
+
+    await fs.rm(devicesFile());
+    const stopped = newDaemon();
+    stopped.pairing.on("open", opened);
+    await stopped.daemon.start();
+    await stopped.daemon.stop();
+    await expect(stopped.daemon.openPairWindow()).rejects.toThrow("The bridge is not running");
+    expect(opened).not.toHaveBeenCalled();
   });
 
   it("does not revoke on the strength of a list it cannot read", async () => {

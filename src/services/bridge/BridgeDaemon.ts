@@ -113,6 +113,10 @@ function classifyScopeError(error: unknown): string {
 }
 
 /** The v3 `unknown_pane` refusal, reused verbatim so v2 leaks no more than v3. */
+export const BRIDGE_NOT_RUNNING_MESSAGE =
+  "The bridge is not running, so no device can pair. "
+  + "Fix what it reported when it started, then restart the cockpit.";
+
 function sendUnpublishedPaneError(s: Session): void {
   s.send({ type: "error", payload: { code: "unknown_pane", message: "pane is not published by this host" } });
 }
@@ -261,7 +265,10 @@ export class BridgeDaemon {
   async stop() {
     await this.bonjour?.stop().catch(() => {});
     this.hub?.stop();
-    await this.listener?.stop();
+    const listener = this.listener;
+    // Cleared first: no pairing window is opened on a bridge that is stopping.
+    this.listener = undefined;
+    await listener?.stop();
   }
 
   // ---------------------------------------------------------------------------
@@ -269,6 +276,12 @@ export class BridgeDaemon {
   // ---------------------------------------------------------------------------
 
   async openPairWindow(): Promise<{ code: string; expiresAt: Date }> {
+    // No window on a bridge that is not listening: the code could never be
+    // used. And none on a device list that cannot be read: the pairing would
+    // take the code, fail to store the device, and leave the host's banner
+    // closing as if it had worked.
+    if (!this.listener) throw new BridgeStateError(BRIDGE_NOT_RUNNING_MESSAGE);
+    await this.tokens.list();
     return this.pairing.open();
   }
 

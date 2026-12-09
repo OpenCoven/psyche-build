@@ -5,6 +5,8 @@
  * colon command in useInputHandling.ts.
  */
 
+import { bridgeFailureStatus } from "../../services/bridge/readStateFile.js";
+
 export interface PairActionContext {
   bridgeDaemon: {
     openPairWindow(): Promise<{ code: string; expiresAt: Date }>;
@@ -18,6 +20,11 @@ export async function runPairAction(ctx: PairActionContext): Promise<void> {
     ctx.setStatusMessage?.("bridge daemon not running");
     return;
   }
-  const w = await ctx.bridgeDaemon.openPairWindow();
-  ctx.showPairBanner?.({ code: w.code, expiresAt: w.expiresAt });
+  try {
+    const w = await ctx.bridgeDaemon.openPairWindow();
+    ctx.showPairBanner?.({ code: w.code, expiresAt: w.expiresAt });
+  } catch (error) {
+    // Nothing above this catches: a rejection here would end the cockpit.
+    ctx.setStatusMessage?.(bridgeFailureStatus(error, "could not open a pairing window"));
+  }
 }

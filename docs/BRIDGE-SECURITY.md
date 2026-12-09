@@ -391,38 +391,51 @@ or rewritten:
 | Neither `cert.pem` nor `key.pem` | A new pair is created, once |
 | One of the two without the other | `Incomplete bridge TLS material`; the bridge does not start |
 | Both, but not a matching certificate and key | `Invalid bridge TLS material`; the bridge does not start |
-| Either cannot be read, or is not a regular file | `Could not read bridge TLS material`, with the errno name; the bridge does not start |
+| Either cannot be read | `Could not read bridge TLS material`, with the errno name; the bridge does not start |
+| Either is not a regular file | `Could not read bridge TLS material (not a regular file)`; the bridge does not start |
 | No `devices.json` | No devices are paired |
 | `devices.json` is not version 1 with a list of complete device records | `Invalid bridge device store` |
-| `devices.json` cannot be read, or is not a regular file | `Could not read bridge device store`, with the errno name |
+| `devices.json` cannot be read | `Could not read bridge device store`, with the errno name |
+| `devices.json` is not a regular file | `Could not read bridge device store (not a regular file)` |
 | A write of `devices.json` fails | `Could not write bridge device store`, with the errno name; the previous file is kept |
 
 A symbolic link in place of any of the three files counts as "not a regular
-file". Before this rule the device store read through a link and replaced it
-on the next write; it now refuses it.
+file", as does a directory or a FIFO. Before this rule all three files were
+read through a link, and the device store replaced the link on its next
+write. A link is now refused, including one that points at a valid file: an
+install that kept any of the three as a link must replace it with the file.
 
 The daemon reads the device list before it creates or opens anything, so a bad
 list stops the bridge at start instead of surfacing at the first pairing. If
 the list goes bad while the bridge is running, each `hello`, pairing and
 revocation fails and the file is left as it is; when the file is restored the
-running bridge accepts its devices again. The device list is no longer cached
+running bridge accepts its devices again. `:pair` opens no pairing window
+while the list cannot be read, or on a bridge that is not listening: the code
+could not be used, and a device that tried would take the code and then fail
+to be stored. The device list is no longer cached
 in memory, for two reasons: a write that failed used to leave the cache
 changed, so a device could be revoked in memory and paired again after a
 restart; and a revocation made by a second cockpit on the same files was not
 seen by the first.
 
 These messages are written for the host's user and hold no path, so they are
-shown in the cockpit and written to the host log in full. They are not sent to
-a client: a peer gets the fixed errors of rule 8.
+written to the host log in full, which is the exception to rule 8's "the
+message and the stack are not logged". `:devices` and `:pair` show them in the
+status line. A failure at start is written to the log only: nothing on screen
+says the bridge did not start until one of those two commands is used. They
+are not sent to a client: a peer gets the fixed errors of rule 8.
 
-**To recover.** The bridge will not choose for you.
+**To recover.** The bridge will not choose for you. It starts once, when the
+cockpit starts: after repairing a file that stopped it, restart the cockpit.
 
 - *Device list:* restore `~/.psyche/bridge/devices.json` from a backup, or move
   it aside. With no file, no device is paired and each must pair again.
 - *Certificate:* restore the missing or damaged file. If that is not possible,
   delete both `cert.pem` and `key.pem`. The next start creates a new identity,
   and every paired device must be removed and paired again, because the
-  fingerprint it pinned no longer matches.
+  fingerprint it pinned no longer matches. The old entries in the device list
+  stay valid tokens until they are revoked with `:devices`: deleting the
+  certificate does not clear them.
 
 Other properties of these files:
 
@@ -450,6 +463,34 @@ What this rule does not cover:
   start.
 - Two cockpits changing the device list at the same moment can still lose one
   change: each reads, changes and writes without a lock between processes.
+- A session that is already authenticated is not checked against the list
+  again. Each cockpit runs its own listener, and revoking closes sessions on
+  the listener of the cockpit that revoked. A device revoked from one cockpit
+  keeps a session it has open on another until that session ends; it cannot
+  open a new one.
+- A missing `devices.json` is an empty list, so a directory that is briefly
+  missing (an unmounted home, a restore in progress) reads as no devices. A
+  phone that connects then is told `invalid_token`, and the iOS client deletes
+  its credential on that answer.
+- The file is checked with `lstat` and then read by name. A link put there
+  between the two is followed. Only the owner can do that once the directory
+  is `0700`.
+- If `~/.psyche/bridge` is itself a link, the directory it points at is the
+  one tightened to `0700`. The mode is not read back afterwards, and the owner
+  and mode of the files inside are not checked.
+- The new directory entries are not flushed to disk after they are linked. A
+  power loss just after creation can lose one or both, which the next start
+  reports as incomplete or creates again.
+- On a network file system a link can report that the name is taken although
+  it succeeded. The bridge then waits for a key that is not coming and
+  reports the pair as incomplete.
+- With three cockpits starting at once, one of which fails to place its key,
+  another can read a certificate and key from two different creators and
+  report a valid pair as invalid. It fails closed, and a restart reads the
+  pair correctly.
+- While the device list cannot be read, a peer that keeps sending `hello` can
+  add a line to the host log about once a minute, on top of the doubling
+  schedule of rule 8.
 - There is no command in the cockpit to reset the bridge identity or the device
   list. Recovery is by hand.
 - The legacy loopback daemon's token (`src/daemon/token.ts`) still creates a
