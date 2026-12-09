@@ -322,14 +322,11 @@ fn pty_start_blocking_with_launch(
 /// Creates the input writer for a PTY client. `register_pty_client` calls it
 /// only after the spawned process is under its termination guard, so a failure
 /// here never leaves that process running.
-type PtyWriterFactory =
-    fn(&dyn portable_pty::MasterPty) -> Result<Box<dyn Write + Send>, String>;
+type PtyWriterFactory = fn(&dyn portable_pty::MasterPty) -> Result<Box<dyn Write + Send>, String>;
 
 /// portable-pty's own writer, for a process whose input should see end-of-file
 /// when the client goes away.
-fn stock_pty_writer(
-    master: &dyn portable_pty::MasterPty,
-) -> Result<Box<dyn Write + Send>, String> {
+fn stock_pty_writer(master: &dyn portable_pty::MasterPty) -> Result<Box<dyn Write + Send>, String> {
     master.take_writer().map_err(|error| error.to_string())
 }
 
