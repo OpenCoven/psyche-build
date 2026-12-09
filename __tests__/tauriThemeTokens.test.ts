@@ -194,6 +194,36 @@ describe('theme tokens', () => {
     }
   });
 
+  it('lays the collapsed card flush against the window edge with its toggle at the far left', () => {
+    const shell = stylesCss.slice(stylesCss.lastIndexOf('/* -------- Grid: sidebar | inset card'));
+    const block = (selector: string) => {
+      const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      return shell.match(new RegExp(`(^|\\n)${escaped}\\s*\\{([^}]*)\\}`, 's'))?.[2] ?? '';
+    };
+    // The sidebar column closes to nothing, and the brand cell goes with it.
+    expect(block('.app[data-sidebar="collapsed"]')).toMatch(/grid-template-columns:\s*0 minmax\(0, 1fr\);/);
+    expect(block('.app[data-sidebar="collapsed"] > .titlebar > .titlebar-sidebar')).toMatch(/display:\s*none;/);
+    // The card loses its left gap, border and corners rather than floating 1px in.
+    const card = block('.app[data-sidebar="collapsed"]::before');
+    expect(card).toMatch(/border-left-width:\s*0;/);
+    expect(card).toMatch(/border-top-left-radius:\s*0;/);
+    expect(card).toMatch(/border-bottom-left-radius:\s*0;/);
+    const rows = [
+      '.app[data-sidebar="collapsed"] > .titlebar > .titlebar-workspace',
+      '.app[data-sidebar="collapsed"] > .workbench > .detail',
+      '.app[data-sidebar="collapsed"] > .workspace-save-notice',
+      '.app[data-sidebar="collapsed"] > .update-banner',
+      '.app[data-sidebar="collapsed"] > .footer-stack',
+    ];
+    expect(shell).toContain(`${rows.join(',\n')} {\n  margin-left: 0;\n}`);
+    const header = block('.app[data-sidebar="collapsed"] .titlebar-workspace');
+    expect(header).toMatch(/padding-left:\s*0;/);
+    expect(header).toMatch(/border-top-left-radius:\s*0;/);
+    expect(block('.app[data-sidebar="collapsed"] > .footer-stack > .status-bar')).toMatch(
+      /border-bottom-left-radius:\s*0;/,
+    );
+  });
+
   it('titles the workspace header with the active project and its branch', () => {
     const source = mainJs.match(/function renderWorkspaceTitle\(\) \{[\s\S]*?\n  \}/)?.[0];
     expect(source).toBeDefined();
