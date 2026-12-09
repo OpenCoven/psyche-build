@@ -53,6 +53,8 @@ function createWorkspaceSaveRuntime(options: {
 }) {
   let frame: (() => void) | null = null;
   let value = 'initial';
+  const saveNotice = { hidden: true };
+  const announcements: string[] = [];
   const sources = [
     'queueWorkspaceSave',
     'saveWorkspaceNow',
@@ -66,6 +68,8 @@ function createWorkspaceSaveRuntime(options: {
     'workspaceModel',
     'buildPersistedWorkspace',
     'setStatus',
+    'workspaceSaveNotice',
+    'toast',
     'requestAnimationFrame',
     'cancelAnimationFrame',
     `"use strict";
@@ -86,6 +90,8 @@ function createWorkspaceSaveRuntime(options: {
     () => ({ sanitizeWorkspaceV3: (workspace: unknown) => workspace }),
     () => ({ value }),
     () => undefined,
+    saveNotice,
+    (message: string) => announcements.push(message),
     (callback: () => void) => {
       frame = callback;
       return 1;
@@ -106,6 +112,8 @@ function createWorkspaceSaveRuntime(options: {
   };
   return {
     runtime,
+    saveNotice,
+    announcements,
     setValue: (next: string) => { value = next; },
     runFrame: () => {
       const callback = frame;
@@ -1456,7 +1464,7 @@ describe('Tauri workspace persistence model', () => {
   test('serializes native workspace saves in mutation order', () => {
     expect(mainSource).toContain('var workspaceSaveQueue = Promise.resolve();');
     expect(mainSource).toContain(
-      'workspaceSaveQueue = workspaceSaveQueue.then(function () {',
+      'var save = workspaceSaveQueue.then(function () {',
     );
     expect(mainSource).toContain('return workspaceSaveQueue;');
     expect(mainSource).toContain('await saveWorkspaceNow();');
@@ -1524,6 +1532,59 @@ describe('Tauri workspace persistence model', () => {
     await lateSave;
 
     expect(saved).toEqual(['final', 'late']);
+  });
+
+  test('keeps the unsaved warning through a failed retry and saves the latest selection after recovery', async () => {
+    let writable = false;
+    let saved = 'prior';
+    const { runtime, setValue, saveNotice, announcements } = createWorkspaceSaveRuntime({
+      invoke: async (_command, { workspace }) => {
+        if (!writable) throw new Error('storage unavailable');
+        saved = workspace.value;
+      },
+    });
+    setValue('new project');
+    await expect(runtime.saveWorkspaceNow()).rejects.toThrow();
+    expect(saveNotice.hidden).toBe(false);
+    await expect(runtime.saveWorkspaceNow()).rejects.toThrow();
+    expect(saveNotice.hidden).toBe(false);
+    expect(saved).toBe('prior');
+    expect(announcements).toEqual([]);
+
+    setValue('latest project');
+    writable = true;
+    await runtime.saveWorkspaceNow();
+    expect(saved).toBe('latest project');
+    expect(saveNotice.hidden).toBe(true);
+    expect(announcements).toEqual(['Workspace saved.']);
+    await runtime.saveWorkspaceNow();
+    expect(announcements).toHaveLength(1);
+  });
+
+  test('keeps the warning visible while a newer selection awaits a write', async () => {
+    let settle: (() => void) | undefined;
+    let writable = false;
+    const { runtime, setValue, runFrame, saveNotice, announcements } = createWorkspaceSaveRuntime({
+      invoke: async () => {
+        if (!writable) throw new Error('write denied');
+        await new Promise<void>((resolve) => { settle = resolve; });
+      },
+    });
+    await expect(runtime.saveWorkspaceNow()).rejects.toThrow();
+    writable = true;
+    const retry = runtime.saveWorkspaceNow();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    setValue('newer');
+    runtime.saveWorkspaceSoon();
+    settle!();
+    await retry;
+    expect(saveNotice.hidden).toBe(false);
+    runFrame();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    settle!();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(saveNotice.hidden).toBe(true);
+    expect(announcements).toEqual(['Workspace saved.']);
   });
 
   test('takes queued workspace snapshots lazily after earlier saves settle', async () => {

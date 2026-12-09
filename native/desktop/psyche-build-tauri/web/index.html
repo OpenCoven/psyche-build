@@ -349,6 +349,11 @@
         </div>
       </div>
 
+      <section class="workspace-save-notice" id="workspace-save-notice" aria-label="Workspace save" hidden>
+        <span role="alert">Workspace changes are unsaved. Check free space and write access, then retry before quitting.</span>
+        <button type="button" id="workspace-save-retry">Retry save</button>
+      </section>
+
       <!-- The update notice is its own grid row, outside .workbench and
            .detail: native browser webviews are positioned only inside the
            detail's preview rectangle, so they can never cover it. -->
