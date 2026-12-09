@@ -256,17 +256,30 @@ describe('Tauri PTY command threading contract', () => {
 
     const openPty = blocking.indexOf('.openpty(');
     const spawnCommand = blocking.indexOf('.spawn_command(');
+    // Each caller hands register_pty_client the writer it owns, so the writer
+    // exists before the session is installed.
+    const takeWriter = blocking.indexOf('.take_writer()');
+    const registerCall = blocking.indexOf('register_pty_client(');
     const prepareReader = register.indexOf('prepare_pty_reader(');
-    const takeWriter = register.indexOf('.take_writer()');
     const installCall = register.indexOf('pending_start.install(PtySession');
     const dataThread = register.indexOf('let data_thread = std::thread::spawn');
 
     expect(openPty).toBeGreaterThan(-1);
     expect(spawnCommand).toBeGreaterThan(openPty);
+    expect(takeWriter).toBeGreaterThan(spawnCommand);
+    expect(registerCall).toBeGreaterThan(takeWriter);
+    expect(register).toMatch(/fn register_pty_client\([\s\S]*writer: Box<dyn Write \+ Send>,[\s\S]*\) -> Result/);
+    expect(register).not.toContain('.take_writer()');
     expect(prepareReader).toBeGreaterThan(-1);
-    expect(takeWriter).toBeGreaterThan(prepareReader);
-    expect(installCall).toBeGreaterThan(takeWriter);
+    expect(installCall).toBeGreaterThan(prepareReader);
     expect(dataThread).toBeGreaterThan(installCall);
+
+    // A tmux attach client must never type into its session as it closes, so
+    // it writes through a plain descriptor, not portable-pty's EOF-on-drop
+    // writer.
+    const attach = rustFunctionSource(source, 'pty_attach_blocking');
+    expect(attach).toContain('attach_client_writer(pair.master.as_ref())?');
+    expect(attach).not.toContain('.take_writer()');
     expect(register).toMatch(
       /let\s+data_thread\s*=\s*std::thread::spawn\s*\(\s*move\s*\|\|\s*\{[\s\S]*pump_pty_reader\s*\(/,
     );

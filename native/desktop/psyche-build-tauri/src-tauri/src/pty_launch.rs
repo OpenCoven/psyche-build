@@ -316,7 +316,35 @@ fn pty_start_blocking_with_launch(
     resolved_cwd.configure_command_cwd(&mut cmd)?;
     let child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
     drop(resolved_cwd);
-    register_pty_client(app, thread_id, pending_start, pair, child)
+    let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
+    register_pty_client(app, thread_id, pending_start, pair, child, writer)
+}
+
+/// The input writer for a `tmux attach` client.
+///
+/// portable-pty's own writer sends a newline and VEOF when it is dropped, so a
+/// process reading the PTY sees end-of-input. For an attach client that is
+/// destructive: the tmux server reads the client's terminal directly and can
+/// still hold it while the client is torn down, so those two bytes reach the
+/// durable session as Enter then Ctrl-D and end its shell. Detaching a client
+/// must never type into the session, so attach clients write through a plain
+/// duplicate of the master descriptor that closes without writing anything.
+#[cfg(unix)]
+pub(crate) fn attach_client_writer(
+    master: &dyn portable_pty::MasterPty,
+) -> Result<Box<dyn Write + Send>, String> {
+    let descriptor = master
+        .as_raw_fd()
+        .ok_or_else(|| "PTY master did not expose its descriptor".to_string())?;
+    let duplicate = duplicate_cloexec_fd(descriptor).map_err(|error| error.to_string())?;
+    Ok(Box::new(std::fs::File::from(duplicate)))
+}
+
+#[cfg(not(unix))]
+pub(crate) fn attach_client_writer(
+    master: &dyn portable_pty::MasterPty,
+) -> Result<Box<dyn Write + Send>, String> {
+    master.take_writer().map_err(|error| error.to_string())
 }
 
 fn register_pty_client(
@@ -325,6 +353,7 @@ fn register_pty_client(
     pending_start: PendingPtyStart,
     pair: portable_pty::PtyPair,
     mut child: Box<dyn Child + Send + Sync>,
+    writer: Box<dyn Write + Send>,
 ) -> Result<PtyStartResult, String> {
     let spawn_time_unix_secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -335,7 +364,6 @@ fn register_pty_client(
         .map_err(|error| error.to_string())?;
     let mut spawn_guard = PtySpawnTerminationGuard::new(terminator.clone());
     let (mut reader, reader_cancellation) = prepare_pty_reader(pair.master.as_ref())?;
-    let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
     let generation = pending_start.token.generation;
     let pump = OutputPump::new_with_generation(thread_id.clone(), generation)
         .map_err(|e| e.to_string())?;
@@ -502,5 +530,6 @@ fn pty_attach_blocking(
         .slave
         .spawn_command(command)
         .map_err(|error| error.to_string())?;
-    register_pty_client(app, options.thread_id, pending_start, pair, child)
+    let writer = attach_client_writer(pair.master.as_ref())?;
+    register_pty_client(app, options.thread_id, pending_start, pair, child, writer)
 }
