@@ -2586,21 +2586,34 @@
   }
   var workspaceSaveQueue = Promise.resolve();
   var workspaceSaveCriticalSection = null;
+  var workspaceSaveNotice = document.getElementById("workspace-save-notice");
+  document.getElementById("workspace-save-retry").addEventListener("click", function () {
+    saveWorkspaceNow().catch(function () {});
+  });
   function queueWorkspaceSave() {
     if (isRestoringWorkspace) return workspaceSaveQueue;
     workspaceSaveQueue = workspaceSaveQueue.catch(function () {});
-    workspaceSaveQueue = workspaceSaveQueue.then(function () {
+    var requestedVersion;
+    var save = workspaceSaveQueue.then(function () {
+      requestedVersion = workspaceSaveCriticalSection && workspaceSaveCriticalSection.requestVersion;
       var model = workspaceModel();
       if (!model) throw new Error("workspace model is unavailable");
       var workspace = model.sanitizeWorkspaceV3(buildPersistedWorkspace());
       if (!workspace) throw new Error("workspace state is invalid");
       return invoke("workspace_save", { workspace: workspace });
     }).then(function () {
+      if (!workspaceSaveNotice.hidden && workspaceSaveQueue === save && !saveWorkspaceTimer &&
+          (!workspaceSaveCriticalSection ||
+            workspaceSaveCriticalSection.requestVersion === requestedVersion)) {
+        workspaceSaveNotice.hidden = true;
+        toast("Workspace saved.");
+      }
       return true;
     }).catch(function (error) {
-      setStatus("workspace save failed: " + String(error), "error");
+      workspaceSaveNotice.hidden = false;
       throw error;
     });
+    workspaceSaveQueue = save;
     return workspaceSaveQueue;
   }
   function saveWorkspaceNow() {
@@ -17554,7 +17567,10 @@
     }
     renderPaneWorkspace({ preserveTerminalFocus: false });
     refreshSidebar(); refreshTabs(); renderBrowserTabs(); syncProjectBrowser(); loadAgentSkills();
-    if (!legacyWorkspaceMigration.projectsPreserved) await saveWorkspaceNow();
+    if (!legacyWorkspaceMigration.projectsPreserved) {
+      // A failed initial save shows the same retry control as later edits.
+      await saveWorkspaceNow().catch(function () {});
+    }
     startCovenPolling();
     installAgentControlUi();
     if (paneMetricsPollTimer) clearInterval(paneMetricsPollTimer);

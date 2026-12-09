@@ -747,6 +747,8 @@ fn run_coven_adapter_list(coven_binary: &str, timeout: Duration) -> Result<Vec<u
     use std::process::Stdio;
 
     let mut command = std::process::Command::new(coven_binary);
+    #[cfg(target_os = "macos")]
+    command.env("PATH", crate::platform::augmented_path());
     command
         .args(["adapter", "list", "--json"])
         .stdin(Stdio::null())
@@ -4209,6 +4211,20 @@ mod tests {
         assert!(parse_adapter_list(b"{}").is_err());
         assert!(parse_adapter_list(br#"[{"id":"Codex","label":"x","available":true}]"#).is_err());
         assert!(parse_adapter_list(br#"[{"id":"codex","label":"x"}]"#).is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn adapter_probe_uses_the_desktop_tool_search_path() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let tree = TempTree::new("adapter-search-path");
+        let probe = tree.root.join("coven");
+        fs::write(&probe, "#!/bin/sh\nprintf %s \"$PATH\"\n").unwrap();
+        fs::set_permissions(&probe, fs::Permissions::from_mode(0o700)).unwrap();
+
+        let output = run_coven_adapter_list(probe.to_str().unwrap(), EXCHANGE_TIMEOUT).unwrap();
+        assert_eq!(output, crate::platform::augmented_path().as_bytes());
     }
 
     #[test]
