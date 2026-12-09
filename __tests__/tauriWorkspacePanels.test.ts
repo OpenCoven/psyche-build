@@ -356,10 +356,38 @@ describe('Tauri workspace panels', () => {
       expect(indexHtml).toContain('id="help-overlay"');
     });
 
-    it('collapses appearance to a single row with a theme swatch', () => {
-      expect(indexHtml).toContain('class="appearance-swatch"');
-      expect(stylesCss).toMatch(/\.sidebar-settings > summary\s*\{[^}]*height: 22px;/s);
-      expect(stylesCss).toMatch(/\.appearance-swatch\s*\{[^}]*background: var\(--accent\);/s);
+    it('offers no appearance controls: Coven is the only presentation', () => {
+      for (const removed of [
+        'id="sidebar-settings"',
+        'id="theme-select"',
+        'id="solid-bg"',
+        'id="bg-opacity"',
+        'class="appearance-swatch"',
+      ]) {
+        expect(indexHtml).not.toContain(removed);
+      }
+      expect(stylesCss).not.toMatch(/\.(?:sidebar-settings|appearance-swatch|theme-select|solid-toggle|bg-opacity-slider)\b/);
+    });
+
+    it('puts Settings in one footer-height row and gathers settings in its dialog', () => {
+      const foot = indexHtml.match(/<div class="sidebar-foot">[\s\S]*?<\/div>/)![0];
+      expect(foot).toMatch(/<button id="help-toggle" class="settings-row"[^>]*aria-controls="help-overlay"/);
+      expect(foot).toContain('<span class="settings-row-label">Settings</span>');
+      expect(foot).toContain('<kbd class="settings-row-key">⌘,</kbd>');
+      // ⌘, opens Settings from anywhere, a focused terminal included.
+      expect(mainJs).toMatch(/if \(e\.key === "," && e\.metaKey && !e\.ctrlKey && !e\.altKey && !e\.shiftKey\) \{\s*e\.preventDefault\(\);\s*toggleHelp\(\);/);
+      expect(foot).not.toContain('update-checks-row');
+      // The row is the status bar's height so the two read as one footer line.
+      expect(stylesCss).toMatch(/\.settings-row \{[^}]*height: var\(--status-h\);/);
+
+      const dialog = indexHtml.match(/<div class="help-card settings-card"[\s\S]*?<\/div>\s*<\/div>/)![0];
+      for (const section of ['settings-shortcuts-title', 'settings-updates-title', 'support-bundle-open']) {
+        expect(dialog).toContain(section);
+      }
+      expect(dialog).toContain('id="update-checks-row"');
+      // Shortcuts lead, so a hidden Updates section never leaves a stray rule.
+      expect(dialog.indexOf('settings-shortcuts-title')).toBeLessThan(dialog.indexOf('settings-updates-title'));
+      expect(stylesCss).toContain('.settings-section:has(> .update-checks-row[hidden]) { display: none; }');
     });
   });
 

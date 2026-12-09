@@ -22,7 +22,7 @@
               <img
                 id="titlebar-brand-mark"
                 class="titlebar-brand-mark"
-                src="./assets/opencoven-mark.png"
+                src="./assets/opencoven-mark.svg"
                 alt=""
               />
             </span>
@@ -43,6 +43,11 @@
               <line x1="5.5" y1="2.5" x2="5.5" y2="13.5" stroke="currentColor" stroke-width="1.3"/>
             </svg>
           </button>
+          <span class="titlebar-separator" aria-hidden="true"></span>
+          <h1 class="titlebar-title" id="titlebar-title" data-tauri-drag-region>
+            <span class="titlebar-title-project" id="titlebar-title-project">Workspace</span>
+            <span class="titlebar-title-branch" id="titlebar-title-branch" hidden></span>
+          </h1>
           <span class="titlebar-spacer" data-tauri-drag-region></span>
           <button
             id="agent-control-toggle"
@@ -79,14 +84,6 @@
                 aria-expanded="false"
                 aria-controls="new-pane-menu"
               >New Session</button>
-            </div>
-
-            <div class="session-filter-row" role="toolbar" aria-label="Filter sessions">
-              <button class="session-filter is-active" type="button" data-session-filter="all" aria-pressed="true">All</button>
-              <button class="session-filter" type="button" data-session-filter="agents" aria-pressed="false">Agents</button>
-              <button class="session-filter" type="button" data-session-filter="shells" aria-pressed="false">Shells</button>
-              <button class="session-filter" type="button" data-session-filter="active" aria-pressed="false">Active</button>
-              <button class="session-filter" type="button" data-session-filter="attention" aria-pressed="false">Attention</button>
             </div>
           </div>
 
@@ -134,45 +131,11 @@
           </div>
 
           <div class="sidebar-foot">
-            <button id="help-toggle" class="chrome-btn" type="button" aria-haspopup="dialog" aria-controls="help-overlay">Help</button>
-            <details class="sidebar-settings" id="sidebar-settings">
-              <summary title="Theme and background">
-                <span class="appearance-swatch" aria-hidden="true"></span>
-                <span class="appearance-label">Appearance</span>
-                <span class="appearance-caret" aria-hidden="true">⌄</span>
-              </summary>
-              <div class="theme-row">
-                <select id="theme-select" class="theme-select" aria-label="Theme">
-                  <option value="coven-purple">Coven Purple</option>
-                  <option value="claude-orange">Claude Orange</option>
-                  <option value="codex-blackish">Codex Blackish</option>
-                  <option value="gemini-blue">Gemini Blue</option>
-                  <option value="emerald">Emerald</option>
-                  <option value="rose">Rose</option>
-                </select>
-                <label class="solid-toggle" title="Opaque background instead of macOS vibrancy">
-                  <input id="solid-bg" type="checkbox" />
-                  <span>Solid</span>
-                </label>
-              </div>
-              <label class="bg-opacity-row" for="bg-opacity">
-                <input
-                  id="bg-opacity"
-                  class="bg-opacity-slider"
-                  type="range"
-                  min="0.3"
-                  max="1"
-                  step="0.05"
-                  value="1"
-                  aria-label="Background opacity"
-                />
-                <span class="bg-opacity-value" id="bg-opacity-value">100%</span>
-              </label>
-              <label class="update-checks-row" id="update-checks-row" title="Look for a newer signed release once a day. Never installs anything." hidden>
-                <input id="update-checks" type="checkbox" disabled />
-                <span>Check for updates</span>
-              </label>
-            </details>
+            <button id="help-toggle" class="settings-row" type="button" aria-haspopup="dialog" aria-controls="help-overlay" title="Settings, shortcuts and support (⌘,)">
+              <svg class="settings-row-glyph" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M2.5 4.5h6M11.5 4.5h2M2.5 11.5h2M7.5 11.5h6" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="10" cy="4.5" r="1.5" fill="none" stroke="currentColor" stroke-width="1.3"/><circle cx="6" cy="11.5" r="1.5" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>
+              <span class="settings-row-label">Settings</span>
+              <kbd class="settings-row-key">⌘,</kbd>
+            </button>
           </div>
 
           <div
@@ -524,14 +487,27 @@
       </div>
 
       <div class="help-overlay" id="help-overlay" hidden>
-        <div class="help-card" role="dialog" aria-modal="true" aria-labelledby="help-title">
+        <div class="help-card settings-card" role="dialog" aria-modal="true" aria-labelledby="help-title">
           <div class="help-head">
-            <span class="help-title" id="help-title">Help</span>
-            <span class="help-sub">press esc to close</span>
-            <button id="help-close" class="support-button" type="button">Close Help</button>
+            <span class="help-title" id="help-title">Settings</span>
+            <span class="help-sub">esc to close</span>
+            <button id="help-close" class="support-button" type="button">Close</button>
           </div>
-          <div class="help-grid" id="help-grid"></div>
-          <button id="support-bundle-open" class="support-button" type="button" aria-haspopup="dialog" aria-controls="support-bundle-dialog">Create support bundle</button>
+          <section class="settings-section" aria-labelledby="settings-shortcuts-title">
+            <h3 class="settings-section-title" id="settings-shortcuts-title">Keyboard shortcuts</h3>
+            <div class="help-grid" id="help-grid"></div>
+          </section>
+          <section class="settings-section" aria-labelledby="settings-updates-title" id="settings-updates">
+            <h3 class="settings-section-title" id="settings-updates-title">Updates</h3>
+            <label class="update-checks-row" id="update-checks-row" title="Look for a newer signed release once a day. Never installs anything." hidden>
+              <input id="update-checks" type="checkbox" disabled />
+              <span>Check for updates</span>
+            </label>
+          </section>
+          <section class="settings-section" aria-labelledby="settings-support-title">
+            <h3 class="settings-section-title" id="settings-support-title">Support</h3>
+            <button id="support-bundle-open" class="support-button" type="button" aria-haspopup="dialog" aria-controls="support-bundle-dialog">Create support bundle</button>
+          </section>
         </div>
       </div>
 

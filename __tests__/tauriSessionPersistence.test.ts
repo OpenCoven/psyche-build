@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 
 const repoRoot = process.cwd();
 const tauriRoot = join(repoRoot, 'native/desktop/psyche-build-tauri');
@@ -1650,9 +1650,41 @@ describe('Tauri workspace persistence model', () => {
 
   test('attaches disposable PTYs with the Rust sessionId contract', () => {
     const attach = functionSource('attachThreadClient');
-    expect(attach).toContain('invoke("pty_attach"');
+    expect(attach).toContain('attachPtyAfterReload({');
+    expect(functionSource('attachPtyAfterReload')).toContain('invoke("pty_attach", request)');
     expect(attach).toContain('sessionId: thread.id');
     expect(attach).not.toContain('nativeSessionId');
+  });
+
+  test('retries an attach only while a reloaded page waits for the old client to go', async () => {
+    vi.useFakeTimers();
+    try {
+      const compile = (invoke: (...args: unknown[]) => Promise<unknown>) => Function(
+        'invoke', 'PTY_ATTACH_RETRY_DELAYS_MS',
+        `"use strict"; return (${functionSource('attachPtyAfterReload')});`,
+      )(invoke, [10, 20]) as (request: unknown) => Promise<unknown>;
+
+      const transient = vi.fn()
+        .mockRejectedValueOnce("thread 'p' cleanup in progress")
+        .mockRejectedValueOnce("thread 'p' already running")
+        .mockResolvedValueOnce({ generation: 3 });
+      const settled = compile(transient)({ options: { threadId: 'p' } });
+      await vi.runAllTimersAsync();
+      await expect(settled).resolves.toEqual({ generation: 3 });
+      expect(transient).toHaveBeenCalledTimes(3);
+
+      const fatal = vi.fn().mockRejectedValue('tmux is unavailable');
+      await expect(compile(fatal)({})).rejects.toBe('tmux is unavailable');
+      expect(fatal).toHaveBeenCalledTimes(1);
+
+      const stuck = vi.fn().mockRejectedValue("thread 'p' already running");
+      const bounded = compile(stuck)({}).catch((error: unknown) => error);
+      await vi.runAllTimersAsync();
+      await expect(bounded).resolves.toBe("thread 'p' already running");
+      expect(stuck).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   test('explicit close stops the durable session before removing its descriptor', () => {

@@ -370,6 +370,19 @@ impl NativeProjectAuthority {
         Ok(())
     }
 
+    /// The trusted main webview started a new document (a reload or a fresh
+    /// navigation). Reconciliation is one-shot per *document*, not per
+    /// process: the new page restores its saved workspace and must reconcile
+    /// again. Until it does, every authority check fails closed exactly as at
+    /// launch, and the next reconciliation can still only keep roots that are
+    /// already authorized; it never grants one.
+    pub(crate) fn begin_main_document(&self) {
+        let _roots = self.inner.roots.lock();
+        self.inner
+            .startup_reconciled
+            .store(false, Ordering::Release);
+    }
+
     fn revoke_native_open_with<F>(&self, root: &Path, remove: F) -> Result<bool, String>
     where
         F: FnOnce(&mut HashMap<PathBuf, NativeProjectRootAuthority>, &Path) -> Result<bool, String>,
@@ -2016,7 +2029,7 @@ fn browser_shortcut_initialization_script(initial_secret: &str) -> Result<String
                   shortcut = "agent-pane";
                 } else if (primary && key === "f") {
                   shortcut = "composer";
-                } else if (event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && key === "k") {
+                } else if (event.metaKey && !event.ctrlKey && !event.altKey && event.shiftKey && key === "k") {
                   shortcut = "composer-toggle";
                 } else {
                   return;
@@ -4887,6 +4900,74 @@ mod native_project_authority_tests {
     }
 
     #[test]
+    fn a_new_main_document_reconciles_again_without_gaining_authority() {
+        let tree = tempfile::TempDir::new().unwrap();
+        let retained_root = tree.path().join("retained");
+        let dropped_root = tree.path().join("dropped");
+        let arbitrary_root = tree.path().join("arbitrary");
+        for root in [&retained_root, &dropped_root, &arbitrary_root] {
+            std::fs::create_dir_all(root).unwrap();
+        }
+        let authority = NativeProjectAuthority::default();
+        for root in [&retained_root, &dropped_root] {
+            authority
+                .authorize_canonical_native_open(root.canonicalize().unwrap())
+                .unwrap();
+        }
+        let both = [
+            retained_root.to_string_lossy().into_owned(),
+            dropped_root.to_string_lossy().into_owned(),
+        ];
+        authority.reconcile_startup_roots(&both).unwrap();
+        assert!(authority.reconcile_startup_roots(&both).is_err());
+
+        // Reload: the old document's grants are suspended until the new one
+        // reconciles, so nothing can act on a project mid-reload.
+        authority.begin_main_document();
+        assert!(authority.claim_submission(&retained_root).is_err());
+        assert!(authority.authorize_native_open(&arbitrary_root).is_err());
+        assert!(authority.open_project_roots().is_empty());
+
+        // The new document cannot widen authority to a root never opened.
+        assert!(authority
+            .reconcile_startup_roots(&[arbitrary_root.to_string_lossy().into_owned()])
+            .is_err());
+        assert!(authority.claim_submission(&arbitrary_root).is_err());
+
+        // It can narrow it, and is again one-shot for its own lifetime.
+        authority
+            .reconcile_startup_roots(&[retained_root.to_string_lossy().into_owned()])
+            .unwrap();
+        assert!(authority.claim_submission(&retained_root).is_ok());
+        assert!(authority.claim_submission(&dropped_root).is_err());
+        assert!(authority
+            .reconcile_startup_roots(&[retained_root.to_string_lossy().into_owned()])
+            .is_err());
+    }
+
+    #[test]
+    fn a_new_main_document_cannot_reconcile_away_an_in_flight_submission() {
+        let tree = tempfile::TempDir::new().unwrap();
+        let root = tree.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let authority = NativeProjectAuthority::default();
+        authority
+            .authorize_canonical_native_open(root.canonicalize().unwrap())
+            .unwrap();
+        authority
+            .reconcile_startup_roots(&[root.to_string_lossy().into_owned()])
+            .unwrap();
+        let lease = authority.claim_submission(&root).unwrap();
+
+        authority.begin_main_document();
+        assert!(authority.reconcile_startup_roots(&[]).is_err());
+
+        drop(lease);
+        authority.reconcile_startup_roots(&[]).unwrap();
+        assert!(authority.claim_submission(&root).is_err());
+    }
+
+    #[test]
     fn native_project_open_authority_waits_for_startup_reconciliation() {
         let tree = tempfile::TempDir::new().unwrap();
         let root = tree.path().join("project");
@@ -6866,6 +6947,107 @@ pub(crate) mod workspace_panel_tests {
             validate_coven_launch_with(&code, None),
             Err("Coven executable not found".to_string())
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dropping_an_attach_client_writer_types_nothing_into_the_terminal() {
+        fn bytes_seen_by_terminal(
+            writer_for: impl Fn(&dyn portable_pty::MasterPty) -> Box<dyn Write + Send>,
+        ) -> Vec<u8> {
+            let pair = native_pty_system()
+                .openpty(PtySize {
+                    rows: 24,
+                    cols: 80,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                })
+                .unwrap();
+            // Open the terminal side the way the tmux server holds an
+            // attached client's terminal, and read it raw.
+            let master_fd = pair.master.as_raw_fd().unwrap();
+            let tty_path = unsafe { std::ffi::CStr::from_ptr(libc::ptsname(master_fd)) }
+                .to_string_lossy()
+                .into_owned();
+            let slave = std::fs::OpenOptions::new()
+                .read(true)
+                .open(&tty_path)
+                .unwrap();
+            let fd = slave.as_raw_fd();
+            let mut termios: libc::termios = unsafe { std::mem::zeroed() };
+            assert_eq!(unsafe { libc::tcgetattr(fd, &mut termios) }, 0);
+            unsafe { libc::cfmakeraw(&mut termios) };
+            termios.c_cc[libc::VMIN] = 0;
+            termios.c_cc[libc::VTIME] = 2;
+            assert_eq!(unsafe { libc::tcsetattr(fd, libc::TCSANOW, &termios) }, 0);
+
+            let mut writer = writer_for(pair.master.as_ref());
+            writer.write_all(b"typed").unwrap();
+            writer.flush().unwrap();
+            drop(writer);
+
+            let mut seen = Vec::new();
+            let mut buffer = [0u8; 64];
+            loop {
+                let read = unsafe { libc::read(fd, buffer.as_mut_ptr().cast(), buffer.len()) };
+                if read <= 0 {
+                    break;
+                }
+                seen.extend_from_slice(&buffer[..read as usize]);
+            }
+            seen
+        }
+
+        // The stock writer appends Enter and Ctrl-D as it closes: to a tmux
+        // client that is a keystroke into the durable shell.
+        let stock = bytes_seen_by_terminal(|master| master.take_writer().unwrap());
+        assert!(stock.ends_with(&[b'\n', 0x04]), "{stock:?}");
+
+        let attach =
+            bytes_seen_by_terminal(|master| pty_launch::attach_client_writer(master).unwrap());
+        assert_eq!(attach, b"typed");
+    }
+
+    // Both sweep tests drain the one process-wide attach-client map.
+    static ATTACH_CLIENT_SWEEP_TEST: Mutex<()> = parking_lot::const_mutex(());
+
+    #[test]
+    fn a_new_main_document_releases_only_current_attach_clients() {
+        let _serial = ATTACH_CLIENT_SWEEP_TEST.lock();
+        let starting = format!("reload-attach-starting-{}", std::process::id());
+        let unknown = format!("reload-attach-unknown-{}", std::process::id());
+        let reserved = PendingPtyStart::reserve(&starting).unwrap();
+        let generation = reserved.token.generation;
+        {
+            let mut clients = pty_launch::PTY_ATTACH_CLIENTS.lock();
+            clients.insert(starting.clone(), generation);
+            clients.insert(unknown.clone(), 7);
+        }
+
+        // The attach still starting records its stop; the unknown entry is a
+        // no-op rather than an error that aborts the sweep.
+        assert_eq!(pty_launch::detach_attach_clients_for_new_main_document(), 1);
+        let clients = pty_launch::PTY_ATTACH_CLIENTS.lock();
+        assert!(!clients.contains_key(&starting));
+        assert!(!clients.contains_key(&unknown));
+        drop(clients);
+        drop(reserved);
+    }
+
+    #[test]
+    fn a_stale_attach_generation_never_stops_a_newer_pty() {
+        let _serial = ATTACH_CLIENT_SWEEP_TEST.lock();
+        let thread_id = format!("reload-attach-stale-{}", std::process::id());
+        let reserved = PendingPtyStart::reserve(&thread_id).unwrap();
+        let generation = reserved.token.generation;
+        pty_launch::PTY_ATTACH_CLIENTS
+            .lock()
+            .insert(thread_id.clone(), generation + 1);
+
+        assert_eq!(pty_launch::detach_attach_clients_for_new_main_document(), 0);
+        drop(reserved);
+        // The reservation was never asked to stop, so it releases cleanly.
+        assert!(PendingPtyStart::reserve(&thread_id).is_ok());
     }
 
     #[test]

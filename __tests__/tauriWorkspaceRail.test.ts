@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { readDesktopCommandSurface } from './support/desktopCompositionRoot.js';
 import { desktopSourceDefining } from './support/desktopRustSurface.js';
@@ -9,7 +9,8 @@ const indexHtml = readFileSync(join(root, 'native/desktop/psyche-build-tauri/web
 const mainJs = readFileSync(join(root, 'native/desktop/psyche-build-tauri/web/main.js'), 'utf8');
 const styles = readFileSync(join(root, 'native/desktop/psyche-build-tauri/web/styles.css'), 'utf8');
 const packagedTitlebarMark = readFileSync(
-  join(root, 'native/desktop/psyche-build-tauri/web/assets/opencoven-mark.png'),
+  join(root, 'native/desktop/psyche-build-tauri/web/assets/opencoven-mark.svg'),
+  'utf8',
 );
 // Git control moved to `git_control` in #197 slice 4 while the handler
 // registration stayed in the composition root, so this reads both. The module
@@ -119,14 +120,14 @@ describe('Tauri project/worktree/pane rail', () => {
     const filesBackButton = buttonHtml(indexHtml, 'files-back');
 
     expect(indexHtml).toContain('class="sidebar-controls" id="sidebar-session-controls"');
-    expect(indexHtml).toContain('class="sidebar-settings" id="sidebar-settings"');
+    expect(indexHtml).not.toContain('id="sidebar-settings"');
     expect(indexHtml).toContain('class="sidebar-resize"');
     expect(indexHtml).toMatch(
       /id="sidebar-resize"[^>]*role="separator"[^>]*aria-orientation="vertical"/,
     );
     expect(titlebar).toContain('class="titlebar-sidebar"');
     expect(titlebar).toContain('class="titlebar-workspace"');
-    expect(titlebar).toContain('src="./assets/opencoven-mark.png"');
+    expect(titlebar).toContain('src="./assets/opencoven-mark.svg"');
     expect(titlebar).toContain('class="titlebar-brand-fallback">O</span>');
     expect(titlebar).toContain('id="titlebar-brand-mark"');
     expect(titlebar).toMatch(/id="titlebar-brand-mark"[^>]*alt=""/);
@@ -165,17 +166,9 @@ describe('Tauri project/worktree/pane rail', () => {
     expect(filesBackButton).toContain('aria-label="Back to Sessions"');
     expect(filesBackButton).toContain('‹ Sessions');
 
-    const filterRowMatch = indexHtml.match(
-      /<div class="session-filter-row" role="toolbar" aria-label="Filter sessions">([\s\S]*?)<\/div>/,
-    );
-    expect(filterRowMatch).not.toBeNull();
-    const filterRow = filterRowMatch?.[1] ?? '';
-    expect(filterRow.match(/class="session-filter(?:\s|")/g)?.length).toBe(5);
-    for (const filter of ['all', 'agents', 'shells', 'active', 'attention']) {
-      expect(indexHtml).toContain(`data-session-filter="${filter}"`);
-    }
-    const attentionIndex = filterRow.indexOf('data-session-filter="attention"');
-    expect(attentionIndex).toBeGreaterThan(-1);
+    // The sidebar is a single list: no session type filter toolbar.
+    expect(indexHtml).not.toContain('session-filter-row');
+    expect(indexHtml).not.toContain('data-session-filter=');
     expect(indexHtml).not.toContain('session-legend-button');
     expect(indexHtml).not.toContain('session-status-legend');
     expect(indexHtml).not.toContain('Session status legend');
@@ -194,9 +187,21 @@ describe('Tauri project/worktree/pane rail', () => {
     expect(titlebar).toMatch(/id="sidebar-collapse"[^>]*aria-label="Collapse sidebar"/);
   });
 
-  it('ships a browser-loadable OpenCoven titlebar mark asset', () => {
-    expect(packagedTitlebarMark.subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a');
-    expect(packagedTitlebarMark.length).toBeGreaterThan(10000);
+  it('ships the canonical OpenCoven line mark, glazed porcelain to lavender', () => {
+    const path = (svg: string) => svg.match(/ d="([^"]+)"/)?.[1];
+    expect(packagedTitlebarMark.startsWith('<svg xmlns="http://www.w3.org/2000/svg"')).toBe(true);
+    expect(path(packagedTitlebarMark)).toBeTruthy();
+    // Where the OpenCoven ui checkout sits beside this one, the path must be
+    // the canonical mark's, unchanged.
+    const canonicalMark = join(root, '../ui/public/opencoven-mark.svg');
+    if (existsSync(canonicalMark)) {
+      expect(path(packagedTitlebarMark)).toBe(path(readFileSync(canonicalMark, 'utf8')));
+    }
+    for (const stop of ['#F6F0E6', '#D7CBEA', '#9386D0']) {
+      expect(packagedTitlebarMark).toContain(`stop-color="${stop}"`);
+    }
+    // A decorative image: no script, no external reference.
+    expect(packagedTitlebarMark).not.toMatch(/<script|href=|url\((?!#porcelain\))/);
   });
 
   it('removes a failed decorative titlebar mark through CSP-safe boot wiring', () => {
@@ -297,6 +302,12 @@ describe('Tauri project/worktree/pane rail', () => {
     expect(ruleBlock(styles, '.titlebar-brand-icon')).toMatch(/height:\s*24px;/);
     expect(ruleBlock(styles, '.titlebar-brand-icon')).toMatch(/background:\s*#050505;/);
     expect(ruleBlock(styles, '.titlebar-brand-mark')).toMatch(/object-fit:\s*contain;/);
+  });
+
+  it('hides the agent control count at zero despite its badge display', () => {
+    expect(indexHtml).toContain('<span id="agent-control-count" hidden>0</span>');
+    expect(ruleBlock(styles, '.agent-control-toggle span')).toMatch(/display:\s*inline-grid;/);
+    expect(ruleBlock(styles, '.agent-control-toggle span[hidden]')).toMatch(/display:\s*none;/);
   });
 
   it('keeps the agent control button intrinsically sized to its label', () => {
@@ -537,7 +548,8 @@ describe('Tauri project/worktree/pane rail', () => {
     expect(renderSessionList).not.toContain('var needle =');
     expect(renderSessionList).toContain('sessionTypeFilter !== "all"');
     expect(renderSessionList).toContain('"No sessions match the " + sessionTypeFilter + " filter."');
-    expect(styles).toMatch(/\.session-filter\.is-active\s*\{/);
+    expect(styles).not.toMatch(/\.session-filter(?:-row)?\b/);
+    expect(mainJs).not.toContain('document.querySelectorAll("[data-session-filter]"),\n    function (button) {\n      button.addEventListener("click"');
   });
 
   it('validates sidebar settings and persists collapsed project state', () => {
@@ -550,7 +562,9 @@ describe('Tauri project/worktree/pane rail', () => {
     expect(loadSettingsSource).not.toContain('sidebarTab');
     expect(loadSettingsSource).toMatch(/sessionFilter:\s*"all"/);
     expect(loadSettingsSource).toMatch(/selectedSessionKey:\s*""/);
-    expect(loadSettingsSource).toContain('PsycheSessions.normalizeSidebarFilter(saved.sessionFilter)');
+    // A filter persisted before the toolbar was removed must not keep hiding
+    // sessions with no visible way to reset it.
+    expect(loadSettingsSource).not.toContain('saved.sessionFilter');
     expect(loadSettingsSource).toMatch(
       /selectedSessionKey:\s*typeof saved\.selectedSessionKey\s*===\s*"string"\s*\?\s*saved\.selectedSessionKey\.slice\(0,\s*1024\)\s*:\s*""/,
     );

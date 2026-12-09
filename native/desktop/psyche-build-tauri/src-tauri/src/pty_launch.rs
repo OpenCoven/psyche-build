@@ -316,7 +316,35 @@ fn pty_start_blocking_with_launch(
     resolved_cwd.configure_command_cwd(&mut cmd)?;
     let child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
     drop(resolved_cwd);
-    register_pty_client(app, thread_id, pending_start, pair, child)
+    let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
+    register_pty_client(app, thread_id, pending_start, pair, child, writer)
+}
+
+/// The input writer for a `tmux attach` client.
+///
+/// portable-pty's own writer sends a newline and VEOF when it is dropped, so a
+/// process reading the PTY sees end-of-input. For an attach client that is
+/// destructive: the tmux server reads the client's terminal directly and can
+/// still hold it while the client is torn down, so those two bytes reach the
+/// durable session as Enter then Ctrl-D and end its shell. Detaching a client
+/// must never type into the session, so attach clients write through a plain
+/// duplicate of the master descriptor that closes without writing anything.
+#[cfg(unix)]
+pub(crate) fn attach_client_writer(
+    master: &dyn portable_pty::MasterPty,
+) -> Result<Box<dyn Write + Send>, String> {
+    let descriptor = master
+        .as_raw_fd()
+        .ok_or_else(|| "PTY master did not expose its descriptor".to_string())?;
+    let duplicate = duplicate_cloexec_fd(descriptor).map_err(|error| error.to_string())?;
+    Ok(Box::new(std::fs::File::from(duplicate)))
+}
+
+#[cfg(not(unix))]
+pub(crate) fn attach_client_writer(
+    master: &dyn portable_pty::MasterPty,
+) -> Result<Box<dyn Write + Send>, String> {
+    master.take_writer().map_err(|error| error.to_string())
 }
 
 fn register_pty_client(
@@ -325,6 +353,7 @@ fn register_pty_client(
     pending_start: PendingPtyStart,
     pair: portable_pty::PtyPair,
     mut child: Box<dyn Child + Send + Sync>,
+    writer: Box<dyn Write + Send>,
 ) -> Result<PtyStartResult, String> {
     let spawn_time_unix_secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -335,7 +364,6 @@ fn register_pty_client(
         .map_err(|error| error.to_string())?;
     let mut spawn_guard = PtySpawnTerminationGuard::new(terminator.clone());
     let (mut reader, reader_cancellation) = prepare_pty_reader(pair.master.as_ref())?;
-    let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
     let generation = pending_start.token.generation;
     let pump = OutputPump::new_with_generation(thread_id.clone(), generation)
         .map_err(|e| e.to_string())?;
@@ -502,5 +530,42 @@ fn pty_attach_blocking(
         .slave
         .spawn_command(command)
         .map_err(|error| error.to_string())?;
-    register_pty_client(app, options.thread_id, pending_start, pair, child)
+    let writer = attach_client_writer(pair.master.as_ref())?;
+    let thread_id = options.thread_id.clone();
+    let result = register_pty_client(app, options.thread_id, pending_start, pair, child, writer)?;
+    PTY_ATTACH_CLIENTS
+        .lock()
+        .insert(thread_id, result.generation);
+    Ok(result)
+}
+
+/// `tmux attach` clients the main window's current document started, by
+/// thread identifier and PTY generation. Only these are safe to end when that
+/// document goes away: the tmux session they display keeps running, and the
+/// next document re-attaches with a full repaint. A raw `pty_start` process
+/// is the user's work itself and is never listed here.
+pub(crate) static PTY_ATTACH_CLIENTS: Lazy<Mutex<HashMap<String, u64>>> =
+    Lazy::new(|| Mutex::new(HashMap::new()));
+
+/// The main window started a new document (a reload). End every attach client
+/// the previous document owned so the new one can attach the same sessions
+/// instead of failing with "already running". Stale entries — a client that
+/// already exited, or an identifier since reused at a newer generation — are
+/// refused by the generation check and left alone.
+pub(crate) fn detach_attach_clients_for_new_main_document() -> usize {
+    let clients: Vec<(String, u64)> = PTY_ATTACH_CLIENTS.lock().drain().collect();
+    let mut detached = 0;
+    for (thread_id, generation) in clients {
+        let action = PTY_LIFECYCLES.lock().stop(&thread_id, Some(generation));
+        match action {
+            Ok(StopSessionOutcome::Terminate { session, .. }) => {
+                if terminate_pty_session(session).is_ok() {
+                    detached += 1;
+                }
+            }
+            Ok(StopSessionOutcome::RecordedDuringStart { .. }) => detached += 1,
+            Err(_) => {}
+        }
+    }
+    detached
 }
