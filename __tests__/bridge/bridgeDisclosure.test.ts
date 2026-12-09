@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import { BridgeDaemon } from "../../src/services/bridge/BridgeDaemon";
-import { CLIENT_ERROR_MESSAGE_MAX_CHARS } from "../../src/services/bridge/clientErrors";
+import { CLIENT_ERROR_MESSAGE_MAX_CHARS, ClientVisibleError } from "../../src/services/bridge/clientErrors";
 import { PaneStreamHub } from "../../src/services/bridge/PaneStreamHub";
 import { PairingFlow } from "../../src/services/bridge/PairingFlow";
 import { PROTOCOL_VERSION, LEGACY_PROTOCOL_VERSION } from "../../src/services/bridge/wireProtocol";
@@ -13,8 +13,9 @@ import { LogService } from "../../src/services/LogService";
  *
  * Two rules are pinned here. A peer that has not authenticated is not told
  * which project the host has open. And when the host fails, a client is told
- * a fixed code and a fixed, bounded message: text raised by a provider, an
- * executor or the file system stays in the host's own log.
+ * a fixed code and a fixed, bounded message. Text raised by a provider, an
+ * executor or the file system goes nowhere: not to the client, and not into
+ * the host's log, which records the class of the failure only.
  *
  * Credentials are synthetic and live in memory; nothing here reads or writes
  * a real device file.
@@ -188,10 +189,33 @@ function spyOnErrorLog() {
   return vi.spyOn(LogService.getInstance(), "error").mockImplementation(() => {});
 }
 
-function loggedDetail(spy: ReturnType<typeof spyOnErrorLog>): string {
-  return spy.mock.calls
-    .map((call) => `${String(call[0])} ${call[3] instanceof Error ? call[3].message : ""}`)
-    .join("\n");
+/** Everything a spied log call was given, including any Error passed for its stack. */
+function logged(spy: ReturnType<typeof spyOnErrorLog>): string[] {
+  return spy.mock.calls.map((call) => call
+    .map((argument) => (argument instanceof Error ? `${argument.message} ${argument.stack}` : String(argument)))
+    .join(" | "));
+}
+
+/** The host log notes the failure by label and class, and holds none of its text. */
+function expectLoggedByClassOnly(spy: ReturnType<typeof spyOnErrorLog>, entry: string) {
+  expect(spy.mock.calls.map((call) => call[0])).toEqual([entry]);
+  for (const line of logged(spy)) {
+    expect(line).not.toContain(HOST_DETAIL);
+    expect(line).not.toContain("zq-marker");
+  }
+  // No Error object is handed over: LogService would store its stack.
+  expect(spy.mock.calls.every((call) => call[3] === undefined)).toBe(true);
+}
+
+function hostError(message: string, code?: string): Error {
+  return code ? Object.assign(new Error(message), { code }) : new Error(message);
+}
+
+/** The fixture workspace, with its project renamed to the private name. */
+function privateWorkspace() {
+  const workspace = structuredClone(WORKSPACE_SNAPSHOT_FIXTURE.workspace);
+  (workspace.projects[0] as { title: string }).title = PROJECT_NAME;
+  return workspace;
 }
 
 describe("LAN bridge: what a peer that has not authenticated is told", () => {
@@ -230,9 +254,10 @@ describe("LAN bridge: what a peer that has not authenticated is told", () => {
   });
 
   it("sends it in no frame before authentication, whatever the peer asks for", async () => {
-    const { daemon, pairing } = startDaemon({
-      workspaceProvider: () => structuredClone(WORKSPACE_SNAPSHOT_FIXTURE.workspace),
-    });
+    // The name is everywhere the host could take it from: its own option, the
+    // v2 project list and the workspace snapshot.
+    expect(JSON.stringify(privateWorkspace())).toContain(PROJECT_NAME);
+    const { daemon, pairing } = startDaemon({ workspaceProvider: () => privateWorkspace() });
     const { port } = await daemon.start();
     const client = await connect(port);
 
@@ -252,9 +277,33 @@ describe("LAN bridge: what a peer that has not authenticated is told", () => {
     await client.settle();
     await client.settle();
 
-    expect(client.raw.length).toBeGreaterThan(6);
     for (const frame of client.raw) expect(frame).not.toContain(PROJECT_NAME);
-    expect(client.messages.some((m) => m.type === "projectList")).toBe(false);
+    // And nothing arrives that could carry it: only the handshake, the pairing
+    // exchange, refusals and the pongs.
+    const kinds = client.messages.map((m) => (m.type === "control" ? `control:${m.payload.type}` : m.type));
+    expect([...new Set(kinds)].sort()).toEqual(
+      ["control:error", "error", "pairChallenge", "pairRejected", "pong", "welcome"],
+    );
+    expect(client.errors().every((e) => e.code === "not_authenticated")).toBe(true);
+    expect(client.controlErrors().map((e) => e.code)).toEqual(["not_authenticated"]);
+  });
+
+  it("tells a device that has just paired, in the welcome that answers its hello", async () => {
+    // The one welcome sent to an authenticated session: pair first, then hello.
+    const { daemon, pairing } = startDaemon();
+    const { port } = await daemon.start();
+    const client = await connect(port);
+
+    const window = pairing.open();
+    client.send({ type: "pair", payload: { code: window.code, clientId: "c", clientName: "c" } });
+    await client.until(() => client.messages.some((m) => m.type === "pairAccepted"), "pairAccepted");
+    client.send(hello(null));
+    await client.settle();
+
+    expect(welcomes(client).map((w) => [w.protocolVersion, w.projectName])).toEqual([
+      [LEGACY_PROTOCOL_VERSION, null],
+      [PROTOCOL_VERSION, PROJECT_NAME],
+    ]);
   });
 
   it("does not tell an unauthenticated peer while an authenticated one is connected", async () => {
@@ -334,11 +383,11 @@ describe("LAN bridge: what an authenticated client is told when a request fails"
     expectNoHostDetail(client);
   });
 
-  it("keeps a provider's error text on the host and logs it there", async () => {
+  it("keeps a provider's error text to itself and notes the failure in the host log", async () => {
     const log = spyOnErrorLog();
     const { daemon } = startDaemon({
       paneProvider: () => {
-        throw new Error(`ENOENT: no such file or directory, open '${HOST_DETAIL}'`);
+        throw hostError(`ENOENT: no such file or directory, open '${HOST_DETAIL}'`, "ENOENT");
       },
     });
     const { port } = await daemon.start();
@@ -349,13 +398,13 @@ describe("LAN bridge: what an authenticated client is told when a request fails"
 
     expect(client.errors()).toEqual([{ code: "parse_failed", message: "request could not be handled" }]);
     expectNoHostDetail(client);
-    expect(loggedDetail(log)).toContain(HOST_DETAIL);
+    expectLoggedByClassOnly(log, "bridge request failed (Error, ENOENT)");
   });
 
   it("keeps a device-store failure on the host once the token has been accepted", async () => {
     const log = spyOnErrorLog();
     const { daemon, tokens } = startDaemon();
-    tokens.touchError = new Error(`ENOSPC: no space left on device, write '${HOST_DETAIL}'`);
+    tokens.touchError = hostError(`ENOSPC: no space left on device, write '${HOST_DETAIL}'`, "ENOSPC");
     const { port } = await daemon.start();
     const client = await connect(port);
 
@@ -364,7 +413,7 @@ describe("LAN bridge: what an authenticated client is told when a request fails"
 
     expect(client.errors()).toEqual([{ code: "parse_failed", message: "request could not be handled" }]);
     expectNoHostDetail(client);
-    expect(loggedDetail(log)).toContain(HOST_DETAIL);
+    expectLoggedByClassOnly(log, "bridge request failed (Error, ENOSPC)");
   });
 
   it("reports a failed ritual launch without the launcher's error text", async () => {
@@ -385,7 +434,7 @@ describe("LAN bridge: what an authenticated client is told when a request fails"
     expect(client.errors()).toEqual([{ code: "ritual_failed", message: "ritual could not be launched" }]);
     expectNoHostDetail(client);
     for (const frame of client.raw) expect(frame).not.toContain("not a git repository");
-    expect(loggedDetail(log)).toContain(HOST_DETAIL);
+    expectLoggedByClassOnly(log, "bridge ritual launch failed (Error)");
   });
 
   it("keeps a failed read of the published rituals on the host", async () => {
@@ -403,7 +452,7 @@ describe("LAN bridge: what an authenticated client is told when a request fails"
 
     expect(client.errors()).toEqual([{ code: "ritual_failed", message: "ritual could not be launched" }]);
     expectNoHostDetail(client);
-    expect(loggedDetail(log)).toContain(HOST_DETAIL);
+    expectLoggedByClassOnly(log, "bridge ritual launch failed (Error)");
   });
 
   it("still says so in plain words when the ritual is not one the host publishes", async () => {
@@ -440,7 +489,7 @@ describe("LAN bridge: what an authenticated client is told when a request fails"
     expect(launched).toBe(true);
     expect(client.errors()).toEqual([{ code: "state_update_failed", message: "state update failed" }]);
     expectNoHostDetail(client);
-    expect(loggedDetail(log)).toContain(HOST_DETAIL);
+    expectLoggedByClassOnly(log, "bridge state update after a ritual launch failed (Error)");
   });
 
   it("answers a control request the host could not carry out with a fixed message", async () => {
@@ -463,7 +512,7 @@ describe("LAN bridge: what an authenticated client is told when a request fails"
       message: "control request failed",
     }]);
     expectNoHostDetail(client);
-    expect(loggedDetail(log)).toContain(HOST_DETAIL);
+    expectLoggedByClassOnly(log, "bridge control request failed (Error)");
   });
 
   it("keeps the gateway's own refusals, cut to a bounded length", async () => {
@@ -517,5 +566,138 @@ describe("LAN bridge: what an authenticated client is told when a request fails"
     expectNoHostDetail(failing);
     expectNoHostDetail(healthy);
     expect(log).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends what a launcher wrote for the client, on both protocol paths", async () => {
+    const log = spyOnErrorLog();
+    const { daemon } = startDaemon({
+      workspaceProvider: () => privateWorkspace(),
+      launchRitual: async () => {
+        throw new ClientVisibleError("psyche UI not ready — try again in a moment");
+      },
+    });
+    daemon.setMobilePaneExecutors({
+      spawn: async () => { throw new Error("unused"); },
+      kill: async () => { throw new Error("unused"); },
+      updateMeta: async () => { throw new Error("unused"); },
+      launchRitual: async () => {
+        throw new ClientVisibleError(`not ready yet\n${"x".repeat(500)}`);
+      },
+    });
+    const { port } = await daemon.start();
+    const client = await connectAuthenticated(port);
+
+    const launch = { projectId: "project-1", ritualId: "review-stack", params: {} };
+    client.send({ type: "launchRitual", payload: launch });
+    client.send({ type: "control", payload: { type: "rituals.launch", requestId: "launch-1", ...launch } });
+    await client.settle();
+
+    expect(client.errors()).toEqual([{
+      code: "ritual_failed",
+      message: "psyche UI not ready — try again in a moment",
+    }]);
+    const [control] = client.controlErrors();
+    expect(control.requestId).toBe("launch-1");
+    expect(control.code).toBe("internal_error");
+    expect(control.message.startsWith("not ready yet xxxx")).toBe(true);
+    expect(control.message.length).toBe(CLIENT_ERROR_MESSAGE_MAX_CHARS);
+    expect(log).not.toHaveBeenCalled();
+  });
+
+  it("does not pass on host text because an error carries an action-session code", async () => {
+    const log = spyOnErrorLog();
+    const { daemon } = startDaemon({ workspaceProvider: () => privateWorkspace() });
+    daemon.setActionExecutor(async () => {
+      throw hostError(`action blew up at ${HOST_DETAIL}`, "invalid_action_state");
+    });
+    const { port } = await daemon.start();
+    const client = await connectAuthenticated(port);
+
+    client.send({
+      type: "control",
+      payload: { type: "actions.start", requestId: "action-1", paneId: "%3", action: "view" },
+    });
+    await client.settle();
+
+    expect(client.controlErrors()).toEqual([{
+      type: "error",
+      requestId: "action-1",
+      code: "internal_error",
+      message: "control request failed",
+    }]);
+    expectNoHostDetail(client);
+    // The code is lower-case, so it is not taken for an errno name either.
+    expectLoggedByClassOnly(log, "bridge control request failed (Error)");
+  });
+
+  it("writes one host log entry for the 1st, 2nd, 4th and 8th failure of a kind, not one per frame", async () => {
+    const log = spyOnErrorLog();
+    const { daemon } = startDaemon({
+      paneProvider: () => { throw hostError(`unreadable ${HOST_DETAIL}`); },
+    });
+    const { port } = await daemon.start();
+    const client = await connectAuthenticated(port);
+
+    for (let i = 0; i < 9; i += 1) client.send({ type: "listPanes", payload: {} });
+    await client.settle();
+
+    expect(client.errors()).toHaveLength(9);
+    expect(log.mock.calls.map((call) => call[0])).toEqual([
+      "bridge request failed (Error)",
+      "bridge request failed (Error); 2 such failures since start",
+      "bridge request failed (Error); 4 such failures since start",
+      "bridge request failed (Error); 8 such failures since start",
+    ]);
+  });
+
+  it("stores no message and no stack in the real host log", async () => {
+    const service = LogService.getInstance();
+    service.setSuppressConsole(true);
+    const before = new Set(service.getLogs().map((entry) => entry.id));
+    const { daemon } = startDaemon({
+      paneProvider: () => { throw hostError(`${"y".repeat(50_000)}\u001b[31m ${HOST_DETAIL}`, "EIO"); },
+    });
+    const { port } = await daemon.start();
+    const client = await connectAuthenticated(port);
+
+    client.send({ type: "listPanes", payload: {} });
+    await client.settle();
+
+    const added = service.getLogs().filter((entry) => !before.has(entry.id) && entry.source === "bridge");
+    expect(added.map((entry) => entry.message)).toEqual(["bridge request failed (Error, EIO)"]);
+    expect(added.every((entry) => entry.stack === undefined)).toBe(true);
+  });
+
+  it("answers the client and stays up when the host log itself throws", async () => {
+    vi.spyOn(LogService.getInstance(), "error").mockImplementation(() => {
+      throw new Error("log sink failed");
+    });
+    const rejections: unknown[] = [];
+    const onRejection = (reason: unknown) => rejections.push(reason);
+    process.on("unhandledRejection", onRejection);
+    try {
+      const { daemon } = startDaemon({
+        paneProvider: () => { throw hostError("provider failed"); },
+        workspaceProvider: async () => { throw hostError("workspace failed"); },
+      });
+      const { port } = await daemon.start();
+      const client = await connectAuthenticated(port);
+
+      client.send({ type: "listPanes", payload: {} });
+      client.send({ type: "control", payload: { type: "workspace.snapshot", requestId: "snapshot-1" } });
+      await client.settle();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+
+      expect(client.errors()).toEqual([{ code: "parse_failed", message: "request could not be handled" }]);
+      expect(client.controlErrors()).toEqual([{
+        type: "error",
+        requestId: "snapshot-1",
+        code: "internal_error",
+        message: "control request failed",
+      }]);
+      expect(rejections).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onRejection);
+    }
   });
 });

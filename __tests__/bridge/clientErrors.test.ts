@@ -3,8 +3,9 @@ import { describe, expect, it } from "vitest";
 import {
   CLIENT_ERRORS,
   CLIENT_ERROR_MESSAGE_MAX_CHARS,
+  ClientVisibleError,
   boundedClientMessage,
-  describeForHostLog,
+  classifyForHostLog,
 } from "../../src/services/bridge/clientErrors";
 
 describe("boundedClientMessage", () => {
@@ -48,32 +49,93 @@ describe("CLIENT_ERRORS", () => {
   });
 });
 
-describe("describeForHostLog", () => {
-  it("names the error class and keeps its message for the host", () => {
-    expect(describeForHostLog(new TypeError("bad thing"))).toBe("TypeError: bad thing");
+describe("docs/BRIDGE-SECURITY.md", () => {
+  it("lists every fixed error with the code and message the bridge sends", () => {
+    const doc = readFileSync(new URL("../../docs/BRIDGE-SECURITY.md", import.meta.url), "utf8");
+    for (const error of Object.values(CLIENT_ERRORS)) {
+      expect(doc).toContain(`| \`${error.code}\` | \`${error.message}\` |`);
+    }
+    expect(doc).toContain(`at most ${CLIENT_ERROR_MESSAGE_MAX_CHARS} characters`);
+  });
+});
+
+describe("classifyForHostLog", () => {
+  it("gives the class name and nothing the error carries", () => {
+    expect(classifyForHostLog(new TypeError("/private/path and tool output"))).toBe("TypeError");
+    expect(classifyForHostLog(new ClientVisibleError("try again"))).toBe("ClientVisibleError");
   });
 
-  it("describes a value that is not an Error by its type alone", () => {
-    expect(describeForHostLog("a thrown string")).toBe("non-Error value (string)");
-    expect(describeForHostLog(null)).toBe("non-Error value (object)");
+  it("adds an errno name when there is one", () => {
+    const error = Object.assign(new Error("ENOENT: no such file, open '/private/path'"), { code: "ENOENT" });
+    expect(classifyForHostLog(error)).toBe("Error, ENOENT");
+  });
+
+  it("ignores a name or code that is not a plain identifier", () => {
+    const odd = Object.assign(new Error("x"), { code: "/private/path\u001b[31m" });
+    odd.name = "Not A Class /private/path";
+    expect(classifyForHostLog(odd)).toBe("Error");
+    const symbolic = new Error("x");
+    (symbolic as { name: unknown }).name = Symbol("name");
+    (symbolic as { code?: unknown }).code = 13;
+    expect(classifyForHostLog(symbolic)).toBe("Error");
+  });
+
+  it("says only that a value is not an Error", () => {
+    expect(classifyForHostLog("a thrown string with /private/path")).toBe("non-Error value");
+    expect(classifyForHostLog(null)).toBe("non-Error value");
+    expect(classifyForHostLog({ message: "/private/path" })).toBe("non-Error value");
   });
 });
 
 describe("LAN bridge sources", () => {
+  const dir = new URL("../../src/services/bridge/", import.meta.url);
+  const sources = readdirSync(dir)
+    .filter((name) => name.endsWith(".ts"))
+    .map((name) => ({ name, lines: readFileSync(new URL(name, dir), "utf8").split("\n") }));
+
   it("build no wire error message from a caught value", () => {
-    const dir = new URL("../../src/services/bridge/", import.meta.url);
     // `message: String(err)`, `message: err.message`, `message: error` and the
     // like. A message for the wire is a constant or goes through
     // boundedClientMessage.
     const forwarded = /message:\s*(String\(|`[^`]*\$\{\s*err|(err|error|e)\b)/;
     const offenders: string[] = [];
-    for (const name of readdirSync(dir)) {
-      if (!name.endsWith(".ts")) continue;
-      const lines = readFileSync(new URL(name, dir), "utf8").split("\n");
+    for (const { name, lines } of sources) {
       lines.forEach((line, index) => {
         if (forwarded.test(line)) offenders.push(`${name}:${index + 1}`);
       });
     }
     expect(offenders).toEqual([]);
+  });
+
+  it("read an error's message only at the places reviewed here", () => {
+    // Every `.message` read on a caught or passed-in error, with why its text
+    // may go where it goes. A new one fails this test until it is reviewed:
+    // either it is host text and must not reach a client, or its wording is
+    // fixed in the class that raised it.
+    const reviewed = [
+      // Host log only; `ws` and Node transport errors.
+      "BridgeDaemon.ts|LogService.getInstance().warn(`bridge transport error: ${err.message}`, 'bridge');",
+      // Host log only; pre-dates this rule.
+      "BridgeDaemon.ts|const message = error instanceof Error ? error.message : String(error);",
+      // ClientVisibleError: written for the client, sent bounded.
+      "BridgeDaemon.ts|message: boundedClientMessage(err.message, CLIENT_ERRORS.ritualLaunchFailed.message),",
+      // MobileControlGatewayError or ClientVisibleError, sent bounded.
+      "BridgeDaemon.ts|return boundedClientMessage(error.message, CONTROL_INTERNAL_ERROR_MESSAGE);",
+      // MobileInspectionError: fixed wording in mobileInspection.ts.
+      "MobileControlGateway.ts|throw new MobileControlGatewayError(error.code, error.message, requestId);",
+      // RemoteActionSessionError: fixed wording in remoteActionSessions.ts.
+      // (Same source line as the one above; both sites are listed.)
+      // A constant from PRE_AUTH_ERRORS, used as the close reason.
+      "Session.ts|this.ctx.socket.close(closeCode, error.message);",
+    ];
+    const found: string[] = [];
+    for (const { name, lines } of sources) {
+      for (const line of lines) {
+        if (/\b(err|error|e|caught)\.message\b/.test(line)) found.push(`${name}|${line.trim()}`);
+      }
+    }
+    expect([...new Set(found)].sort()).toEqual([...reviewed].sort());
+    // Two gateway sites share one line of text; both must still be there.
+    expect(found.filter((entry) => entry.startsWith("MobileControlGateway.ts|")).length).toBe(2);
   });
 });

@@ -27,7 +27,8 @@ export interface WSSListenerEvents {
   /**
    * `onClientMessage` threw or rejected for an authenticated session. The
    * client has been sent a fixed error; what was caught is handed over here
-   * so the owner can log it on the host. It is never sent to the client.
+   * so the owner can note the failure on the host. It is never sent to the
+   * client.
    */
   onClientMessageError?: (err: unknown) => void;
   /**
@@ -288,7 +289,12 @@ export class WSSListener {
         return;
       }
       session.send({ type: "error", payload: CLIENT_ERRORS.requestFailed });
-      this.events.onClientMessageError?.(err);
+      try {
+        this.events.onClientMessageError?.(err);
+      } catch {
+        // Nothing awaits this handler's promise, so a throwing owner callback
+        // would surface as an unhandled rejection and end the process.
+      }
     }
   }
 }
