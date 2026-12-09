@@ -82,7 +82,7 @@ describe('bridge security documentation truthfulness', () => {
     assert.match(security, /delete both `cert\.pem` and `key\.pem`/);
     assert.match(security, /every paired device must be removed and paired again/);
     assert.match(security, /without a lock between processes/);
-    assert.match(security, /`src\/daemon\/token\.ts`\) still creates a\s+new token after any read failure/);
+    assert.match(security, /loopback daemon's token had the same fault and is covered by\s+rule 11/);
     assert.match(security, /Its contents are not signed/);
     assert.doesNotMatch(security, /device list is tamper-proof|cannot be modified/i);
   });
@@ -102,5 +102,16 @@ describe('bridge security documentation truthfulness', () => {
     assert.match(security, /"constant-time lookup", which is not claimed/);
     assert.match(security, /the tokens are still stored as they are issued/);
     assert.doesNotMatch(security, /ordinary JavaScript string equality to search device/);
+  });
+  it('states what the local listeners do before authentication, and that same-user code is not kept out', () => {
+    // #506 items 9, 10 and 11, and the loopback token file.
+    assert.match(security, /answers 403 to any upgrade request that\s+carries an `Origin` header, whatever its value/);
+    assert.match(security, /\| Empty, blank or shorter than 32 characters \| `Invalid daemon token`; the daemon does not start and the file is left as it is \|/);
+    assert.match(security, /if the socket cannot be set to `0600` the server closes it, removes it and\s+does not start/);
+    assert.match(security, /Any other directory is refused if group or others can write to it, and is\s+never changed/);
+    assert.match(security, /`CONTROL_PRE_AUTH_DEADLINE_MS`\s+\(10 s\) is now sent `auth_timeout` and closed/);
+    assert.match(security, /\*\*Code running as the same user\.\*\*/);
+    assert.match(security, /still never rotated or revoked/);
+    assert.match(security, /Neither listener caps the number of unauthenticated connections/);
   });
 });
