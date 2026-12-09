@@ -11528,6 +11528,7 @@
     markActiveSurface("terminal");
     refreshTabs();
     renderFileView();
+    syncFileTreeSelection();
     return true;
   }
 
@@ -15708,6 +15709,13 @@
     }
     folding.forEach(function (child) { child.classList.add("is-folding"); });
     setTimeout(commit, 160);
+  }
+  // The sidebar tree marks the active file and draws the reach to it. When the
+  // active file changes, repaint the rows already listed instead of listing
+  // the folders again.
+  function syncFileTreeSelection() {
+    if (!fileTreeEl || !renderedFileRows.length) return;
+    renderFileRows(renderedFileRows);
   }
   var filesPanelGeneration = 0;
 

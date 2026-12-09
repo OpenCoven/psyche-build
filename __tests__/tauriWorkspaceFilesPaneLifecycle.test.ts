@@ -537,6 +537,8 @@ describe('native Files pane lifecycle', () => {
         renderPaneWorkspace, enterFileFocus,
         markActiveSurface: () => undefined, refreshTabs: () => undefined,
         renderFileView: () => undefined,
+        // The sidebar file tree repaint is exercised in tauriBranchedTree.test.ts.
+        syncFileTreeSelection: () => undefined,
       },
     );
     const revealFileForDecision = compileFunction<(file: typeof failedFile) => boolean>(
