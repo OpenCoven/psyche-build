@@ -2146,7 +2146,7 @@ fn browser_shortcut_initialization_script(initial_secret: &str) -> Result<String
                   shortcut = "agent-pane";
                 } else if (primary && key === "f") {
                   shortcut = "composer";
-                } else if (event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && key === "k") {
+                } else if (event.metaKey && !event.ctrlKey && !event.altKey && event.shiftKey && key === "k") {
                   shortcut = "composer-toggle";
                 } else {
                   return;
