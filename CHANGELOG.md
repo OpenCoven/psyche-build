@@ -21,14 +21,28 @@
   lists what a bundle does not collect, and the support-bundle document gives
   the reason for each (#584).
 - The persisted project config is versioned and its read path is gated (#464).
-- The desktop app can create a support bundle for the open project without a
-  source checkout or an installed CLI (#585). It needs Node.js; see Known
+- The desktop app can create a support bundle for the open project from
+  Settings, without a source checkout or an installed CLI (#585, #623). It needs Node.js; see Known
   Limitations.
 
 - The desktop composer row is hidden until summoned with ⌘⇧K (or any path
   that focuses it, such as ⌘F); Escape or ⌘⇧K again dismisses it. ⌘K clears
   the scrollback of the focused terminal, as it does in Terminal and iTerm
   (#535, #622).
+
+### Changed
+
+- The desktop app has one appearance, the Coven design: a dark canvas, the
+  workspace as an inset card beside the sidebar, and bundled Inter, EB Garamond
+  and JetBrains Mono. The theme, vibrancy and opacity controls are removed; a
+  saved choice of any of them resolves to the new appearance (#623).
+- Keyboard shortcuts and the support bundle are in one Settings dialog, opened
+  with ⌘, or from the foot of the sidebar. It replaces the Help overlay (#623).
+- The sidebar's session type filter is removed, so a saved filter can no longer
+  hide sessions with no way to reset it (#623).
+- Projects, branches, sessions and files are drawn as one branched tree whose
+  groups fold in place. The motion is off when the system asks for reduced
+  motion (#624).
 
 ### Fixed
 
@@ -128,7 +142,7 @@
   key, so it makes no update request and shows no update notice. Update with
   `brew upgrade --cask psyche-build`, or download the new DMG and check it
   against the release's `SHA256SUMS` (#477).
-- In current source builds, creating a support bundle from Help requires the supported Node.js prerequisite. Missing Node produces visible guidance. Terminal content and authoritative receipt data are omitted, and snapshots remain unverified. This source capability does not change previously released artifacts (#476).
+- In current source builds, creating a support bundle from Settings requires the supported Node.js prerequisite. Missing Node produces visible guidance. Terminal content and authoritative receipt data are omitted, and snapshots remain unverified. This source capability does not change previously released artifacts (#476).
 
 ## [0.0.2] - 2026-08-28
 
