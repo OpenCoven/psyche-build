@@ -132,6 +132,8 @@ describe("LAN bridge sources", () => {
       "BridgeDaemon.ts|LogService.getInstance().warn(`bridge transport error: ${err.message}`, 'bridge');",
       // Not a caught value: one of the listener's enumerated refusal reasons.
       "BridgeDaemon.ts|`bridge refused an unauthenticated connection (${reason}); ${refusedTotal} refused since start`,",
+      // BridgeStateError: worded by the bridge, no path. Host log only.
+      "BridgeDaemon.ts|let kind = error instanceof BridgeStateError ? error.message : classifyForHostLog(error);",
       // ClientVisibleError: written for the client, sent bounded.
       "BridgeDaemon.ts|message: boundedClientMessage(err.message, CLIENT_ERRORS.ritualLaunchFailed.message),",
       // MobileControlGatewayError or ClientVisibleError, sent bounded.

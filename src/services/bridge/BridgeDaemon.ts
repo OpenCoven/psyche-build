@@ -31,6 +31,7 @@ import {
 } from "./wireProtocol.js";
 import { PaneStreamHub } from "./PaneStreamHub.js";
 import { TokenStore, DeviceRecord } from "./TokenStore.js";
+import { BridgeStateError } from "./readStateFile.js";
 import { PairingFlow } from "./PairingFlow.js";
 import { BridgeBonjour } from "./BridgeBonjour.js";
 import { isTmuxPaneId } from "../../utils/tmuxTarget.js";
@@ -204,6 +205,11 @@ export class BridgeDaemon {
   }
 
   async start(): Promise<{ port: number; fingerprint: string }> {
+    // Read the device list before anything is created or opened. If it is
+    // there but unreadable or not a device list, no device could authenticate
+    // or pair anyway, and the user has to be told: the bridge does not start,
+    // and the file is left exactly as it was found.
+    await this.tokens.list();
     this.tls = await loadOrCreateTLS();
     this.hub = this.opts.hubFactory
       ? this.opts.hubFactory(this.opts.sessionName)
@@ -221,7 +227,8 @@ export class BridgeDaemon {
       onServerError: (err) => {
         LogService.getInstance().warn(`bridge transport error: ${err.message}`, 'bridge');
       },
-      onClientMessageError: (err) => this.logHostFailure("request", err),
+      onClientMessageError: (err, authenticated) =>
+        this.logHostFailure(authenticated ? "request" : "request before authentication", err),
       // Without a trace, a device refused by a cap looks like a dead bridge.
       // But whoever causes refusals can cause them at will, so the log is
       // written on the 1st, 2nd, 4th, 8th… refusal only: a million refused
@@ -343,7 +350,8 @@ export class BridgeDaemon {
    * Note on the host that something failed which a client was told about only
    * in fixed words. `what` is a fixed label. The log gets the failure's class
    * and errno name, never its message or stack: those can hold private paths
-   * and tool output, and the log can be copied out of the cockpit.
+   * and tool output, and the log can be copied out of the cockpit. The one
+   * exception is a `BridgeStateError`, whose message the bridge wrote.
    *
    * A client that keeps sending while the host is degraded would otherwise
    * write one entry per frame and push everything else out of the log, so
@@ -359,7 +367,10 @@ export class BridgeDaemon {
    */
   private logHostFailure(what: string, error: unknown): void {
     try {
-      let kind = classifyForHostLog(error);
+      // A BridgeStateError's message is written by the bridge for the host's
+      // user and holds no path, so it is the one message that is logged: it
+      // says which file is wrong and what to do about it.
+      let kind = error instanceof BridgeStateError ? error.message : classifyForHostLog(error);
       let key = `${what}|${kind}`;
       if (!this.hostFailureCounts.has(key) && this.hostFailureCounts.size >= MAX_HOST_FAILURE_KINDS) {
         kind = "other kinds";

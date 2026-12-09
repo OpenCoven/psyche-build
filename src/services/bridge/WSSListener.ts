@@ -25,12 +25,16 @@ export interface WSSListenerEvents {
   /** Transport-level failures. Optional: absent means "log nothing, but stay up". */
   onServerError?: (err: Error) => void;
   /**
-   * `onClientMessage` threw or rejected for an authenticated session. The
-   * client has been sent a fixed error; what was caught is handed over here
-   * so the owner can note the failure on the host. It is never sent to the
-   * client.
+   * `onClientMessage` threw or rejected. The peer has been sent a fixed
+   * error; what was caught is handed over here so the owner can note the
+   * failure on the host. It is never sent to the peer.
+   *
+   * `authenticated` says whether the session was authenticated once the
+   * handler had run. A peer that has not authenticated can cause these at
+   * will, for instance with a `hello` while the device store is unreadable,
+   * so the owner must not write one log entry per call.
    */
-  onClientMessageError?: (err: unknown) => void;
+  onClientMessageError?: (err: unknown, authenticated: boolean) => void;
   /**
    * A pre-authentication cap refused a connection. `refusedTotal` counts
    * refusals since the listener started. The peer's address is deliberately
@@ -284,13 +288,13 @@ export class WSSListener {
     } catch (err) {
       // Read after the handler ran: a hello that fails once its token has
       // been accepted leaves an authenticated session behind.
-      if (session.state !== "authenticated") {
-        session.send({ type: "error", payload: PRE_AUTH_ERRORS.malformedFrame });
-        return;
-      }
-      session.send({ type: "error", payload: CLIENT_ERRORS.requestFailed });
+      const authenticated = session.state === "authenticated";
+      session.send({
+        type: "error",
+        payload: authenticated ? CLIENT_ERRORS.requestFailed : PRE_AUTH_ERRORS.malformedFrame,
+      });
       try {
-        this.events.onClientMessageError?.(err);
+        this.events.onClientMessageError?.(err, authenticated);
       } catch {
         // Nothing awaits this handler's promise, so a throwing owner callback
         // would surface as an unhandled rejection and end the process.

@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -6,6 +7,8 @@ import { loadOrCreateTLS } from "../../src/services/bridge/TLSCertificate";
 import { certPath, keyPath } from "../../src/services/bridge/paths";
 
 let directory: string;
+const isWindows = process.platform === "win32";
+const isRoot = typeof process.getuid === "function" && process.getuid() === 0;
 
 vi.mock("../../src/services/bridge/paths", () => ({
   get bridgeDir() { return directory; },
@@ -52,5 +55,109 @@ describe("TLS identity on disk", () => {
     await fs.mkdir(keyPath);
     await expect(loadOrCreateTLS()).rejects.toThrow("Could not read bridge TLS material");
     await expect(fs.stat(certPath)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("reports the fingerprint paired devices already pin", async () => {
+    // The computation this file used before: SHA-256 over the certificate's
+    // DER bytes, upper-case hex, colon separated. A device that paired with
+    // an earlier build must see the same value.
+    const { cert, fingerprint } = await loadOrCreateTLS();
+    const der = Buffer.from(cert.replace(/-----[^-]+-----/g, "").replace(/\s+/g, ""), "base64");
+    const legacy = crypto.createHash("sha256").update(der).digest("hex").toUpperCase().match(/.{2}/g)!.join(":");
+    expect(fingerprint).toBe(legacy);
+    expect((await loadOrCreateTLS()).fingerprint).toBe(legacy);
+  });
+
+  it.skipIf(isRoot)("keeps the identity through a spell of denied access", async () => {
+    const initial = await loadOrCreateTLS();
+    const keyBefore = await fs.readFile(keyPath, "utf8");
+    await fs.chmod(keyPath, 0o000);
+    try {
+      await expect(loadOrCreateTLS()).rejects.toThrow("Could not read bridge TLS material (EACCES)");
+    } finally {
+      await fs.chmod(keyPath, 0o600);
+    }
+    expect(await fs.readFile(keyPath, "utf8")).toBe(keyBefore);
+    expect((await loadOrCreateTLS()).fingerprint).toBe(initial.fingerprint);
+  });
+
+  it("rejects a certificate and a key that do not belong together", async () => {
+    const first = await loadOrCreateTLS();
+    await fs.rm(certPath);
+    await fs.rm(keyPath);
+    await loadOrCreateTLS();
+    const secondKey = await fs.readFile(keyPath, "utf8");
+    await fs.writeFile(certPath, first.cert);
+    await expect(loadOrCreateTLS()).rejects.toThrow("Invalid bridge TLS material");
+    expect(await fs.readFile(certPath, "utf8")).toBe(first.cert);
+    expect(await fs.readFile(keyPath, "utf8")).toBe(secondKey);
+  });
+
+  it.skipIf(isWindows)("rejects a symbolic link where the key should be, and leaves it", async () => {
+    await loadOrCreateTLS();
+    const elsewhere = path.join(directory, "elsewhere.pem");
+    await fs.rename(keyPath, elsewhere);
+    await fs.symlink(elsewhere, keyPath);
+    await expect(loadOrCreateTLS()).rejects.toThrow("Could not read bridge TLS material");
+    expect((await fs.lstat(keyPath)).isSymbolicLink()).toBe(true);
+  });
+
+  it("gives two processes that start together the same identity", async () => {
+    // A second copy of the module stands in for a second process: it does not
+    // share the first copy's in-flight load.
+    vi.resetModules();
+    const other = await import("../../src/services/bridge/TLSCertificate");
+    expect(other.loadOrCreateTLS).not.toBe(loadOrCreateTLS);
+
+    const [a, b] = await Promise.all([loadOrCreateTLS(), other.loadOrCreateTLS()]);
+
+    expect(b.fingerprint).toBe(a.fingerprint);
+    expect(b.key).toBe(a.key);
+    expect(await fs.readFile(certPath, "utf8")).toBe(a.cert);
+    expect(await fs.readFile(keyPath, "utf8")).toBe(a.key);
+    expect((await fs.readdir(directory)).sort()).toEqual(["cert.pem", "key.pem"]);
+  });
+
+  it("uses the same identity after a restart", async () => {
+    const initial = await loadOrCreateTLS();
+    vi.resetModules();
+    const restarted = await import("../../src/services/bridge/TLSCertificate");
+    expect((await restarted.loadOrCreateTLS()).fingerprint).toBe(initial.fingerprint);
+  });
+
+  it("leaves nothing behind when the key cannot be put in place", async () => {
+    const realLink = fs.link.bind(fs);
+    let calls = 0;
+    const link = vi.spyOn(fs, "link").mockImplementation(async (from, to) => {
+      calls += 1;
+      if (calls === 2) throw Object.assign(new Error("no space left on device"), { code: "ENOSPC" });
+      return realLink(from, to);
+    });
+    try {
+      await expect(loadOrCreateTLS()).rejects.toThrow("Could not create bridge TLS material (ENOSPC)");
+    } finally {
+      link.mockRestore();
+    }
+    expect(await fs.readdir(directory)).toEqual([]);
+
+    // Not stuck: the next start creates a complete pair.
+    const created = await loadOrCreateTLS();
+    expect((await fs.readdir(directory)).sort()).toEqual(["cert.pem", "key.pem"]);
+    expect((await loadOrCreateTLS()).fingerprint).toBe(created.fingerprint);
+  });
+
+  it.skipIf(isWindows)("creates the pair readable by the owner only, in a directory it tightens", async () => {
+    await fs.chmod(directory, 0o755);
+    await loadOrCreateTLS();
+    expect((await fs.stat(directory)).mode & 0o777).toBe(0o700);
+    expect((await fs.stat(certPath)).mode & 0o777).toBe(0o600);
+    expect((await fs.stat(keyPath)).mode & 0o777).toBe(0o600);
+  });
+
+  it.skipIf(isWindows)("tightens a directory that already holds an identity", async () => {
+    const initial = await loadOrCreateTLS();
+    await fs.chmod(directory, 0o755);
+    expect((await loadOrCreateTLS()).fingerprint).toBe(initial.fingerprint);
+    expect((await fs.stat(directory)).mode & 0o777).toBe(0o700);
   });
 });
