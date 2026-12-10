@@ -6892,6 +6892,65 @@ pub(crate) mod workspace_panel_tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn dropping_an_attach_client_writer_types_nothing_into_the_terminal() {
+        fn bytes_seen_by_terminal(
+            writer_for: impl Fn(&dyn portable_pty::MasterPty) -> Box<dyn Write + Send>,
+        ) -> Vec<u8> {
+            let pair = native_pty_system()
+                .openpty(PtySize {
+                    rows: 24,
+                    cols: 80,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                })
+                .unwrap();
+            // Open the terminal side the way the tmux server holds an
+            // attached client's terminal, and read it raw.
+            let master_fd = pair.master.as_raw_fd().unwrap();
+            let tty_path = unsafe { std::ffi::CStr::from_ptr(libc::ptsname(master_fd)) }
+                .to_string_lossy()
+                .into_owned();
+            let slave = std::fs::OpenOptions::new()
+                .read(true)
+                .open(&tty_path)
+                .unwrap();
+            let fd = slave.as_raw_fd();
+            let mut termios: libc::termios = unsafe { std::mem::zeroed() };
+            assert_eq!(unsafe { libc::tcgetattr(fd, &mut termios) }, 0);
+            unsafe { libc::cfmakeraw(&mut termios) };
+            termios.c_cc[libc::VMIN] = 0;
+            termios.c_cc[libc::VTIME] = 2;
+            assert_eq!(unsafe { libc::tcsetattr(fd, libc::TCSANOW, &termios) }, 0);
+
+            let mut writer = writer_for(pair.master.as_ref());
+            writer.write_all(b"typed").unwrap();
+            writer.flush().unwrap();
+            drop(writer);
+
+            let mut seen = Vec::new();
+            let mut buffer = [0u8; 64];
+            loop {
+                let read = unsafe { libc::read(fd, buffer.as_mut_ptr().cast(), buffer.len()) };
+                if read <= 0 {
+                    break;
+                }
+                seen.extend_from_slice(&buffer[..read as usize]);
+            }
+            seen
+        }
+
+        // The stock writer appends Enter and Ctrl-D as it closes: to a tmux
+        // client that is a keystroke into the durable shell.
+        let stock = bytes_seen_by_terminal(|master| master.take_writer().unwrap());
+        assert!(stock.ends_with(&[b'\n', 0x04]), "{stock:?}");
+
+        let attach =
+            bytes_seen_by_terminal(|master| pty_launch::attach_client_writer(master).unwrap());
+        assert_eq!(attach, b"typed");
+    }
+
     #[test]
     fn reserves_thread_before_invalid_cwd_validation_and_releases_on_failure() {
         let tree = TempTree::new("pty-reservation-order");
