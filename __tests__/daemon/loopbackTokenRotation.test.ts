@@ -1,5 +1,6 @@
+import { execFileSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { readFileSync } from 'node:fs';
+import { closeSync, constants, openSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import {
   chmod, lstat, mkdir, mkdtemp, readFile, readdir, readlink, rename, rm, stat, symlink, utimes, writeFile,
 } from 'node:fs/promises';
@@ -56,6 +57,11 @@ const faults = vi.hoisted(() => ({
   open: null as null | ((file: string, flags: unknown) => void),
   /** Synchronous reads of a file's content, which is how the running daemon reads the token. */
   syncReads: 0,
+  /** Runs once, straight after the next synchronous read has its bytes. */
+  afterSyncRead: null as null | (() => void),
+  /** Flushes and renames, in the order they happened. */
+  events: [] as string[],
+  flush: null as null | ((what: string) => void),
 }));
 
 const home = await vi.hoisted(async () => {
@@ -74,7 +80,14 @@ vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>();
   const patched = {
     ...actual,
-    readSync: (...args: unknown[]) => { faults.syncReads += 1; return (actual.readSync as (...a: unknown[]) => number)(...args); },
+    readSync: (...args: unknown[]) => {
+      faults.syncReads += 1;
+      const length = (actual.readSync as (...a: unknown[]) => number)(...args);
+      const then = faults.afterSyncRead;
+      faults.afterSyncRead = null;
+      then?.();
+      return length;
+    },
   };
   return { ...patched, default: patched };
 });
@@ -83,10 +96,22 @@ vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
   const patched = {
     ...actual,
-    rename: async (from: string, to: string) => { faults.rename?.(from, to); return actual.rename(from, to); },
+    rename: async (from: string, to: string) => {
+      faults.rename?.(from, to);
+      await actual.rename(from, to);
+      faults.events.push('rename');
+    },
     open: async (file: string, flags?: unknown, mode?: unknown) => {
       faults.open?.(file, flags);
-      return actual.open(file, flags as never, mode as never);
+      const handle = await actual.open(file, flags as never, mode as never);
+      const what = file === `${home}/.config/psyche` ? 'directory' : file.endsWith('.tmp') ? 'new token' : 'something else';
+      const sync = handle.sync.bind(handle);
+      handle.sync = async () => {
+        faults.flush?.(what);
+        await sync();
+        faults.events.push(`flush ${what}`);
+      };
+      return handle;
     },
   };
   return { ...patched, default: patched };
@@ -115,9 +140,21 @@ async function leftBehind(): Promise<string[]> {
 beforeEach(async () => {
   faults.rename = null;
   faults.open = null;
+  faults.afterSyncRead = null;
+  faults.flush = null;
+  faults.events = [];
   await chmod(tokenDirectory, 0o700).catch(() => undefined);
   await rm(tokenDirectory, { recursive: true, force: true });
 });
+
+/** The rotate command's look at the old file: the only time it opens the token itself. */
+function atTheLookAtTheOldFile(swap: () => void): void {
+  faults.open = (file, flags) => {
+    if (file !== tokenFile || typeof flags !== 'number') return;
+    faults.open = null;
+    swap();
+  };
+}
 
 afterAll(async () => {
   await chmod(tokenDirectory, 0o700).catch(() => undefined);
@@ -265,6 +302,82 @@ describe.skipIf(!posix)('rotating the loopback daemon token', () => {
     expect(await leftBehind()).toEqual([]);
   });
 
+  it('refuses a symbolic link put there after the name was checked, and writes nothing through it', async () => {
+    await readOrCreateToken();
+    const elsewhere = path.join(home, 'elsewhere');
+    await writeFile(elsewhere, 'not a token\n');
+    atTheLookAtTheOldFile(() => {
+      rmSync(tokenFile);
+      symlinkSync(elsewhere, tokenFile);
+    });
+
+    const failure = await rotateToken().catch((error: Error) => error);
+
+    expect((failure as Error).message).toBe('Could not rotate the daemon token (ELOOP)');
+    expect(await readlink(tokenFile)).toBe(elsewhere);
+    expect(await readFile(elsewhere, 'utf8')).toBe('not a token\n');
+    expect(await leftBehind()).toEqual([]);
+    await rm(elsewhere);
+  });
+
+  it('does not wait on a named pipe put there after the name was checked', async () => {
+    await readOrCreateToken();
+    atTheLookAtTheOldFile(() => {
+      rmSync(tokenFile);
+      execFileSync('mkfifo', [tokenFile]);
+    });
+
+    const rotating = rotateToken();
+    rotating.catch(() => undefined);
+    let rotated: unknown;
+    try {
+      rotated = await Promise.race([rotating, pause(3_000).then(() => 'still waiting to open the pipe')]);
+    } finally {
+      // Should it be waiting after all, a writer lets it go.
+      if ((await lstat(tokenFile)).isFIFO()) {
+        try { closeSync(openSync(tokenFile, constants.O_WRONLY | constants.O_NONBLOCK)); } catch { /* nobody was waiting */ }
+        await Promise.race([rotating.catch(() => undefined), pause(1_000)]);
+      }
+    }
+
+    expect(rotated).toMatch(HEX_TOKEN);
+    expect((await lstat(tokenFile)).isFile()).toBe(true);
+    expect(await readFile(tokenFile, 'utf8')).toBe(rotated + '\n');
+    expect(await leftBehind()).toEqual([]);
+  });
+
+  it('flushes the new token before it takes the name, and the directory after', async () => {
+    await readOrCreateToken();
+    faults.events = [];
+
+    await rotateToken();
+
+    expect(faults.events).toEqual(['flush new token', 'rename', 'flush directory']);
+  });
+
+  it('leaves the old token valid when the new one cannot be flushed', async () => {
+    const before = await readOrCreateToken();
+    faults.flush = (what) => { if (what === 'new token') throw errno('EIO'); };
+
+    const failure = await rotateToken().catch((error: Error) => error);
+
+    expect((failure as Error).message).toBe('Could not rotate the daemon token (EIO)');
+    faults.flush = null;
+    expect(await readOrCreateToken()).toBe(before);
+    expect(await leftBehind()).toEqual([]);
+  });
+
+  it('has replaced the token even when the directory cannot be flushed', async () => {
+    const before = await readOrCreateToken();
+    faults.flush = (what) => { if (what === 'directory') throw errno('EIO'); };
+
+    const rotated = await rotateToken();
+
+    expect(rotated).not.toBe(before);
+    expect(await readFile(tokenFile, 'utf8')).toBe(rotated + '\n');
+    expect(await leftBehind()).toEqual([]);
+  });
+
   it('leaves one whole token when several rotations run at once', async () => {
     await readOrCreateToken();
 
@@ -365,6 +478,17 @@ describe.skipIf(!posix)('the token file as a running daemon sees it', () => {
     faults.syncReads = 0;
     expect(tokens.currentDigest()?.equals(tokenDigest('b'.repeat(64)))).toBe(true);
     expect(faults.syncReads).toBe(1);
+  });
+
+  it('has no token for a file written to while it was being read, and reads it again', async () => {
+    const tokens = new DaemonTokenFile();
+    await writeToken('a'.repeat(64));
+    faults.afterSyncRead = () => writeFileSync(tokenFile, 'b'.repeat(80) + '\n');
+
+    // It has the old bytes in hand, and the file no longer holds them.
+    expect(tokens.currentDigest()).toBeNull();
+
+    expect(tokens.currentDigest()?.equals(tokenDigest('b'.repeat(80)))).toBe(true);
   });
 
   it('distinguishes tokens that differ only in an unpaired surrogate', () => {
