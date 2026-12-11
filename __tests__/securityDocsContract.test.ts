@@ -111,7 +111,28 @@ describe('bridge security documentation truthfulness', () => {
     assert.match(security, /Any other directory is refused if group or others can write to it, and is\s+never changed/);
     assert.match(security, /`CONTROL_PRE_AUTH_DEADLINE_MS`\s+\(10 s\) is now sent `auth_timeout` and closed/);
     assert.match(security, /\*\*Code running as the same user\.\*\*/);
-    assert.match(security, /still never rotated or revoked/);
+    assert.doesNotMatch(security, /still never rotated or revoked/);
     assert.match(security, /Neither listener caps the number of unauthenticated connections/);
+  });
+  it('states how the loopback token is replaced and what a running daemon does about it', () => {
+    // #506 item 12.
+    assert.match(security, /### 12\. A replaced token stops working, for open connections too/);
+    assert.match(security, /`psyche daemon --rotate-token` replaces the token/);
+    assert.match(security, /there is no period in which both work/);
+    assert.match(security, /is sent `error` with code\s+`token_rotated` and closed with code 4401/);
+    assert.match(security, /every `TOKEN_SWEEP_MS` \(5 s\), for every open connection/);
+    assert.match(security, /\*\*While it runs, the daemon never creates a token\.\*\*/);
+    assert.match(security, /\| A symbolic link, whatever it points at \| `Could not rotate the daemon token: the token file is a symbolic link`; nothing is written through the link and the link is not replaced \|/);
+    assert.match(security, /Up to 5 s of pane output can reach a connection that only listens/);
+    assert.match(security, /It is no defence against code running as the same user/);
+    assert.match(security, /Rotation is not scheduled and does not happen on its own/);
+    // The numbers the document states are the ones the daemon uses.
+    const daemon = readFileSync(new URL('../src/daemon/index.ts', import.meta.url), 'utf8');
+    const token = readFileSync(new URL('../src/daemon/token.ts', import.meta.url), 'utf8');
+    assert.match(daemon, /export const TOKEN_SWEEP_MS = 5_000;/);
+    assert.match(daemon, /code: 'token_rotated',/);
+    assert.match(daemon, /this\.ws\.close\(4401, 'token rotated'\);/);
+    assert.match(token, /const MAX_TOKEN_FILE_BYTES = 4096;/);
+    assert.match(token, /const MIN_TOKEN_LENGTH = 32;/);
   });
 });

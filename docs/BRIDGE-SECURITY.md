@@ -17,7 +17,7 @@ Read it before adding a message type to any of these protocols.
 | Code | `src/services/bridge/` | `src/daemon/` | `src/control/server.ts` |
 | Transport | TLS WebSocket on `0.0.0.0`, ephemeral port | Plaintext WebSocket on `127.0.0.1:47123` by default | Unix socket or Windows named pipe |
 | Discovery | Bonjour `_psyche._tcp` | none | canonical project-root endpoint |
-| Auth | device token from bounded pairing, or invite profile only where wired | 256-bit token in `~/.config/psyche/token` | project-scoped control credentials and authenticated task bindings |
+| Auth | device token from bounded pairing, or invite profile only where wired | 256-bit token in `~/.config/psyche/token`, replaced with `psyche daemon --rotate-token` | project-scoped control credentials and authenticated task bindings |
 | Clients | companion apps | legacy local tooling | `psyche mcp` and control clients |
 | Availability boundary | published workspace and negotiated protocol | each daemon instance enforces its project root | production operator commands and provider registration refuse pending trusted native brokers |
 
@@ -595,9 +595,9 @@ that is not there is the only thing read as "no token yet":
 | A symbolic link that points at nothing | `Could not read the daemon token: the token file is a symbolic link that points at nothing`; nothing is written through the link |
 | Cannot be created | `Could not create the daemon token`, with the errno name |
 
-To recover from an invalid token file, restore it or delete it. Deleting it
-creates a new token at the next start, and every client must read the file
-again. Two daemons that start together with no token end up with the same one.
+To recover from an invalid token file, restore it, delete it, or run
+`psyche daemon --rotate-token` (rule 12). Deleting it creates a new token at
+the next start, and every client must read the file again. Two daemons that start together with no token end up with the same one.
 
 The token is the first thing the daemon reads, and the control socket's
 directory is checked when its server starts. `psyche mcp` starts the daemon
@@ -631,8 +631,8 @@ What this rule does not cover:
 - **Code running as the same user.** It can read the token and the control
   credentials, leave out `Origin`, and connect to the socket. None of this
   rule is a defence against it.
-- The loopback token is still never rotated or revoked, and open connections
-  are not re-validated. That needs an approved design and is tracked in #506.
+- Replacing the loopback token, and what happens to connections opened with
+  the old one, is rule 12.
 - The token file's own mode is not repaired if it was loosened after it was
   created, and the token is read through a symbolic link if one is there.
 - A web page can still tell that something is listening on the port. A plain
@@ -657,6 +657,96 @@ What this rule does not cover:
 - A crash while the token is being created can leave a `*.tmp` file beside it.
 - Creating the token needs a file system with hard links. On one without them
   the daemon reports `Could not create the daemon token` and does not start.
+
+### 12. A replaced token stops working, for open connections too
+
+The loopback daemon read its token once, when it started, and checked a
+connection once, when it authenticated. A token that had leaked stayed valid
+for as long as the file existed, and a connection opened with it stayed valid
+for as long as the daemon ran. The only way to replace the token was to delete
+the file and restart every daemon. The owner approved the design for this rule
+on #506.
+
+**`psyche daemon --rotate-token` replaces the token.** It writes a new 256-bit
+token under a temporary name, flushes it, renames it over
+`~/.config/psyche/token` and prints it. The old token is invalid from the
+rename: there is no period in which both work. The file's format does not
+change, so an older build reads a rotated token like any other. `rotateToken`
+is in `src/daemon/token.ts`.
+
+| State of the token file | `--rotate-token` |
+|---|---|
+| Valid | Replaced |
+| Absent | Created, with its directory |
+| Empty, blank or shorter than 32 characters | Replaced. Starting the daemon leaves such a file alone until the user acts, and running this command is the user acting |
+| Cannot be read | `Could not rotate the daemon token`, with the errno name; the file is left as it is |
+| Cannot be replaced (the write or the rename fails) | The same message; the old token stays valid and no temporary file is left |
+| A symbolic link, whatever it points at | `Could not rotate the daemon token: the token file is a symbolic link`; nothing is written through the link and the link is not replaced |
+| A directory, or anything else that is not a file | `Could not rotate the daemon token: what is under the token file's name is not a file`; left as it is |
+
+When a rotation fails, nothing is printed.
+
+**A running daemon holds no copy of the token.** `DaemonTokenFile` reads the
+file whenever its identity (device, inode, size and change times) is not the
+one last seen, and otherwise answers from a digest it kept. A connection is
+authenticated against what the file holds at that moment, in `hello` or in a
+`Bearer` header, and remembers the digest of the token it used.
+`serveLoopbackConnections` (`src/daemon/index.ts`) then compares that digest
+with the file's:
+
+- before every frame the connection sends is handled; and
+- every `TOKEN_SWEEP_MS` (5 s), for every open connection, because pane output
+  is pushed without a request.
+
+A connection whose token is no longer the file's is sent `error` with code
+`token_rotated` and closed with code 4401. After that it is sent nothing: no
+pane output, and no reply to a request that was already being handled. What it
+sends is not handled.
+
+**While it runs, the daemon never creates a token.** If the file is missing,
+unreadable, not a file, larger than 4096 bytes or shorter than a token, no
+connection authenticates, and open ones are closed as above. A token is
+created only when a daemon starts and there is none, or by the rotate command.
+So deleting the file closes every connection within 5 s and keeps clients out
+until the file is restored, a daemon is started, or the token is rotated. When
+the file is usable again the running daemon accepts it without a restart.
+
+Revoking is rotating. There is one shared credential and no per-client
+identity, so there is nothing narrower to revoke.
+
+What this rule costs, and what it does not do:
+
+- After a rotation every client of the loopback WebSocket, in every project of
+  this user, is disconnected within 5 s and must read the file again and
+  reconnect. Nothing reconnects for it.
+- Up to 5 s of pane output can reach a connection that only listens after its
+  token was replaced. A request from it is refused at once.
+- A request that was already being handled when the token was replaced still
+  takes effect. Only its reply is withheld.
+- The check is against the file as it is when the check runs. A `hello` that
+  is checked just before a rotation lands is accepted, and that connection is
+  closed at its next frame or the next sweep.
+- Two rotations at once leave one whole token, the later one. The other
+  command has printed a token that no longer works; `--print-token` shows the
+  current one.
+- Rotation is not scheduled and does not happen on its own. A person runs the
+  command.
+- The token is not per project and not per client. That would change where
+  and how the credential is stored.
+- It is no defence against code running as the same user, which reads the new
+  file as easily as the old one.
+- The canonical control socket's credentials and the LAN bridge's device
+  tokens are not touched by this command.
+- A symbolic link swapped in between the command's check and its rename is
+  replaced by the new file. Nothing is written through it.
+- The directory is flushed after the rename where the platform allows it. If
+  that flush fails, a power loss in the next moments can bring the old token
+  back.
+- A daemon that cannot read the file says so once on its error output, and
+  again each time the file goes from usable to unusable. A client is told only
+  `unauthorized`.
+- The daemon checks the file with one synchronous `stat` per frame and per
+  sweep, so that frames from one connection stay in order.
 
 ## Config integrity
 
@@ -734,6 +824,7 @@ The rules above are pinned by:
 | `__tests__/bridge/spawnKeyScope.test.ts`, `__tests__/bridge/mobileControlGateway.test.ts` | spawn keys: two paired devices sending one key each get their own pane, over a real TLS WebSocket; replay for one device across connections; concurrent spawns; the per-device and device-count bounds; revocation |
 | `__tests__/controlSocketHardening.test.ts` | control socket over a real Unix socket: a silent or trickling peer is closed at the deadline and an authenticated one is not; the socket and its directory are owner-only; a socket that cannot be restricted is not served; a shared or linked directory is refused and left unchanged |
 | `__tests__/daemon/loopbackPreAuth.test.ts` | loopback WebSocket over a real listener: any `Origin` is answered 403; the token file is created once, and an unreadable, short or uncreatable one is an error that changes nothing |
+| `__tests__/daemon/loopbackTokenRotation.test.ts` | replacing the loopback token, with a real listener and a temporary token file: the old token is refused in `hello` and `Bearer`; an open connection is closed at its next request or at the sweep and is sent nothing more; a restart, two daemons on one file, a `hello` racing a rotation; a failed write or rename leaves the old token valid; a deleted or unreadable file closes connections and creates nothing; links and non-files are refused |
 | `__tests__/bridge/clientErrors.test.ts` | the length bound applied to kept messages; the reviewed list of places where bridge code reads an error's message |
 | `__tests__/daemon/daemonConnection.test.ts` | auth, project scoping, crash resistance, stream limits |
 | `__tests__/daemon/bridgeConfigIntegrity.test.ts` | config reads, atomic writes, concurrent mutation |
