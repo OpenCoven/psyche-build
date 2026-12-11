@@ -225,6 +225,32 @@ describe("LAN bridge: a spawn key belongs to the device that sent it", () => {
     expect(three.id).not.toBe(one.id);
   });
 
+  it("gives the gateway a scope that is neither the token nor the name the device is revoked by", async () => {
+    const { daemon } = startDaemon();
+    const gateway = (daemon as unknown as { mobileGateway: { handle: (request: unknown, context: { deviceScope: string }) => Promise<unknown> } }).mobileGateway;
+    const scopes: string[] = [];
+    const handle = gateway.handle.bind(gateway);
+    gateway.handle = (request, context) => {
+      scopes.push(context.deviceScope);
+      return handle(request, context);
+    };
+    const { port } = await daemon.start();
+
+    await (await connectAs(port, DEVICE_A)).spawn("a-1");
+    await (await connectAs(port, DEVICE_A)).spawn("a-2");
+    await (await connectAs(port, DEVICE_B)).spawn("b-1");
+
+    expect(scopes).toHaveLength(3);
+    for (const scope of scopes) expect(scope).toMatch(/^[0-9a-f]{64}$/);
+    // One device, one scope, on every connection; another device, another.
+    expect(scopes[1]).toBe(scopes[0]);
+    expect(scopes[2]).not.toBe(scopes[0]);
+    for (const device of [DEVICE_A, DEVICE_B]) {
+      expect(scopes).not.toContain(device);
+      expect(scopes).not.toContain(deviceVerifier(device));
+    }
+  });
+
   it("drops what a revoked device left behind", async () => {
     const { daemon, tokens, spawned } = startDaemon();
     const { port } = await daemon.start();

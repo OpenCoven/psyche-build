@@ -17,7 +17,7 @@ Read it before adding a message type to any of these protocols.
 | Code | `src/services/bridge/` | `src/daemon/` | `src/control/server.ts` |
 | Transport | TLS WebSocket on `0.0.0.0`, ephemeral port | Plaintext WebSocket on `127.0.0.1:47123` by default | Unix socket or Windows named pipe |
 | Discovery | Bonjour `_psyche._tcp` | none | canonical project-root endpoint |
-| Auth | device token from bounded pairing, kept on the host as a verifier only (rule 13), or invite profile only where wired | 256-bit token in `~/.config/psyche/token`, replaced with `psyche daemon --rotate-token` | project-scoped control credentials and authenticated task bindings |
+| Auth | device token from bounded pairing, which a build with rule 13 keeps on the host as a verifier only, or invite profile only where wired | 256-bit token in `~/.config/psyche/token`, replaced with `psyche daemon --rotate-token` | project-scoped control credentials and authenticated task bindings |
 | Clients | companion apps | legacy local tooling | `psyche mcp` and control clients |
 | Availability boundary | published workspace and negotiated protocol | each daemon instance enforces its project root | production operator commands and provider registration refuse pending trusted native brokers |
 
@@ -420,7 +420,9 @@ write. A link is now refused, including one that points at a valid file: an
 install that kept any of the three as a link must replace it with the file.
 
 The daemon reads the device list before it creates or opens anything, so a bad
-list stops the bridge at start instead of surfacing at the first pairing. If
+list stops the bridge at start instead of surfacing at the first pairing. Once
+the list and the certificate have been read, and before it listens, it
+rewrites a list that still holds tokens (rule 13). If
 the list goes bad while the bridge is running, each `hello`, pairing and
 revocation fails and the file is left as it is; when the file is restored the
 running bridge accepts its devices again. `:pair` opens no pairing window
@@ -443,7 +445,9 @@ are not sent to a client: a peer gets the fixed errors of rule 8.
 cockpit starts: after repairing a file that stopped it, restart the cockpit.
 
 - *Device list:* restore `~/.psyche/bridge/devices.json` from a backup, or move
-  it aside. With no file, no device is paired and each must pair again.
+  it aside. With no file, no device is paired and each must pair again. A
+  backup made by a build from before rule 13 holds tokens; they are back on
+  disk from the restore until the bridge next starts and migrates the file.
 - *Certificate:* restore the missing or damaged file. If that is not possible,
   delete both `cert.pem` and `key.pem`. The next start creates a new identity,
   and every paired device must be removed and paired again, because the
@@ -800,7 +804,7 @@ stored tokens on the way to comparing them.
 
 **The file now holds a verifier for each device and no token.** The verifier
 is `SHA-256("psyche-bridge-device-verifier\0" || token)` in lower-case
-hexadecimal, with the token taken as UTF-16 code units. A plain hash is
+hexadecimal, with the token taken as UTF-16 code units, little-endian. A plain hash is
 enough: a token is 256 random bits, so there is nothing to guess, and a slow
 or salted function would buy nothing. `deviceVerifier` is in
 `src/services/bridge/TokenStore.ts`. The file is
@@ -814,22 +818,40 @@ or salted function would buy nothing. `deviceVerifier` is in
   it, `:devices` passes it to `revokeDevice`, and a session remembers it so
   that revoking can find the session. A token given to `revokeDevice` revokes
   nothing. The verifier is not shown in the cockpit.
-- **The host holds a token only while it handles the frame that carries it:**
+- **The host keeps a token only while it handles the frame that carries it:**
   a `hello`, or at pairing from issuing the token until `pairAccepted` is
-  sent. No session, log line or file keeps it after that.
+  sent. No session, log line or file written by this build keeps it after
+  that. This is about what the bridge holds on to, not about what a memory
+  dump shows; and while a file still holds tokens, because its migration
+  could not be written, every read of it loads them.
 - **Nothing changes on the wire.** A device is still sent a token at pairing
   and presents it in `hello`. The iOS client and `protocol-fixtures` are as
   they were.
 
 **A file an earlier build wrote is migrated.** `BridgeDaemon.start` calls
-`TokenStore.migrate` before it creates or opens anything else:
+`TokenStore.migrate` once the device list and the TLS identity have been read
+and before it listens. A bridge that those two stop has migrated nothing:
 
 | What the file holds at start | What happens |
 |---|---|
 | Records with `verifier` only | Nothing is written |
 | One or more records with `token` and no `verifier` | Each is replaced by the same record with the token's verifier. The whole list is written once, by a synced temporary file and a rename, as version 2. No copy of the old file is kept |
 | A record with both, or with neither; a `verifier` that is not 64 lower-case hexadecimal digits; a version other than 1 or 2 | `Invalid bridge device store`; the bridge does not start and nothing is migrated in part |
-| The migration cannot be written | The old file is left as it was and the bridge starts. Every device still authenticates, against a verifier computed each time the file is read. The log says `Could not write bridge device store`, with the errno name, and that the list still holds tokens; `:devices` shows the same words in the status line when it has nothing else to report. The next write of any kind migrates |
+| The migration cannot be written | The old file is left as it was and the bridge starts. Every device still authenticates, against a verifier computed each time the file is read. The log says `Could not write bridge device store`, with the errno name, and that the list still holds tokens. The next write of any kind migrates |
+
+While a migration is waiting to be written:
+
+- A device that connects is let in, and is sent no error for the
+  `lastSeenAt` write that fails with it. The failure goes to the host log on
+  the schedule of rule 8. When no migration is waiting, a failed `lastSeenAt`
+  write is answered with the fixed `parse_failed` error as before, and the
+  iOS client ends the connection on that.
+- `:pair` tries the migration again and opens no pairing window if it still
+  cannot be written, with the same message in the status line: the code would
+  be spent and the device not stored.
+- `:devices` shows the message in the status line, for about two seconds,
+  after its list is dismissed or when the list is empty. A revocation reports
+  its own outcome instead.
 
 A record is read by its own shape, not by the file's version, because of the
 second case under "Going back" below. Migration happens at start and inside
@@ -850,10 +872,24 @@ back into a token.
   `invalid_token`, on which the iOS client deletes its credential: that
   device must pair again even if the newer build is installed again later.
   A device that pairs on such a build is appended to the file with its token,
-  and the newer build migrates that one record at its next start.
-- *A cockpit of an earlier build that is already running* when a newer one
-  migrates the file is in the same position as after going back: it reads the
-  file on every `hello`, and from then on refuses it or finds no token in it.
+  and the newer build migrates that one record at its next write or start.
+  Its `:devices` lists the migrated devices and cannot revoke them.
+
+**Quit every cockpit of an earlier build before starting this one.** A
+cockpit that is already running does not see the migration the way a freshly
+started one does:
+
+- *With rule 9 and not this rule,* it reads the file on every `hello`, and
+  from the migration on it refuses the file and lets no device in.
+- *From before rule 9,* it keeps the list in memory and writes all of it back
+  whenever a device connects to it. That puts every token back on disk as
+  issued, marks the file version 1 again, and drops any device paired through
+  the newer build since. The newer build reports nothing: it migrates the
+  file again at its next write, and the dropped device must pair again.
+
+These were observed by running the device store of `v0.0.2`, of `main` before
+rule 9 and of the rule 9 build against a migrated file. No test here runs an
+earlier build's code.
 
 What this rule costs, and what it does not do:
 
@@ -861,13 +897,20 @@ What this rule costs, and what it does not do:
   afterwards, and so does one in a backup of the old file. The migration
   cannot know. If the file may have been read by anyone else, revoke the
   devices with `:devices` and pair them again.
+- An earlier build can have left tokens outside `devices.json`, and the
+  migration does not look for them: a `devices.json.tmp` or
+  `.devices.json.*.tmp` beside it after a crash or a failed write, and, from
+  a cockpit that was killed while `:devices` was open, a
+  `/tmp/psyche-choicePopup-*.json`. With no cockpit running, they can be
+  deleted. Temporary files this build writes hold verifiers.
 - The old file is replaced, not overwritten in place. Its blocks stay on the
   disk until the file system reuses them.
 - While a migration cannot be written, the tokens stay in the file. Nothing
-  on screen says so until `:devices` is used; the log has it from the start.
-  While the storage stays full, a device that connects is let in and is also
-  sent the fixed `parse_failed` error for the `lastSeenAt` write that failed,
-  as before this rule.
+  on screen says so until `:devices` or `:pair` is used; the log has it from
+  the start.
+- The migration at start reads the list, then writes it. A pairing or a
+  revocation that another cockpit makes between the two is undone, as with
+  any two writes of the list at one moment (rule 9).
 - It is no defence against code running as the same user, which can add a
   verifier of its own to the file, or read a token from the bridge's memory
   while a `hello` is being handled.
@@ -880,8 +923,7 @@ What this rule costs, and what it does not do:
 - Spawn keys remembered for a device (rule 10) are forgotten at the upgrade,
   because the scope they are filed under changes. They are held in memory and
   are lost at every restart already.
-- Two cockpits changing the list at the same moment can still lose one
-  change (rule 9). Two that migrate together write the same list.
+- Two cockpits of this build that migrate together write the same list.
 - The loopback daemon's token (rules 11 and 12) and the control socket's
   credentials are not touched by this rule.
 

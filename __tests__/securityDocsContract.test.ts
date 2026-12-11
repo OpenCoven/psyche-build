@@ -107,7 +107,7 @@ describe('bridge security documentation truthfulness', () => {
     // #506 item 4, second half. The format is part of the claim: the document
     // and the store must name the same hash, prefix and version.
     assert.match(security, /### 13\. The device file holds a verifier, never the token/);
-    assert.match(security, /`SHA-256\("psyche-bridge-device-verifier\\0" \|\| token\)` in lower-case\s+hexadecimal, with the token taken as UTF-16 code units/);
+    assert.match(security, /`SHA-256\("psyche-bridge-device-verifier\\0" \|\| token\)` in lower-case\s+hexadecimal, with the token taken as UTF-16 code units, little-endian/);
     assert.match(security, /\{ "version": 2, "devices": \[\{ "verifier", "clientId", "clientName", "pairedAt", "lastSeenAt" \}\] \}/);
     assert.match(security, /A verifier read from the file and presented as a token is hashed like\s+anything else and matches nothing/);
     assert.match(security, /No copy of the old file is kept/);
@@ -115,6 +115,12 @@ describe('bridge security documentation truthfulness', () => {
     assert.match(security, /The old file is left as it was and the bridge starts/);
     assert.match(security, /\*\*Going back to an earlier build is one-way\.\*\*/);
     assert.match(security, /on which the iOS client deletes its credential/);
+    assert.match(security, /\*\*Quit every cockpit of an earlier build before starting this one\.\*\*/);
+    assert.match(security, /puts every token back on disk as\s+issued/);
+    assert.match(security, /No test here runs an\s+earlier build's code/);
+    assert.match(security, /once the device list and the TLS identity have been read\s+and before it listens/);
+    assert.match(security, /opens no pairing window if it still\s+cannot be written/);
+    assert.match(security, /An earlier build can have left tokens outside `devices\.json`/);
     assert.match(security, /A token that was copied out of the file before the migration still works\s+afterwards/);
     assert.match(security, /Device tokens are still not rotated and do not expire/);
     assert.doesNotMatch(security, /tokens? (is|are) encrypted|cannot be recovered from the host/i);

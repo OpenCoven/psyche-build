@@ -2,12 +2,14 @@ import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import { BridgeDaemon } from "../../src/services/bridge/BridgeDaemon";
 import { PaneStreamHub } from "../../src/services/bridge/PaneStreamHub";
 import { PairingFlow } from "../../src/services/bridge/PairingFlow";
 import { TokenStore } from "../../src/services/bridge/TokenStore";
+import { WSSListener } from "../../src/services/bridge/WSSListener";
 import { CLIENT_ERRORS } from "../../src/services/bridge/clientErrors";
 import { PROTOCOL_VERSION } from "../../src/services/bridge/wireProtocol";
 import { LogService } from "../../src/services/LogService";
@@ -243,6 +245,27 @@ describe("migrating a device file an earlier build wrote", () => {
     expect(await store.validate(OLD_TOKENS[1])).not.toBeNull();
   });
 
+  it("migrates again a file an earlier build put back as it was, and knows only the devices that file holds", async () => {
+    // A cockpit of an earlier build that was already running keeps the list
+    // in memory and writes all of it back when a device connects to it.
+    const store = new TokenStore();
+    await writeLegacyFile();
+    await store.migrate();
+    const added = await store.issue("ios-9", "new");
+    const putBack = await writeLegacyFile();
+    expect(putBack).toContain(OLD_TOKENS[0]);
+
+    // What that build dropped is gone: this store reads the file, not a memory of it.
+    expect(await store.validate(added.token)).toBeNull();
+    expect(await store.validate(OLD_TOKENS[0])).not.toBeNull();
+    expect(await fs.readFile(devicesFile(), "utf8")).toBe(putBack);
+
+    await store.touch(verifierOf(OLD_TOKENS[0]));
+    const text = await fs.readFile(devicesFile(), "utf8");
+    for (const token of OLD_TOKENS) expect(text).not.toContain(token);
+    expect(JSON.parse(text).version).toBe(2);
+  });
+
   it("writes nothing when there is nothing to migrate, also after a restart", async () => {
     await writeLegacyFile();
     await new TokenStore().migrate();
@@ -340,6 +363,22 @@ describe("a migration that cannot be written", () => {
     expect(outcome.failure?.message).not.toContain(directory);
     expect(await fs.readFile(devicesFile(), "utf8")).toBe(before);
     expect(await store.validate(OLD_TOKENS[0])).not.toBeNull();
+  });
+
+  it("stops reporting the failure when another cockpit has migrated the file meanwhile", async () => {
+    await writeLegacyFile();
+    const store = new TokenStore();
+    setAtomicWriteFaultForRecoveryHarness(fullStorage());
+    await store.migrate();
+    setAtomicWriteFaultForRecoveryHarness(undefined);
+    await new TokenStore().migrate();
+    expect(store.migrationFailure).not.toBeNull();
+    const file = await inode();
+
+    expect(await store.migrate()).toEqual({ migrated: 0, failure: null });
+
+    expect(store.migrationFailure).toBeNull();
+    expect(await inode()).toBe(file);
   });
 
   it("stops reporting the failure once any write has gone through", async () => {
@@ -523,6 +562,28 @@ async function authenticates(port: number, token: string): Promise<boolean> {
   return client.errors().length === 0 && client.messages.some((m) => m.type === "paneList");
 }
 
+/**
+ * Every string a session holds, however deep, apart from its transport: the
+ * socket's own buffers are the library's, and are bytes, not strings.
+ */
+function stringsHeldBy(session: object): string[] {
+  const found: string[] = [];
+  const seen = new Set<unknown>();
+  const walk = (value: unknown, depth: number) => {
+    if (typeof value === "string") { found.push(value); return; }
+    if (typeof value !== "object" || value === null || seen.has(value) || depth > 6) return;
+    seen.add(value);
+    const entries = value instanceof Map ? [...value.entries()].flat()
+      : value instanceof Set ? [...value.values()]
+      : Object.values(value);
+    for (const entry of entries) walk(entry, depth + 1);
+  };
+  for (const [name, value] of Object.entries(session)) {
+    if (name !== "ctx") walk(value, 0);
+  }
+  return found;
+}
+
 describe("the bridge and its device file", () => {
   afterEach(async () => {
     vi.restoreAllMocks();
@@ -569,9 +630,19 @@ describe("the bridge and its device file", () => {
     await writeLegacyFile();
     const info = vi.spyOn(LogService.getInstance(), "info").mockImplementation(() => {});
     const { daemon } = newDaemon();
+    // What the file holds at the moment the listener is asked to listen.
+    const atListen: string[] = [];
+    const listen = WSSListener.prototype.start;
+    vi.spyOn(WSSListener.prototype, "start").mockImplementation(function (this: WSSListener) {
+      atListen.push(readFileSync(devicesFile(), "utf8"));
+      return listen.call(this);
+    });
 
     const { port } = await daemon.start();
 
+    expect(atListen).toHaveLength(1);
+    for (const token of OLD_TOKENS) expect(atListen[0]).not.toContain(token);
+    expect(JSON.parse(atListen[0]).version).toBe(2);
     // No device has connected yet.
     const text = await fs.readFile(devicesFile(), "utf8");
     for (const token of OLD_TOKENS) expect(text).not.toContain(token);
@@ -641,14 +712,26 @@ describe("the bridge and its device file", () => {
       for (const token of OLD_TOKENS) expect(line).not.toContain(token);
     }
     // No device is dropped for it. With the storage still full, the write of
-    // when the device was last seen fails as it did before this change, and
-    // the device is told so with the fixed error; it is let in all the same.
+    // when the device was last seen fails too. The device is let in and is
+    // sent no error for that: the iOS client ends the connection on one.
+    const failures = vi.spyOn(LogService.getInstance(), "error");
     const device = await connect(port);
     device.send(hello(OLD_TOKENS[0]));
     device.send({ type: "listPanes", payload: {} });
     await device.settle();
     expect(device.messages.some((m) => m.type === "paneList")).toBe(true);
-    expect(device.errors().map((error) => error.code)).toEqual([CLIENT_ERRORS.requestFailed.code]);
+    expect(device.errors()).toEqual([]);
+    expect(failures.mock.calls.map((call) => String(call[0]))).toEqual([
+      "bridge record of when a device was last seen failed (Could not write bridge device store (ENOSPC))",
+    ]);
+    expect(await fs.readFile(devicesFile(), "utf8")).toBe(before);
+
+    // No pairing window while the list takes no write: the code would be
+    // spent and the device not stored.
+    const opened = vi.fn();
+    first.pairing.on("open", opened);
+    await expect(first.daemon.openPairWindow()).rejects.toThrow("Could not write bridge device store (ENOSPC)");
+    expect(opened).not.toHaveBeenCalled();
     expect(await fs.readFile(devicesFile(), "utf8")).toBe(before);
 
     await first.daemon.stop();
@@ -659,6 +742,73 @@ describe("the bridge and its device file", () => {
     expect(await readDevices()).toEqual({ version: 2, devices: OLD_TOKENS.map(currentRecord) });
     expect(second.daemon.deviceStoreNotice()).toBeNull();
     expect(await authenticates(restarted.port, OLD_TOKENS[0])).toBe(true);
+  });
+
+  it("opens a pairing window again once the migration can be written, and has migrated by then", async () => {
+    await writeLegacyFile();
+    vi.spyOn(LogService.getInstance(), "warn").mockImplementation(() => {});
+    setAtomicWriteFaultForRecoveryHarness(fullStorage());
+    const { daemon, pairing } = newDaemon();
+    const { port } = await daemon.start();
+    expect(daemon.deviceStoreNotice()).not.toBeNull();
+    setAtomicWriteFaultForRecoveryHarness(undefined);
+
+    const window = await daemon.openPairWindow();
+
+    expect(window.code).toMatch(/^\d{6}$/);
+    expect(daemon.deviceStoreNotice()).toBeNull();
+    expect(await readDevices()).toEqual({ version: 2, devices: OLD_TOKENS.map(currentRecord) });
+    pairing.close("manual");
+    expect(await authenticates(port, OLD_TOKENS[0])).toBe(true);
+  });
+
+  it("still reports a failed write to a device when no migration is pending, as before", async () => {
+    const { daemon, pairing } = newDaemon();
+    const { port } = await daemon.start();
+    const token = await pairDevice(port, pairing);
+    vi.spyOn(LogService.getInstance(), "error").mockImplementation(() => {});
+    setAtomicWriteFaultForRecoveryHarness(fullStorage());
+
+    const device = await connect(port);
+    device.send(hello(token));
+    await device.settle();
+
+    expect(device.errors()).toEqual([CLIENT_ERRORS.requestFailed]);
+  });
+
+  it("does not migrate for a bridge that then cannot start", async () => {
+    const before = await writeLegacyFile();
+    // A certificate with no key: the bridge reports its identity as incomplete.
+    const identity = newDaemon();
+    await fs.rename(devicesFile(), path.join(directory, "devices.aside"));
+    await identity.daemon.start();
+    await identity.daemon.stop();
+    await fs.rename(path.join(directory, "devices.aside"), devicesFile());
+    await fs.rm(path.join(directory, "key.pem"));
+
+    await expect(newDaemon().daemon.start()).rejects.toThrow("Incomplete bridge TLS material");
+
+    expect(await fs.readFile(devicesFile(), "utf8")).toBe(before);
+  });
+
+  it("writes no token to the host log while it pairs, lets in, refuses and revokes a device", async () => {
+    const log = LogService.getInstance();
+    const spies = (["debug", "info", "warn", "error"] as const).map((level) => vi.spyOn(log, level).mockImplementation(() => {}));
+    const { daemon, pairing } = newDaemon();
+    const { port } = await daemon.start();
+
+    const token = await pairDevice(port, pairing);
+    expect(await authenticates(port, token)).toBe(true);
+    expect(await authenticates(port, "f".repeat(64))).toBe(false);
+    expect(await daemon.revokeDevice(verifierOf(token))).toBe(true);
+    expect(await authenticates(port, token)).toBe(false);
+
+    const written = spies.flatMap((spy) => spy.mock.calls.map((call) => call.map(String).join(" ")));
+    for (const line of written) {
+      expect(line).not.toContain(token);
+      expect(line).not.toContain(verifierOf(token));
+      expect(line).not.toContain("f".repeat(64));
+    }
   });
 
   it("revokes a device by the verifier the device list gives, closes its session, and refuses its token", async () => {
@@ -700,8 +850,8 @@ describe("the bridge and its device file", () => {
 
     expect(sessions).toHaveLength(2);
     for (const session of sessions) {
-      const held = Object.values(session).filter((value) => typeof value === "string");
-      expect(held).not.toContain(token);
+      const held = stringsHeldBy(session);
+      expect(held.filter((value) => value.includes(token))).toEqual([]);
       expect(held).toContain(verifierOf(token));
     }
   });

@@ -229,12 +229,15 @@ export class BridgeDaemon {
     // there but unreadable or not a device list, no device could authenticate
     // or pair anyway, and the user has to be told: the bridge does not start,
     // and the file is left exactly as it was found.
-    //
+    await this.tokens.list();
+    this.tls = await loadOrCreateTLS();
     // A list an earlier build wrote holds each device's token as it was
-    // issued. It is rewritten here, before anything listens, to hold a
-    // verifier in its place. If that write fails the bridge still starts:
-    // the old file is whole, every device in it still authenticates, and the
-    // next write of any kind migrates it.
+    // issued. It is rewritten here to hold a verifier in its place: after the
+    // list and the TLS identity have been read, so that a bridge they stop
+    // has not taken a step that cannot be undone, and before anything
+    // listens. If the write fails the bridge still starts: the old file is
+    // whole, every device in it still authenticates, and the next write of
+    // any kind migrates it.
     const migration = await this.tokens.migrate();
     if (migration.failure) {
       LogService.getInstance().warn(this.migrationNotice(migration.failure), 'bridge');
@@ -244,7 +247,6 @@ export class BridgeDaemon {
         'bridge',
       );
     }
-    this.tls = await loadOrCreateTLS();
     this.hub = this.opts.hubFactory
       ? this.opts.hubFactory(this.opts.sessionName)
       : new PaneStreamHub(this.opts.sessionName);
@@ -312,6 +314,12 @@ export class BridgeDaemon {
     // closing as if it had worked.
     if (!this.listener) throw new BridgeStateError(BRIDGE_NOT_RUNNING_MESSAGE);
     await this.tokens.list();
+    // Nor while the list is known not to take a write: the migration that
+    // failed at start is tried again first, and its failure is the answer.
+    if (this.tokens.migrationFailure) {
+      const again = await this.tokens.migrate();
+      if (again.failure) throw again.failure;
+    }
     return this.pairing.open();
   }
 
@@ -489,7 +497,18 @@ export class BridgeDaemon {
             // What the device file knows the device by, and what revocation
             // looks for. The token itself is kept nowhere from here on.
             s.verifier = rec.verifier;
-            await this.tokens.touch(rec.verifier);
+            try {
+              await this.tokens.touch(rec.verifier);
+            } catch (error) {
+              // While the list could not be migrated it takes no write, and
+              // this one would fail for every device at every `hello`. The
+              // device is authenticated all the same and is not sent an
+              // error for it: the bridge started on the promise that no
+              // device is dropped. Otherwise a failed write is reported to
+              // the device as before.
+              if (!this.tokens.migrationFailure) throw error;
+              this.logHostFailure("record of when a device was last seen", error);
+            }
           } else {
             s.send({ type: "error", payload: { code: "invalid_token", message: "token not recognized" } });
             // session stays unauthenticated; caller may then run :pair on the Mac and retry
