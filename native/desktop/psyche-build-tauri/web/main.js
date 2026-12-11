@@ -12248,7 +12248,7 @@
     }
   }
 
-  // The composer row stays collapsed until it is summoned with ⌘K (or any
+  // The composer row stays collapsed until it is summoned with ⌘⇧K (or any
   // path that focuses the input, such as ⌘F or the "/" palette). Collapsing
   // keeps the input in layout at zero height rather than display:none, so a
   // programmatic focus() still lands and the focusin below reveals the row.
@@ -14928,6 +14928,18 @@
     return false;
   }
 
+  // Clears the screen and scrollback of the terminal pane that holds focus.
+  // Returns false when focus is not inside a live terminal, so ⌘K stays inert
+  // everywhere else.
+  function clearFocusedTerminal() {
+    var thread = findThread(state.activeThreadId);
+    var active = document.activeElement;
+    if (!thread || !thread.term || typeof thread.term.clear !== "function") return false;
+    if (!thread.host || !active || !thread.host.contains(active)) return false;
+    thread.term.clear();
+    return true;
+  }
+
   async function routeGlobalShortcut(e) {
     if (e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
       if (e.code === "KeyT") {
@@ -14964,11 +14976,16 @@
       if (state.activeProjectId) await removeProject(state.activeProjectId);
       return;
     }
-    // ⌘K summons (or dismisses) the composer. Meta only: ⌃K stays the
-    // terminal's kill-line.
-    if (e.metaKey && !e.ctrlKey && e.code === "KeyK" && !e.altKey && !e.shiftKey) {
-      e.preventDefault();
-      toggleComposer();
+    // ⌘⇧K summons (or dismisses) the composer. Plain ⌘K belongs to the
+    // focused terminal pane and clears it, as in Terminal.app and iTerm.
+    // Meta only: ⌃K stays the shell's kill-line.
+    if (e.metaKey && !e.ctrlKey && e.code === "KeyK" && !e.altKey) {
+      if (e.shiftKey) {
+        e.preventDefault();
+        toggleComposer();
+        return;
+      }
+      if (clearFocusedTerminal()) e.preventDefault();
       return;
     }
     if (String(e.key).toLowerCase() === "f" && !e.altKey && !e.shiftKey) {
@@ -15328,7 +15345,8 @@
 
   // ---- Keyboard shortcuts overlay ----
   var HELP_ROWS = [
-    ["Show or hide the composer", "⌘K"],
+    ["Show or hide the composer", "⌘⇧K"],
+    ["Clear the focused terminal", "⌘K"],
     ["Open the composer", "⌘F"],
     ["Toggle the sessions sidebar", "⌘B"],
     ["Focus a pane on the canvas", "⌃1–9"],
