@@ -392,7 +392,12 @@ class Psyche {
       }
 
       try {
-        execSync(`tmux has-session -t ${this.sessionName} 2>/dev/null`, { stdio: 'pipe' });
+        const hasSessionResult = spawnSync('tmux', ['has-session', '-t', this.sessionName], {
+          stdio: 'pipe',
+        });
+        if (hasSessionResult.status !== 0) {
+          throw new Error('tmux session not found');
+        }
         sessionExists = true;
       } catch {
         sessionExists = false;
@@ -426,7 +431,7 @@ class Psyche {
         // Batch all session configuration commands into a single tmux call for faster startup
         // This reduces 5 process spawns to 1, significantly improving startup time
         this.applySessionPaneBorderOptions(this.sessionName, 'inherit');
-        execSync(`tmux select-pane -t ${this.sessionName} -T "psyche"`, { stdio: 'inherit' });
+        spawnSync('tmux', ['select-pane', '-t', this.sessionName, '-T', 'psyche'], { stdio: 'inherit' });
         // Send psyche command to the new session (use dev command if in dev mode)
         // Determine the psyche command to use
         let psycheCommand: string;
@@ -447,7 +452,7 @@ class Psyche {
 
         sendTmuxShellCommand(this.sessionName, psycheCommand, 'inherit');
       }
-      execSync(`tmux attach-session -t ${this.sessionName}`, { stdio: 'inherit' });
+      spawnSync('tmux', ['attach-session', '-t', this.sessionName], { stdio: 'inherit' });
       return;
     }
 
