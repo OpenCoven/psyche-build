@@ -77,19 +77,20 @@ pub(crate) struct MetricsCollector {
     last_process_refresh_at: Option<Instant>,
 }
 
-impl Default for MetricsCollector {
-    fn default() -> Self {
-        let mut system = sysinfo::System::new_all();
+impl MetricsCollector {
+    pub(crate) fn new() -> Result<Self, String> {
+        let mut system =
+            sysinfo::System::new_all().map_err(|_| "system metrics unavailable".to_owned())?;
         system.refresh_memory();
         system.refresh_processes_specifics(
             ProcessesToUpdate::All,
             true,
             ProcessRefreshKind::nothing().with_cpu().with_memory(),
         );
-        Self {
+        Ok(Self {
             system,
             last_process_refresh_at: Some(Instant::now()),
-        }
+        })
     }
 }
 
