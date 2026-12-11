@@ -132,8 +132,8 @@ kbd {
 .app {
   display: grid;
   grid-template-columns: 1fr;
-  /* titlebar, workbench, update notice (empty unless shown), footer */
-  grid-template-rows: var(--titlebar-h) minmax(0, 1fr) auto auto;
+  /* titlebar, workbench, save and update notices (empty unless shown), footer */
+  grid-template-rows: var(--titlebar-h) minmax(0, 1fr) auto auto auto;
   height: 100vh;
   background: transparent;
 }
@@ -5066,8 +5066,22 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
    overlay, but they are confined to the preview rectangle inside .detail.
    When the banner appears the workbench shrinks, and the ResizeObserver on
    .detail resyncs native bounds. */
-.app > .update-banner { grid-row: 3; }
-.app > .footer-stack { grid-row: 4; }
+.workspace-save-notice {
+  grid-row: 3;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 14px;
+  background: var(--sidebar-surface);
+  color: var(--warn);
+  border-top: 1px solid currentColor;
+}
+.workspace-save-notice[hidden] { display: none; }
+.workspace-save-notice button { color: var(--text); }
+.app > .update-banner { grid-row: 4; }
+.app > .footer-stack { grid-row: 5; }
 .update-banner {
   display: flex;
   flex-wrap: wrap;
