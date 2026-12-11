@@ -1885,7 +1885,7 @@ async fn workspace_metrics(
             .snapshot(std::process::id(), &tracked_sessions, scope)
     })
     .await
-    .map_err(|error| format!("metrics collector task failed: {error}"))
+    .map_err(|error| format!("metrics collector task failed: {error}"))?
 }
 
 // ----------------------------------------------------------------------------
