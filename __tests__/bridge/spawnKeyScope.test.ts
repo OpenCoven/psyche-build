@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import { BridgeDaemon } from "../../src/services/bridge/BridgeDaemon";
+import { deviceVerifier } from "../../src/services/bridge/TokenStore";
 import { PaneStreamHub } from "../../src/services/bridge/PaneStreamHub";
 import { PROTOCOL_VERSION } from "../../src/services/bridge/wireProtocol";
 import { WORKSPACE_SNAPSHOT_FIXTURE } from "../../protocol-fixtures/fixtures";
@@ -19,18 +20,27 @@ import { WORKSPACE_SNAPSHOT_FIXTURE } from "../../protocol-fixtures/fixtures";
 const DEVICE_A = "synthetic-device-a";
 const DEVICE_B = "synthetic-device-b";
 
+/** A device as the production store hands it out: named by its verifier, with no token. */
+function withoutToken(record: any) {
+  const { token, ...device } = record;
+  return { ...device, verifier: deviceVerifier(token) };
+}
+
 class FakeTokenStore {
   records: any[] = [];
-  async list() { return this.records.slice(); }
+  readonly migrationFailure = null;
+  async migrate() { return { migrated: 0, failure: null }; }
+  async list() { return this.records.map(withoutToken); }
   async issue() { throw new Error("unused"); }
-  async revoke(token: string) {
+  async revoke(verifier: string) {
     const before = this.records.length;
-    this.records = this.records.filter((r) => r.token !== token);
+    this.records = this.records.filter((r) => deviceVerifier(r.token) !== verifier);
     return this.records.length !== before;
   }
   async touch() {}
   async validate(token: string) {
-    return this.records.find((r) => r.token === token) ?? null;
+    const rec = this.records.find((r) => r.token === token);
+    return rec ? withoutToken(rec) : null;
   }
 }
 
@@ -221,7 +231,7 @@ describe("LAN bridge: a spawn key belongs to the device that sent it", () => {
     const a = await connectAs(port, DEVICE_A);
     await a.spawn("a-1");
 
-    expect(await daemon.revokeDevice(DEVICE_A)).toBe(true);
+    expect(await daemon.revokeDevice(deviceVerifier(DEVICE_A))).toBe(true);
     // Real tokens are random and never issued twice. Putting the record back
     // is the only way to look, from outside, at what was remembered for it.
     tokens.records.push(device(DEVICE_A));

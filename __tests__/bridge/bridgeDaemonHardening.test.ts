@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import { BridgeDaemon, LEGACY_PANE_SCOPE_TTL_MS } from "../../src/services/bridge/BridgeDaemon";
+import { deviceVerifier } from "../../src/services/bridge/TokenStore";
 import { PaneStreamHub } from "../../src/services/bridge/PaneStreamHub";
 import { PairingFlow, PAIR_MAX_ATTEMPTS } from "../../src/services/bridge/PairingFlow";
 import { MAX_CLIENT_FRAME_BYTES } from "../../src/services/bridge/WSSListener";
@@ -17,9 +18,17 @@ import { LogService } from "../../src/services/LogService";
  * the user's terminals.
  */
 
+/** A device as the production store hands it out: named by its verifier, with no token. */
+function withoutToken(record: any) {
+  const { token, ...device } = record;
+  return { ...device, verifier: deviceVerifier(token) };
+}
+
 class FakeTokenStore {
   private records: any[] = [];
-  async list() { return this.records.slice(); }
+  readonly migrationFailure = null;
+  async migrate() { return { migrated: 0, failure: null }; }
+  async list() { return this.records.map(withoutToken); }
   async issue(clientId: string, clientName: string) {
     const rec = {
       token: "test-token-" + this.records.length,
@@ -28,15 +37,18 @@ class FakeTokenStore {
       lastSeenAt: new Date().toISOString(),
     };
     this.records.push(rec);
-    return rec;
+    return { token: rec.token, device: withoutToken(rec) };
   }
-  async revoke(token: string) {
+  async revoke(verifier: string) {
     const before = this.records.length;
-    this.records = this.records.filter(r => r.token !== token);
+    this.records = this.records.filter(r => deviceVerifier(r.token) !== verifier);
     return this.records.length !== before;
   }
   async touch() {}
-  async validate(token: string) { return this.records.find(r => r.token === token) ?? null; }
+  async validate(token: string) {
+    const rec = this.records.find(r => r.token === token);
+    return rec ? withoutToken(rec) : null;
+  }
 }
 
 /** Records what would have reached tmux, without touching a real session. */
@@ -538,7 +550,7 @@ describe("bridge daemon v2 pane scope races", () => {
         await client.until(() => ws.held() > 0, "scope check in flight");
 
         if (ending === "revoke") {
-          expect(await daemon.revokeDevice(token)).toBe(true);
+          expect(await daemon.revokeDevice(deviceVerifier(token))).toBe(true);
         } else {
           client.socket.close();
         }
