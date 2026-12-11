@@ -1723,23 +1723,32 @@ describe('Tauri workspace persistence model', () => {
       const compile = (invoke: (...args: unknown[]) => Promise<unknown>) => Function(
         'invoke', 'PTY_ATTACH_RETRY_DELAYS_MS',
         `"use strict"; return (${functionSource('attachPtyAfterReload')});`,
-      )(invoke, [10, 20]) as (request: unknown) => Promise<unknown>;
+      )(invoke, [10, 20]) as (request: unknown, canRetry: () => boolean) => Promise<unknown>;
 
       const transient = vi.fn()
         .mockRejectedValueOnce("thread 'p' cleanup in progress")
         .mockRejectedValueOnce("thread 'p' already running")
         .mockResolvedValueOnce({ generation: 3 });
-      const settled = compile(transient)({ options: { threadId: 'p' } });
+      const settled = compile(transient)({ options: { threadId: 'p' } }, () => true);
       await vi.runAllTimersAsync();
       await expect(settled).resolves.toEqual({ generation: 3 });
       expect(transient).toHaveBeenCalledTimes(3);
 
+      let paneOpen = true;
+      const closed = vi.fn().mockRejectedValue("thread 'p' already running");
+      const cancelled = compile(closed)({}, () => paneOpen).catch((error: unknown) => error);
+      await Promise.resolve();
+      paneOpen = false;
+      await vi.runAllTimersAsync();
+      expect(await cancelled).toBe("thread 'p' already running");
+      expect(closed).toHaveBeenCalledTimes(1);
+
       const fatal = vi.fn().mockRejectedValue('tmux is unavailable');
-      await expect(compile(fatal)({})).rejects.toBe('tmux is unavailable');
+      await expect(compile(fatal)({}, () => true)).rejects.toBe('tmux is unavailable');
       expect(fatal).toHaveBeenCalledTimes(1);
 
       const stuck = vi.fn().mockRejectedValue("thread 'p' already running");
-      const bounded = compile(stuck)({}).catch((error: unknown) => error);
+      const bounded = compile(stuck)({}, () => true).catch((error: unknown) => error);
       await vi.runAllTimersAsync();
       await expect(bounded).resolves.toBe("thread 'p' already running");
       expect(stuck).toHaveBeenCalledTimes(3);
