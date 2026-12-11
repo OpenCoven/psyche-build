@@ -667,7 +667,7 @@ describe('Tauri Coven launch project scope', () => {
         renderBrowserTabs: () => { calls.push('renderBrowserTabs'); },
         syncProjectBrowser: () => { calls.push('syncProjectBrowser'); },
         loadAgentSkills: () => { calls.push('loadAgentSkills'); },
-        saveWorkspaceNow: () => { calls.push('saveWorkspaceNow'); },
+        saveWorkspaceNow: async () => { calls.push('saveWorkspaceNow'); },
         startCovenPolling: () => { calls.push('startCovenPolling'); },
         installAgentControlUi: () => undefined,
         paneMetricsPollTimer: 0,
@@ -762,7 +762,7 @@ describe('Tauri Coven launch project scope', () => {
     );
   });
 
-  it('boots with no project instead of presenting an unauthorized fallback root', async () => {
+  it.each([true, false])('boots with no project and preserves picker consent when the initial workspace save succeeds=%s', async (writable) => {
     const calls: string[] = [];
     const state = {
       env: {},
@@ -810,7 +810,10 @@ describe('Tauri Coven launch project scope', () => {
         renderBrowserTabs: () => { calls.push('renderBrowserTabs'); },
         syncProjectBrowser: () => { calls.push('syncProjectBrowser'); },
         loadAgentSkills: () => { calls.push('loadAgentSkills'); },
-        saveWorkspaceNow: () => { calls.push('saveWorkspaceNow'); },
+        saveWorkspaceNow: async () => {
+          calls.push('saveWorkspaceNow');
+          if (!writable) throw new Error('write denied');
+        },
         startCovenPolling: () => { calls.push('startCovenPolling'); },
         installAgentControlUi: () => undefined,
         paneMetricsPollTimer: 0,
