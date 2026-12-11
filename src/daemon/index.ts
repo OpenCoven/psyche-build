@@ -2,7 +2,7 @@ import { WebSocketServer, WebSocket } from 'ws';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import path from 'node:path';
 import { execFileSync, execSync } from 'node:child_process';
-import { readOrCreateToken, tokenFilePath } from './token.js';
+import { DaemonTokenFile, readOrCreateToken, rotateToken, tokenDigest, tokenFilePath } from './token.js';
 import { verifyLoopbackClient } from './loopbackOrigin.js';
 import {
   listPaneSurfaceBindings,
@@ -72,6 +72,8 @@ export interface DaemonOptions {
   port: number;
   projectRoot: string;
   printToken: boolean;
+  /** Replace the token, print the new one and exit. Every client must read it again. */
+  rotateToken: boolean;
   serverVersion: string;
   capabilityStrategies: readonly AgenticCapabilityStrategy[];
   /** Optional lane backend override for orchestration tasks. */
@@ -94,6 +96,15 @@ export const MAX_CLIENT_FRAME_BYTES = 1024 * 1024;
  * accumulate without bound.
  */
 export const AUTH_DEADLINE_MS = 10_000;
+
+/**
+ * How often every open connection is checked against the token file.
+ *
+ * A request is checked when it arrives, but pane output is pushed without one,
+ * so a connection that only listens is caught here. It is the longest a stream
+ * keeps running after its token is replaced.
+ */
+export const TOKEN_SWEEP_MS = 5_000;
 
 /**
  * Live attach streams allowed per connection.
@@ -209,12 +220,18 @@ export async function runDaemon(opts: Partial<DaemonOptions> = {}): Promise<void
     ],
   });
 
-  const token = await readOrCreateToken();
-
-  if (opts.printToken) {
-    process.stdout.write(token + '\n');
+  if (opts.rotateToken) {
+    process.stdout.write(await rotateToken() + '\n');
     return;
   }
+
+  // The only place a daemon creates a token: at start, when there is none.
+  if (opts.printToken) {
+    process.stdout.write(await readOrCreateToken() + '\n');
+    return;
+  }
+  await readOrCreateToken();
+  const tokens = new DaemonTokenFile();
 
   const sessionName = tmuxSessionNameForRoot(projectRoot);
   const tmux = new TmuxControl(sessionName);
@@ -413,22 +430,16 @@ export async function runDaemon(opts: Partial<DaemonOptions> = {}): Promise<void
   // eslint-disable-next-line no-console
   console.log(`control socket: ${controlEndpoint}`);
 
-  wss.on('connection', (ws, req) => {
-    const header = req.headers['authorization'];
-    const authedViaHeader = typeof header === 'string'
-      && header.startsWith('Bearer ')
-      && tokensMatch(token, header.slice('Bearer '.length));
-    const conn = new Connection(ws, {
-      token,
+  const loopback = serveLoopbackConnections(wss, {
+    tokens,
+    connection: {
       projectRoot: canonicalProjectRoot,
       serverVersion,
-      authedViaHeader,
       tmux,
       paneOutput,
       controlRuntime: host.runtime,
       ownerEpoch: host.epoch,
-    });
-    conn.bind();
+    },
   });
 
   const shutdown = (signal: string) => {
@@ -436,6 +447,7 @@ export async function runDaemon(opts: Partial<DaemonOptions> = {}): Promise<void
     console.log(`\npsyche daemon shutting down (${signal})`);
     process.off('SIGUSR2', handlePaneLifecycleSignal);
     uninstallPaneHooks();
+    loopback.stop();
     paneOutput.close();
     tmux.stop();
     wss.close();
@@ -454,11 +466,70 @@ export async function runDaemon(opts: Partial<DaemonOptions> = {}): Promise<void
   process.on('SIGTERM', () => shutdown('SIGTERM'));
 }
 
+/** Where a connection learns which token is current. */
+export interface LoopbackTokens {
+  /** Digest of the token that is valid now, or `null` when none is. */
+  currentDigest(): Buffer | null;
+}
+
+/**
+ * Accept the listener's connections and keep checking them against the token.
+ *
+ * The daemon holds no copy of the token. A connection is authenticated against
+ * whatever the token file holds at that moment, remembers a digest of the token
+ * it used, and is closed once the file no longer holds that token: at its next
+ * request, or at the sweep if it sends none.
+ */
+export function serveLoopbackConnections(
+  wss: Pick<WebSocketServer, 'on'>,
+  opts: {
+    tokens: LoopbackTokens;
+    connection: Omit<ConnectionDeps, 'tokens' | 'headerDigest'>;
+    sweepMs?: number;
+  },
+): { stop(): void } {
+  const connections = new Set<Connection>();
+
+  wss.on('connection', (ws: WebSocket, req: { headers: Record<string, string | string[] | undefined> }) => {
+    const header = req.headers['authorization'];
+    const headerDigest = typeof header === 'string' && header.startsWith('Bearer ')
+      ? matchToken(opts.tokens.currentDigest(), header.slice('Bearer '.length))
+      : null;
+    const conn = new Connection(ws, { ...opts.connection, tokens: opts.tokens, headerDigest });
+    connections.add(conn);
+    ws.on('close', () => connections.delete(conn));
+    conn.bind();
+  });
+
+  let usable = true;
+  const sweep = setInterval(() => {
+    const current = opts.tokens.currentDigest();
+    let closed = 0;
+    for (const conn of connections) {
+      if (!conn.enforceToken(current)) closed += 1;
+    }
+    if (closed > 0) {
+      // eslint-disable-next-line no-console
+      console.log(`[daemon] the token is no longer the one ${closed} connection(s) used: closed`);
+    }
+    if (usable && current === null) {
+      // eslint-disable-next-line no-console
+      console.error('[daemon] the token file cannot be used: no client can authenticate until it is restored or rotated');
+    }
+    usable = current !== null;
+  }, opts.sweepMs ?? TOKEN_SWEEP_MS);
+  // A timer must not be what keeps the process alive.
+  sweep.unref?.();
+
+  return { stop: () => clearInterval(sweep) };
+}
+
 export interface ConnectionDeps {
-  token: string;
+  tokens: LoopbackTokens;
   projectRoot: string;
   serverVersion: string;
-  authedViaHeader: boolean;
+  /** Digest of the token a `Bearer` header authenticated with, or `null` when `hello` is still owed. */
+  headerDigest: Buffer | null;
   tmux: TmuxControl;
   paneOutput: Pick<PaneOutputFanout, 'subscribe'>;
   /**
@@ -483,6 +554,10 @@ export interface ConnectionDeps {
  */
 export class Connection {
   private authed: boolean;
+  /** Digest of the token this connection authenticated with. */
+  private tokenDigest: Buffer | null;
+  /** Set once that token stopped being the current one. Nothing is sent or handled after it. */
+  private revoked = false;
   private workspaceSequence = 0;
   private activeStreams = new Map<StreamId, { paneId: string }>();
 
@@ -509,7 +584,32 @@ export class Connection {
     private ws: WebSocket,
     private deps: ConnectionDeps,
   ) {
-    this.authed = deps.authedViaHeader;
+    this.tokenDigest = deps.headerDigest;
+    this.authed = deps.headerDigest !== null;
+  }
+
+  /**
+   * Close this connection if the token it authenticated with is no longer the
+   * current one. Returns whether it may carry on.
+   *
+   * An unauthenticated connection is not this method's business: it has its
+   * own deadline.
+   */
+  enforceToken(current: Buffer | null = this.deps.tokens.currentDigest()): boolean {
+    if (this.revoked) return false;
+    if (!this.authed) return true;
+    if (current !== null && this.tokenDigest !== null && timingSafeEqual(current, this.tokenDigest)) return true;
+    this.send({
+      type: 'error',
+      code: 'token_rotated',
+      message: 'the daemon token was replaced: read it again and reconnect',
+    });
+    this.revoked = true;
+    this.activeStreams.clear();
+    this.streamLease.clear();
+    this.releaseOutputHandler();
+    this.ws.close(4401, 'token rotated');
+    return false;
   }
 
   bind(): void {
@@ -579,6 +679,7 @@ export class Connection {
   }
 
   private send(msg: ServerResponse): void {
+    if (this.revoked) return;
     try {
       this.ws.send(JSON.stringify(msg));
     } catch {
@@ -587,7 +688,7 @@ export class Connection {
   }
 
   private sendBinary(streamId: StreamId, payload: Buffer): void {
-    if (this.outputBackpressured) return;
+    if (this.outputBackpressured || this.revoked) return;
     const frame = encodeBinaryFrame(streamId, payload);
     if (this.ws.bufferedAmount + frame.length > MAX_CONNECTION_BUFFERED_BYTES) {
       this.outputBackpressured = true;
@@ -623,6 +724,10 @@ export class Connection {
   }
 
   private async onText(raw: string): Promise<void> {
+    // Checked before the frame is even parsed, and without yielding, so that
+    // frames are still handled in the order they arrived.
+    if (!this.enforceToken()) return;
+
     let msg: ClientRequest;
     try {
       msg = JSON.parse(raw) as ClientRequest;
@@ -633,7 +738,9 @@ export class Connection {
 
     if (!this.authed) {
       if (msg.type === 'hello') {
-        if (tokensMatch(this.deps.token, msg.token)) {
+        const digest = matchToken(this.deps.tokens.currentDigest(), msg.token);
+        if (digest !== null) {
+          this.tokenDigest = digest;
           this.authed = true;
           if (this.authTimer) {
             clearTimeout(this.authTimer);
@@ -1398,18 +1505,17 @@ function bridgeErrorLike(code: string, message: string): Error & { code: string 
 }
 
 /**
- * Constant-time daemon-token comparison.
+ * Constant-time daemon-token comparison, by digest.
  *
- * The token is 256 bits, so a timing oracle is not the practical break — but
- * `===` short-circuits on the first differing byte, and there is no reason to
- * hand out that signal when the fix is one call.
+ * Returns the digest the supplied token matched, for the connection to keep,
+ * or `null`. The token is 256 bits, so a timing oracle is not the practical
+ * break, but `===` short-circuits on the first differing byte, and there is no
+ * reason to hand out that signal. Digests are always the same length, so the
+ * comparison cannot throw and says nothing about the token's length either.
  */
-export function tokensMatch(expected: string, supplied: unknown): boolean {
-  if (typeof supplied !== 'string') return false;
-  const a = Buffer.from(expected, 'utf8');
-  const b = Buffer.from(supplied, 'utf8');
-  if (a.length !== b.length) return false;
-  return timingSafeEqual(a, b);
+export function matchToken(current: Buffer | null, supplied: unknown): Buffer | null {
+  if (current === null || typeof supplied !== 'string') return null;
+  return timingSafeEqual(current, tokenDigest(supplied)) ? current : null;
 }
 
 /**
@@ -1438,6 +1544,8 @@ export function parseDaemonArgs(argv: string[]): Partial<DaemonOptions> {
       opts.port = daemonPort(n);
     } else if (a === '--print-token') {
       opts.printToken = true;
+    } else if (a === '--rotate-token') {
+      opts.rotateToken = true;
     } else if (a === '--project-root' && argv[i + 1]) {
       opts.projectRoot = path.resolve(argv[++i]);
     }

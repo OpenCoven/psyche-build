@@ -8,9 +8,10 @@ import {
   Connection,
   MAX_STREAMS_PER_CONNECTION,
   MAX_CONNECTION_BUFFERED_BYTES,
-  tokensMatch,
+  matchToken,
   type ConnectionDeps,
 } from '../../src/daemon/index.js';
+import { tokenDigest } from '../../src/daemon/token.js';
 import { PaneOutputFanout } from '../../src/daemon/paneOutputFanout.js';
 import { TmuxControl } from '../../src/services/tmuxControl.js';
 import { AgenticCapabilityRouter } from '../../src/orchestration/capabilityRouter.js';
@@ -118,10 +119,10 @@ async function buildConnection(
       journal: createMemoryJournal(),
     }));
   const deps: ConnectionDeps = {
-    token: TOKEN,
+    tokens: { currentDigest: () => tokenDigest(TOKEN) },
     projectRoot,
     serverVersion: 'test',
-    authedViaHeader: opts.authed ?? true,
+    headerDigest: (opts.authed ?? true) ? tokenDigest(TOKEN) : null,
     tmux,
     paneOutput: opts.paneOutput ?? new PaneOutputFanout(tmux),
     workspaceProvider: opts.workspaceProvider,
@@ -132,7 +133,7 @@ async function buildConnection(
   conn.bind();
   // Header-authenticated connections are welcomed on bind. Drop that frame so
   // each test reads ws.sent[0] as the reply to the request it made.
-  if (deps.authedViaHeader) {
+  if (deps.headerDigest) {
     expect(ws.sent).toEqual([{ type: 'welcome', protocol: 0, serverVersion: 'test' }]);
     ws.sent.length = 0;
   }
@@ -181,17 +182,24 @@ async function request(ws: FakeSocket, msg: unknown): Promise<void> {
 }
 
 describe('daemon token comparison', () => {
-  it('accepts the exact token and nothing else', () => {
-    expect(tokensMatch(TOKEN, TOKEN)).toBe(true);
-    expect(tokensMatch(TOKEN, TOKEN.slice(0, -1) + 'b')).toBe(false);
+  const current = tokenDigest(TOKEN);
+
+  it('accepts the exact token and nothing else, and returns the digest it matched', () => {
+    expect(matchToken(current, TOKEN)).toBe(current);
+    expect(matchToken(current, TOKEN.slice(0, -1) + 'b')).toBeNull();
   });
 
-  it('returns false rather than throwing on length mismatch or non-strings', () => {
-    // timingSafeEqual throws when the buffers differ in length.
-    expect(tokensMatch(TOKEN, '')).toBe(false);
-    expect(tokensMatch(TOKEN, TOKEN + 'extra')).toBe(false);
-    expect(tokensMatch(TOKEN, undefined)).toBe(false);
-    expect(tokensMatch(TOKEN, 42)).toBe(false);
+  it('returns null rather than throwing on length mismatch or non-strings', () => {
+    expect(matchToken(current, '')).toBeNull();
+    expect(matchToken(current, TOKEN + 'extra')).toBeNull();
+    expect(matchToken(current, undefined)).toBeNull();
+    expect(matchToken(current, 42)).toBeNull();
+  });
+
+  it('matches nothing while there is no usable token', () => {
+    expect(matchToken(null, TOKEN)).toBeNull();
+    expect(matchToken(null, '')).toBeNull();
+    expect(matchToken(null, undefined)).toBeNull();
   });
 });
 

@@ -1,6 +1,6 @@
-import { randomBytes } from 'node:crypto';
-import { constants as fsConstants, type Stats } from 'node:fs';
-import { link, lstat, mkdir, open, rm, stat } from 'node:fs/promises';
+import { createHash, randomBytes } from 'node:crypto';
+import { closeSync, constants, fstatSync, openSync, readSync, statSync, type BigIntStats, type Stats } from 'node:fs';
+import { link, lstat, mkdir, open, rename, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { psycheUserConfigDirectory } from '../control/credentialPaths.js';
 
@@ -11,7 +11,7 @@ const MIN_TOKEN_LENGTH = 32;
  * A token file this daemon writes is 65 bytes. A file over this limit is
  * refused, after reading at most one byte past it.
  */
-const MAX_TOKEN_FILE_BYTES = 4_096;
+const MAX_TOKEN_FILE_BYTES = 4096;
 const CREATE_ATTEMPTS = 3;
 /**
  * Opening a FIFO that has no writer waits for one, forever. Without blocking,
@@ -20,9 +20,9 @@ const CREATE_ATTEMPTS = 3;
  * controlling terminal. Regular files read the same with both. Neither flag
  * exists on Windows, where Node leaves them undefined.
  */
-const READ_FLAGS = fsConstants.O_RDONLY
-  | (fsConstants.O_NONBLOCK ?? 0)
-  | (fsConstants.O_NOCTTY ?? 0);
+const READ_FLAGS = constants.O_RDONLY
+  | (constants.O_NONBLOCK ?? 0)
+  | (constants.O_NOCTTY ?? 0);
 
 export const DAEMON_TOKEN_INVALID_MESSAGE =
   'Invalid daemon token: the token file is too short to be a token and was left as it is. '
@@ -39,6 +39,13 @@ export const DAEMON_TOKEN_NOT_A_FILE_MESSAGE =
 export const DAEMON_TOKEN_DANGLING_LINK_MESSAGE =
   'Could not read the daemon token: the token file is a symbolic link that points at nothing, and was left as it is. '
   + 'Restore what it points at, or delete the link to create a new token.';
+
+export const DAEMON_TOKEN_LINK_MESSAGE =
+  'Could not rotate the daemon token: the token file is a symbolic link, and nothing is written through a link. '
+  + 'Put the file itself there, or delete the link, then rotate again.';
+
+export const DAEMON_TOKEN_ROTATE_NOT_A_FILE_MESSAGE =
+  'Could not rotate the daemon token: what is under the token file\'s name is not a file, and was left as it is.';
 
 function errnoName(error: unknown): string {
   const code = (error as { code?: unknown } | null)?.code;
@@ -126,18 +133,9 @@ async function readTokenFile(): Promise<string> {
  */
 async function createToken(): Promise<string | null> {
   const token = randomBytes(32).toString('hex');
-  const temporary = `${TOKEN_FILE}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
+  const temporary = temporaryName();
   try {
-    await mkdir(TOKEN_DIR, { recursive: true, mode: 0o700 });
-    // Flushed before it is linked: a power loss must not leave an empty file
-    // under the token's name, which would then need deleting by hand.
-    const handle = await open(temporary, 'wx', 0o600);
-    try {
-      await handle.writeFile(token + '\n');
-      await handle.sync();
-    } finally {
-      await handle.close();
-    }
+    await writeTemporary(temporary, token);
     try {
       await link(temporary, TOKEN_FILE);
     } catch (error) {
@@ -149,6 +147,154 @@ async function createToken(): Promise<string | null> {
     throw new Error(`Could not create the daemon token (${errnoName(error)})`);
   } finally {
     await rm(temporary, { force: true }).catch(() => undefined);
+  }
+}
+
+function temporaryName(): string {
+  return `${TOKEN_FILE}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
+}
+
+/**
+ * Flushed before it is given the token's name: a power loss must not leave an
+ * empty file there, which would then need deleting by hand.
+ */
+async function writeTemporary(temporary: string, token: string): Promise<void> {
+  await mkdir(TOKEN_DIR, { recursive: true, mode: 0o700 });
+  const handle = await open(temporary, 'wx', 0o600);
+  try {
+    await handle.writeFile(token + '\n');
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+}
+
+/**
+ * Replace the token with a new one and return it. The person who runs this is
+ * asking for every client to be locked out until it reads the file again.
+ *
+ * The new token is renamed over the old one, so there is never a moment with
+ * two valid tokens, or with half a file. Whatever goes wrong, the old file is
+ * left exactly as it was:
+ *
+ * - a symbolic link is refused, so nothing is written through one;
+ * - a file that cannot be read is refused, as starting the daemon refuses it;
+ * - a file too short to be a token is replaced, because running this command
+ *   is the user acting on it.
+ *
+ * Errors name no path.
+ */
+export async function rotateToken(): Promise<string> {
+  const entry = await lstat(TOKEN_FILE).catch((error) => {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw rotateFailure(error);
+  });
+  if (entry?.isSymbolicLink()) throw new Error(DAEMON_TOKEN_LINK_MESSAGE);
+  if (entry && !entry.isFile()) throw new Error(DAEMON_TOKEN_ROTATE_NOT_A_FILE_MESSAGE);
+  if (entry) {
+    try {
+      // Opened, not read: what it holds does not matter, being able to does.
+      const handle = await open(TOKEN_FILE, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+      await handle.close();
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw rotateFailure(error);
+    }
+  }
+
+  const token = randomBytes(32).toString('hex');
+  const temporary = temporaryName();
+  try {
+    await writeTemporary(temporary, token);
+    await rename(temporary, TOKEN_FILE);
+  } catch (error) {
+    throw rotateFailure(error);
+  } finally {
+    await rm(temporary, { force: true }).catch(() => undefined);
+  }
+  await flushDirectory();
+  return token;
+}
+
+function rotateFailure(error: unknown): Error {
+  return new Error(`Could not rotate the daemon token (${errnoName(error)})`);
+}
+
+/** So that a power loss does not bring the old token back. Not every platform can. */
+async function flushDirectory(): Promise<void> {
+  const handle = await open(TOKEN_DIR, constants.O_RDONLY).catch(() => null);
+  if (!handle) return;
+  try {
+    await handle.sync();
+  } catch {
+    // The rename has happened and the new token is the only one that works.
+  } finally {
+    await handle.close().catch(() => undefined);
+  }
+}
+
+/**
+ * What a token is compared by. Hashed over UTF-16 code units, so two tokens
+ * that differ only in an unpaired surrogate do not hash alike.
+ */
+export function tokenDigest(token: string): Buffer {
+  return createHash('sha256').update(Buffer.from(token, 'utf16le')).digest();
+}
+
+function identityOf(info: BigIntStats): string {
+  return `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
+}
+
+/**
+ * The token file as a running daemon sees it: read again whenever the file
+ * changes, and never written.
+ *
+ * `currentDigest` is synchronous on purpose. It runs before every request, and
+ * a check that yielded would let two frames from one connection overtake each
+ * other. Its usual cost is one `stat`: the content is read only when the file's
+ * identity (device, inode, size, change times) is not the one last seen.
+ *
+ * A file that is missing, unreadable, not a file, or too short to be a token
+ * gives `null`, and with `null` nothing authenticates. Creating a token here
+ * would hand a new credential to whoever deleted the old one.
+ */
+export class DaemonTokenFile {
+  private seen: { identity: string; digest: Buffer | null } | null = null;
+
+  /** Digest of the token the file holds now, or `null` when it holds none that can be used. */
+  currentDigest(): Buffer | null {
+    let descriptor: number | undefined;
+    try {
+      const named = statSync(TOKEN_FILE, { bigint: true, throwIfNoEntry: false });
+      if (!named?.isFile()) return this.forget();
+      if (this.seen?.identity === identityOf(named)) return this.seen.digest;
+
+      // One descriptor for the identity and the content, so they are one file's.
+      descriptor = openSync(TOKEN_FILE, READ_FLAGS);
+      const before = fstatSync(descriptor, { bigint: true });
+      if (!before.isFile()) return this.forget();
+      let digest: Buffer | null = null;
+      if (before.size <= BigInt(MAX_TOKEN_FILE_BYTES)) {
+        const buffer = Buffer.alloc(MAX_TOKEN_FILE_BYTES + 1);
+        const length = readSync(descriptor, buffer, 0, buffer.length, 0);
+        const token = buffer.subarray(0, length).toString('utf8').trim();
+        if (length <= MAX_TOKEN_FILE_BYTES && token.length >= MIN_TOKEN_LENGTH) digest = tokenDigest(token);
+      }
+      // Written to while it was being read: not trusted, and read again next time.
+      if (identityOf(fstatSync(descriptor, { bigint: true })) !== identityOf(before)) return this.forget();
+      this.seen = { identity: identityOf(before), digest };
+      return digest;
+    } catch {
+      return this.forget();
+    } finally {
+      if (descriptor !== undefined) {
+        try { closeSync(descriptor); } catch { /* nothing to do */ }
+      }
+    }
+  }
+
+  private forget(): null {
+    this.seen = null;
+    return null;
   }
 }
 
