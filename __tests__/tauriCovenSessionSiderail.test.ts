@@ -758,6 +758,9 @@ function createRenderer(options: {
     extractFunctionSource(mainJs, 'browserPaneIsClosing'),
     extractFunctionSource(mainJs, 'findFocusableThread'),
     extractFunctionSource(mainJs, 'focusThreadFromSidebar'),
+    // Tree motion is exercised in tauriBranchedTree.test.ts.
+    'function captureSessionTreeMotion() { return null; }',
+    'function settleSessionTreeMotion() {}',
     extractFunctionSource(mainJs, 'renderSessionList'),
   ];
   const harness = Function(
