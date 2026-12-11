@@ -452,7 +452,7 @@ class Psyche {
 
         sendTmuxShellCommand(this.sessionName, psycheCommand, 'inherit');
       }
-      execSync(`tmux attach-session -t ${this.sessionName}`, { stdio: 'inherit' });
+      spawnSync('tmux', ['attach-session', '-t', this.sessionName], { stdio: 'inherit' });
       return;
     }
 
