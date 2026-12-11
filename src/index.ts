@@ -431,7 +431,7 @@ class Psyche {
         // Batch all session configuration commands into a single tmux call for faster startup
         // This reduces 5 process spawns to 1, significantly improving startup time
         this.applySessionPaneBorderOptions(this.sessionName, 'inherit');
-        execSync(`tmux select-pane -t ${this.sessionName} -T "psyche"`, { stdio: 'inherit' });
+        spawnSync('tmux', ['select-pane', '-t', this.sessionName, '-T', 'psyche'], { stdio: 'inherit' });
         // Send psyche command to the new session (use dev command if in dev mode)
         // Determine the psyche command to use
         let psycheCommand: string;
