@@ -280,7 +280,7 @@ describe('Tauri footer status bar shell', () => {
       /\.titlebar\s*\{[^}]*grid-template-columns:\s*var\(--sidebar-w\)\s+minmax\(0,\s*1fr\);/s
     );
     expect(stylesCss).toMatch(
-      /\.app\[data-sidebar="collapsed"\]\s+\.titlebar\s*\{[^}]*grid-template-columns:\s*var\(--mini-rail-w\)\s+minmax\(0,\s*1fr\);/s
+      /\.app\[data-sidebar="collapsed"\]\s+\.titlebar\s*\{[^}]*grid-template-columns:\s*0\s+minmax\(0,\s*1fr\);/s
     );
     expect(stylesCss).toMatch(
       /\.app\s*\{[^}]*grid-template-rows:\s*var\(--titlebar-h\)\s+minmax\(0,\s*1fr\)\s+auto\s+auto\s+auto;/s
