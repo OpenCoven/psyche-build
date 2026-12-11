@@ -118,18 +118,24 @@ describe('bridge security documentation truthfulness', () => {
     // #506 item 12.
     assert.match(security, /### 12\. A replaced token stops working, for open connections too/);
     assert.match(security, /`psyche daemon --rotate-token` replaces the token/);
-    assert.match(security, /there is no period in which both work/);
+    assert.match(security, /there is no period in which both work for a new\s+connection/);
+    assert.match(security, /\*\*The command prints the new token `ROTATE_SETTLE_MS` \(6 s\) later, not at\s+once\.\*\*/);
+    assert.match(security, /\*\*A daemon started by an older build still holds the old token\.\*\*/);
+    assert.match(security, /a request of its that is still running submits no\s+further control command/);
+    assert.match(security, /\| Larger than 4096 bytes \| `Invalid daemon token: the token file is far larger than a token`/);
     assert.match(security, /is sent `error` with code\s+`token_rotated` and closed with code 4401/);
     assert.match(security, /every `TOKEN_SWEEP_MS` \(5 s\), for every open connection/);
-    assert.match(security, /\*\*While it runs, the daemon never creates a token\.\*\*/);
+    assert.match(security, /\*\*While it serves, the daemon never creates a token\.\*\*/);
     assert.match(security, /\| A symbolic link, whatever it points at \| `Could not rotate the daemon token: the token file is a symbolic link`; nothing is written through the link and the link is not replaced \|/);
-    assert.match(security, /Up to 5 s of pane output can reach a connection that only listens/);
+    assert.match(security, /up to 5 s of pane output, workspace changes, and the reply to a\s+request that finishes in that time/);
     assert.match(security, /It is no defence against code running as the same user/);
     assert.match(security, /Rotation is not scheduled and does not happen on its own/);
     // The numbers the document states are the ones the daemon uses.
     const daemon = readFileSync(new URL('../src/daemon/index.ts', import.meta.url), 'utf8');
     const token = readFileSync(new URL('../src/daemon/token.ts', import.meta.url), 'utf8');
     assert.match(daemon, /export const TOKEN_SWEEP_MS = 5_000;/);
+    assert.match(daemon, /export const ROTATE_SETTLE_MS = TOKEN_SWEEP_MS \+ 1_000;/);
+    assert.match(token, /const UNSETTLED_NS = 2_000_000_000n;/);
     assert.match(daemon, /code: 'token_rotated',/);
     assert.match(daemon, /this\.ws\.close\(4401, 'token rotated'\);/);
     assert.match(token, /const MAX_TOKEN_FILE_BYTES = 4096;/);

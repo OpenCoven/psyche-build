@@ -592,6 +592,7 @@ that is not there is the only thing read as "no token yet":
 | Absent | A token is created, once, by an exclusive hard link |
 | Cannot be read | `Could not read the daemon token`, with the errno name; the daemon does not start |
 | Empty, blank or shorter than 32 characters | `Invalid daemon token`; the daemon does not start and the file is left as it is |
+| Larger than 4096 bytes | `Invalid daemon token: the token file is far larger than a token`; the daemon does not start and the file is left as it is |
 | A symbolic link that points at nothing | `Could not read the daemon token: the token file is a symbolic link that points at nothing`; nothing is written through the link |
 | Cannot be created | `Could not create the daemon token`, with the errno name |
 
@@ -668,19 +669,26 @@ the file and restart every daemon. The owner approved the design for this rule
 on #506.
 
 **`psyche daemon --rotate-token` replaces the token.** It writes a new 256-bit
-token under a temporary name, flushes it, renames it over
-`~/.config/psyche/token` and prints it. The old token is invalid from the
-rename: there is no period in which both work. The file's format does not
-change, so an older build reads a rotated token like any other. `rotateToken`
-is in `src/daemon/token.ts`.
+token under a temporary name, flushes it and renames it over
+`~/.config/psyche/token`. From the rename, a daemon of this build authenticates
+nobody with the old token: there is no period in which both work for a new
+connection. The file's format does not change, so an older build reads a
+rotated token like any other. `rotateToken` is in `src/daemon/token.ts`.
+
+**The command prints the new token `ROTATE_SETTLE_MS` (6 s) later, not at
+once.** It may be run in a pane that a holder of the old token is watching,
+and what a terminal shows is sent to that pane's watchers. Six seconds is one
+sweep (below) and a margin, by which time a running daemon has closed them.
+While it waits the command says so on its error output, with no token in what
+it says. No flag shortens the wait.
 
 | State of the token file | `--rotate-token` |
 |---|---|
 | Valid | Replaced |
 | Absent | Created, with its directory |
-| Empty, blank or shorter than 32 characters | Replaced. Starting the daemon leaves such a file alone until the user acts, and running this command is the user acting |
+| Empty, blank, shorter than 32 characters or larger than 4096 bytes | Replaced. Starting the daemon leaves such a file alone until the user acts, and running this command is the user acting |
 | Cannot be read | `Could not rotate the daemon token`, with the errno name; the file is left as it is |
-| Cannot be replaced (the write or the rename fails) | The same message; the old token stays valid and no temporary file is left |
+| Cannot be replaced (the write or the rename fails) | The same message; the old token stays valid, and the temporary file is removed before the command returns |
 | A symbolic link, whatever it points at | `Could not rotate the daemon token: the token file is a symbolic link`; nothing is written through the link and the link is not replaced |
 | A directory, or anything else that is not a file | `Could not rotate the daemon token: what is under the token file's name is not a file`; left as it is |
 
@@ -688,7 +696,9 @@ When a rotation fails, nothing is printed.
 
 **A running daemon holds no copy of the token.** `DaemonTokenFile` reads the
 file whenever its identity (device, inode, size and change times) is not the
-one last seen, and otherwise answers from a digest it kept. A connection is
+one last seen, and whenever it was last read within two seconds of its last
+change, because some file systems keep times only to the second. Otherwise it
+answers from a digest it kept. A connection is
 authenticated against what the file holds at that moment, in `hello` or in a
 `Bearer` header, and remembers the digest of the token it used.
 `serveLoopbackConnections` (`src/daemon/index.ts`) then compares that digest
@@ -699,14 +709,17 @@ with the file's:
   is pushed without a request.
 
 A connection whose token is no longer the file's is sent `error` with code
-`token_rotated` and closed with code 4401. After that it is sent nothing: no
-pane output, and no reply to a request that was already being handled. What it
-sends is not handled.
+`token_rotated` and closed with code 4401. From that moment it is sent
+nothing: no pane output, and no reply to a request still being handled. What
+it sends is not handled, a request of its that is still running submits no
+further control command, and an attach that was still being looked up starts
+no stream.
 
-**While it runs, the daemon never creates a token.** If the file is missing,
+**While it serves, the daemon never creates a token.** If the file is missing,
 unreadable, not a file, larger than 4096 bytes or shorter than a token, no
 connection authenticates, and open ones are closed as above. A token is
-created only when a daemon starts and there is none, or by the rotate command.
+created only when `psyche daemon` is run and there is none, to serve or with
+`--print-token`, or by the rotate command.
 So deleting the file closes every connection within 5 s and keeps clients out
 until the file is restored, a daemon is started, or the token is rotated. When
 the file is usable again the running daemon accepts it without a restart.
@@ -716,18 +729,31 @@ identity, so there is nothing narrower to revoke.
 
 What this rule costs, and what it does not do:
 
+- **A daemon started by an older build still holds the old token.** It read
+  the token once, when it started, and it accepts the old token and refuses
+  the new one until it is restarted. That includes the detached daemon
+  `psyche mcp` starts. Restart every daemon that predates this rule when the
+  token is rotated; until then the old token is not dead, and a watcher of one
+  of that daemon's panes can still be shown the new token.
 - After a rotation every client of the loopback WebSocket, in every project of
   this user, is disconnected within 5 s and must read the file again and
   reconnect. Nothing reconnects for it.
-- Up to 5 s of pane output can reach a connection that only listens after its
-  token was replaced. A request from it is refused at once.
-- A request that was already being handled when the token was replaced still
-  takes effect. Only its reply is withheld.
+- Until a connection is closed for this, it is sent what it would have been
+  sent: up to 5 s of pane output, workspace changes, and the reply to a
+  request that finishes in that time. A request it sends in that time is
+  refused at once.
+- A control command that was already submitted when the token was replaced
+  still takes effect. No further one is submitted for that request.
+- A peer that does not answer the close keeps its TCP connection for up to
+  30 s more, which is the WebSocket library's close timeout. Nothing is sent
+  to it or handled from it in that time.
 - The check is against the file as it is when the check runs. A `hello` that
   is checked just before a rotation lands is accepted, and that connection is
   closed at its next frame or the next sweep.
+- The wait before the token is printed assumes a daemon that is running and
+  responsive. One that is stalled for longer than the wait has not swept yet.
 - Two rotations at once leave one whole token, the later one. The other
-  command has printed a token that no longer works; `--print-token` shows the
+  command prints a token that no longer works; `--print-token` shows the
   current one.
 - Rotation is not scheduled and does not happen on its own. A person runs the
   command.
@@ -742,11 +768,26 @@ What this rule costs, and what it does not do:
 - The directory is flushed after the rename where the platform allows it. If
   that flush fails, a power loss in the next moments can bring the old token
   back.
-- A daemon that cannot read the file says so once on its error output, and
-  again each time the file goes from usable to unusable. A client is told only
-  `unauthorized`.
-- The daemon checks the file with one synchronous `stat` per frame and per
-  sweep, so that frames from one connection stay in order.
+- A command that is killed while it rotates can leave a `*.tmp` file beside
+  the token, as creating one can.
+- A daemon that cannot use the file says so once on its error output, and
+  again each time the file goes from usable to unusable. A client that tries
+  to authenticate is told only `unauthorized`. An open connection is told
+  `token_rotated`, in the same words, also when the file was deleted or made
+  unreadable and not replaced.
+- The daemon checks the file synchronously, so that frames from one connection
+  stay in order: at least one `stat` per frame and per sweep, and an open and
+  a read when the file has changed or has only just changed. If the home
+  directory is on a file system that stalls, the daemon stalls with it,
+  control socket included.
+- The two-second rule covers a file system that keeps times to the second.
+  One that keeps them more coarsely, or a clock set back between two writes,
+  can still hide a rewrite of the same size made in place. `--rotate-token`
+  replaces the file, which changes its inode, so it does not depend on this.
+- A failed `psyche daemon --rotate-token` or `--print-token` ends with the
+  message and Node's stack trace on the error output of the terminal it was
+  run in. The message names no path; the trace names where the product is
+  installed.
 
 ## Config integrity
 

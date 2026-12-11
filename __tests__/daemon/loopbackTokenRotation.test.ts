@@ -11,6 +11,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 import {
   Connection,
   parseDaemonArgs,
+  ROTATE_SETTLE_MS,
   runDaemon,
   serveLoopbackConnections,
   TOKEN_SWEEP_MS,
@@ -22,6 +23,7 @@ import {
   DAEMON_TOKEN_INVALID_MESSAGE,
   DAEMON_TOKEN_LINK_MESSAGE,
   DAEMON_TOKEN_NOT_A_FILE_MESSAGE,
+  DAEMON_TOKEN_TOO_LARGE_MESSAGE,
   DaemonTokenFile,
   readOrCreateToken,
   rotateToken,
@@ -42,11 +44,18 @@ import { TmuxControl } from '../../src/services/tmuxControl.js';
 const posix = process.platform !== 'win32';
 const notRoot = process.getuid?.() !== 0;
 const HEX_TOKEN = /^[0-9a-f]{64}$/;
+/**
+ * `panes.attach` asks the real tmux for the pane's contents. The id is one no
+ * server will have, so a developer's own session is never read.
+ */
+const PANE = '%918273645546';
 
 /** Faults a test can put in the way of the token module's file calls. */
 const faults = vi.hoisted(() => ({
   rename: null as null | ((from: string, to: string) => void),
   open: null as null | ((file: string, flags: unknown) => void),
+  /** Synchronous reads of a file's content, which is how the running daemon reads the token. */
+  syncReads: 0,
 }));
 
 const home = await vi.hoisted(async () => {
@@ -60,6 +69,15 @@ vi.mock('../../src/control/credentialPaths.js', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../src/control/credentialPaths.js')>(),
   psycheUserConfigDirectory: () => `${home}/.config/psyche`,
 }));
+
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  const patched = {
+    ...actual,
+    readSync: (...args: unknown[]) => { faults.syncReads += 1; return (actual.readSync as (...a: unknown[]) => number)(...args); },
+  };
+  return { ...patched, default: patched };
+});
 
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
@@ -143,6 +161,21 @@ describe.skipIf(!posix)('rotating the loopback daemon token', () => {
     expect(rotated).toMatch(HEX_TOKEN);
     expect(await readOrCreateToken()).toBe(rotated);
     expect(await leftBehind()).toEqual([]);
+  });
+
+  it('replaces a token file far larger than a token, which starting the daemon refuses', async () => {
+    await mkdir(tokenDirectory, { recursive: true });
+    const padded = 'd'.repeat(64) + '\n'.repeat(5000);
+    await writeFile(tokenFile, padded, { mode: 0o600 });
+    await expect(readOrCreateToken()).rejects.toThrow(DAEMON_TOKEN_TOO_LARGE_MESSAGE);
+    expect(DAEMON_TOKEN_TOO_LARGE_MESSAGE).not.toContain(home);
+    expect(await readFile(tokenFile, 'utf8')).toBe(padded);
+    // What a daemon would not start with, a running daemon does not accept either.
+    expect(new DaemonTokenFile().currentDigest()).toBeNull();
+
+    const rotated = await rotateToken();
+
+    expect(await readOrCreateToken()).toBe(rotated);
   });
 
   it.skipIf(!notRoot)('leaves a token file it cannot read as it is', async () => {
@@ -306,6 +339,34 @@ describe.skipIf(!posix)('the token file as a running daemon sees it', () => {
     expect(tokens.currentDigest()?.equals(tokenDigest('b'.repeat(64)))).toBe(true);
   });
 
+  it('reads a file again while it has only just changed, and from its memory once it has settled', async () => {
+    let now = BigInt(Date.now()) * 1_000_000n;
+    const tokens = new DaemonTokenFile(() => now);
+    await writeToken('a'.repeat(64));
+
+    // Just written: some file systems keep times to the second, so an equal
+    // identity is not yet proof of equal content.
+    faults.syncReads = 0;
+    tokens.currentDigest();
+    tokens.currentDigest();
+    tokens.currentDigest();
+    expect(faults.syncReads).toBe(3);
+
+    // Read once more, well after the last change: from here the identity is enough.
+    now += 3_000_000_000n;
+    faults.syncReads = 0;
+    expect(tokens.currentDigest()?.equals(tokenDigest('a'.repeat(64)))).toBe(true);
+    tokens.currentDigest();
+    tokens.currentDigest();
+    expect(faults.syncReads).toBe(1);
+
+    // A change is still seen at once.
+    await writeFile(tokenFile, 'b'.repeat(64) + '\n');
+    faults.syncReads = 0;
+    expect(tokens.currentDigest()?.equals(tokenDigest('b'.repeat(64)))).toBe(true);
+    expect(faults.syncReads).toBe(1);
+  });
+
   it('distinguishes tokens that differ only in an unpaired surrogate', () => {
     const base = 'c'.repeat(40);
     expect(tokenDigest(base + '\ud800').equals(tokenDigest(base + '\ud801'))).toBe(false);
@@ -360,7 +421,7 @@ describe.skipIf(!posix)('a running loopback daemon and its token file', () => {
     await mkdir(path.join(root, '.psyche'), { recursive: true });
     await writeFile(
       path.join(root, '.psyche', 'psyche.config.json'),
-      JSON.stringify({ panes: [{ id: 'psyche-1', paneId: '%3' }] }),
+      JSON.stringify({ panes: [{ id: 'psyche-1', paneId: PANE }] }),
     );
     const tmux = new QuietTmux('psyche-rotate-test');
     const paneOutput = new PaneOutputFanout(tmux);
@@ -476,41 +537,76 @@ describe.skipIf(!posix)('a running loopback daemon and its token file', () => {
     const before = await readOrCreateToken();
     const { port, tmux } = await listener();
     const client = await hello(port, before);
-    await exchange(client, { type: 'panes.attach', requestId: 'r1', id: '%3' });
+    await exchange(client, { type: 'panes.attach', requestId: 'r1', id: PANE });
     expect(client.frames.at(-1)).toMatchObject({ type: 'panes.attach.result' });
-    client.binary.length = 0;
-    tmux.emit('output', '%3', Buffer.from('before rotation'));
+    expect(client.binary).toEqual([]);
+    tmux.emit('output', PANE, Buffer.from('before rotation'));
     await waitFor(() => client.binary.length === 1, 'pane output before the rotation');
-    expect(tmux.listenerCount('output')).toBe(1);
 
     await rotateToken();
 
     expect(await client.closed).toMatchObject({ code: 4401, reason: 'token rotated' });
     expect(client.frames.at(-1)).toMatchObject({ type: 'error', code: 'token_rotated' });
-    tmux.emit('output', '%3', Buffer.from('after rotation'));
+    tmux.emit('output', PANE, Buffer.from('after rotation'));
     await pause(SWEEP_MS * 2);
     expect(client.binary).toHaveLength(1);
   });
 
-  it('sends nothing more to a connection once its token is rotated, not even a reply already owed', async () => {
+  it('says once that connections were closed, and once that the file cannot be used', async () => {
     const before = await readOrCreateToken();
-    let release: (() => void) | undefined;
-    const held = new Promise<void>((resolve) => { release = resolve; });
-    let asked = 0;
-    const { port } = await listener({
-      workspaceProvider: async () => { asked += 1; await held; return WORKSPACE as never; },
-    });
-    const client = await hello(port, before);
-    client.frames.length = 0;
-    client.socket.send(JSON.stringify({ type: 'workspace.snapshot', requestId: 'slow' }));
-    await waitFor(() => asked === 1, 'the slow request to start');
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    cleanups.push(() => { log.mockRestore(); error.mockRestore(); });
+    const { port } = await listener();
+    const one = await hello(port, before);
+    const two = await hello(port, before);
 
-    await rotateToken();
-    expect(await client.closed).toMatchObject({ code: 4401 });
-    release?.();
-    await pause(SWEEP_MS * 2);
+    await rm(tokenFile);
+    await one.closed;
+    await two.closed;
+    await pause(SWEEP_MS * 5);
 
-    expect(client.frames).toEqual([expect.objectContaining({ type: 'error', code: 'token_rotated' })]);
+    expect(log.mock.calls.map((call) => String(call[0])).filter((line) => line.includes('connection(s)'))).toEqual([
+      '[daemon] the token is no longer the one 2 connection(s) used: closed',
+    ]);
+    const unusable = error.mock.calls.map((call) => String(call[0])).filter((line) => line.includes('token file'));
+    expect(unusable).toEqual([
+      '[daemon] the token file cannot be used: no client can authenticate until it is restored or rotated',
+    ]);
+    expect(unusable.join('')).not.toContain(home);
+
+    // Usable again, then unusable again: said a second time.
+    await writeToken(before);
+    await pause(SWEEP_MS * 3);
+    await rm(tokenFile);
+    await pause(SWEEP_MS * 5);
+    expect(error.mock.calls.map((call) => String(call[0])).filter((line) => line.includes('token file'))).toHaveLength(2);
+  });
+
+  it('prints the new token only once a connection that used the old one is closed', async () => {
+    // The command may be run in a pane that the holder of the old token is watching.
+    const before = await readOrCreateToken();
+    const { port, tmux } = await listener();
+    const watcher = await hello(port, before);
+    await exchange(watcher, { type: 'panes.attach', requestId: 'r1', id: PANE });
+    let closedWhenPrinted: boolean | null = null;
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation((() => true) as never);
+    const stdout = vi.spyOn(process.stdout, 'write').mockImplementation(((chunk: unknown) => {
+      closedWhenPrinted = watcher.isClosed();
+      // What the terminal shows is what the pane's watchers are sent.
+      tmux.emit('output', PANE, Buffer.from(String(chunk)));
+      return true;
+    }) as never);
+    cleanups.push(() => { stdout.mockRestore(); stderr.mockRestore(); });
+
+    await runDaemon({ rotateToken: true, rotateSettleMs: 1000, projectRoot: home });
+
+    stdout.mockRestore();
+    stderr.mockRestore();
+    const rotated = (await readFile(tokenFile, 'utf8')).trim();
+    expect(closedWhenPrinted).toBe(true);
+    expect(Buffer.concat(watcher.binary).toString('utf8')).not.toContain(rotated);
+    expect(await watcher.closed).toMatchObject({ code: 4401, reason: 'token rotated' });
   });
 
   it('accepts only the new token after a restart', async () => {
@@ -541,16 +637,26 @@ describe.skipIf(!posix)('a running loopback daemon and its token file', () => {
     expect(welcomed(await hello(two.port, rotated))).toBe(true);
   });
 
-  it('never lets a hello that races a rotation keep working with the old token', async () => {
+  it('never serves a request under the old token, whichever of hello and rotation is checked first', async () => {
     let current = await readOrCreateToken();
+    // A sweep that never comes: only the checks made on frames are at work.
     const { port, served } = await listener({ sweepMs: 60 * 60 * 1000 });
+    const seen = { welcomedThenClosed: 0, refused: 0 };
 
-    for (let round = 0; round < 12; round += 1) {
+    for (let round = 0; round < 8; round += 1) {
       const client = await connect(port);
-      const rotation = rotateToken();
-      client.socket.send(JSON.stringify({ type: 'hello', token: current }));
-      const rotated = await rotation;
-      await waitFor(() => client.frames.length > 0 || client.isClosed(), 'an answer to the racing hello');
+      let rotated: string;
+      if (round % 2 === 0) {
+        // The hello is on its way when the rotation starts.
+        const rotation = rotateToken();
+        client.socket.send(JSON.stringify({ type: 'hello', token: current }));
+        rotated = await rotation;
+      } else {
+        // The rotation has landed before the hello is sent.
+        rotated = await rotateToken();
+        client.socket.send(JSON.stringify({ type: 'hello', token: current }));
+      }
+      await waitFor(() => client.frames.length > 0 || client.isClosed(), 'an answer to the hello');
       const before = served.length;
 
       if (welcomed(client)) {
@@ -558,12 +664,18 @@ describe.skipIf(!posix)('a running loopback daemon and its token file', () => {
         client.socket.send(JSON.stringify({ type: 'workspace.snapshot', requestId: `r${round}` }));
         expect(await client.closed).toMatchObject({ code: 4401, reason: 'token rotated' });
         expect(client.frames.at(-1)).toMatchObject({ type: 'error', code: 'token_rotated' });
+        seen.welcomedThenClosed += 1;
       } else {
         expect(client.frames).toEqual([{ type: 'error', code: 'unauthorized', message: 'bad token' }]);
+        expect(await client.closed).toMatchObject({ code: 4401 });
+        seen.refused += 1;
       }
       expect(served.length).toBe(before);
       current = rotated;
     }
+
+    expect(seen.refused).toBeGreaterThanOrEqual(4);
+    expect(seen.welcomedThenClosed + seen.refused).toBe(8);
   });
 
   it('keeps the old token, and its connections, when a rotation fails', async () => {
@@ -634,11 +746,13 @@ describe.skipIf(!posix)('a running loopback daemon and its token file', () => {
 
   it('is what the daemon gives its listener, with a five second sweep', () => {
     expect(TOKEN_SWEEP_MS).toBe(5000);
+    expect(ROTATE_SETTLE_MS).toBe(6000);
     const source = readFileSync(new URL('../../src/daemon/index.ts', import.meta.url), 'utf8');
     const start = source.slice(source.indexOf('export async function runDaemon('), source.indexOf('export interface LoopbackTokens'));
     expect(start.length).toBeGreaterThan(1000);
     expect(start).toContain('serveLoopbackConnections(wss, {');
     expect(start).not.toContain('sweepMs');
+    expect(start).toContain('opts.rotateSettleMs ?? ROTATE_SETTLE_MS');
     expect(start).not.toContain('new Connection(');
     // The daemon keeps no copy of the token to compare against.
     expect(start).not.toMatch(/const token = /);
@@ -672,13 +786,16 @@ describe('a connection whose token has been replaced', () => {
     await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
   });
 
-  async function connection(workspaceProvider: ConnectionDeps['workspaceProvider']) {
+  async function connection(
+    workspaceProvider: ConnectionDeps['workspaceProvider'],
+    opts: { controlRuntime?: ConnectionDeps['controlRuntime']; paneOutput?: ConnectionDeps['paneOutput'] } = {},
+  ) {
     const root = await mkdtemp(path.join(os.tmpdir(), 'psyche-daemon-revoked-'));
     roots.push(root);
     await mkdir(path.join(root, '.psyche'), { recursive: true });
     await writeFile(
       path.join(root, '.psyche', 'psyche.config.json'),
-      JSON.stringify({ panes: [{ id: 'psyche-1', paneId: '%3' }] }),
+      JSON.stringify({ panes: [{ id: 'psyche-1', paneId: PANE }] }),
     );
     const ws = new RecordingSocket();
     const tmux = new QuietTmux('psyche-revoked-test');
@@ -689,13 +806,14 @@ describe('a connection whose token has been replaced', () => {
       projectRoot: root,
       serverVersion: 'test',
       tmux,
-      paneOutput: new PaneOutputFanout(tmux),
-      controlRuntime: { submit: async () => { throw new Error('no control command is expected here'); } },
+      paneOutput: opts.paneOutput ?? new PaneOutputFanout(tmux),
+      controlRuntime: opts.controlRuntime
+        ?? { submit: async () => { throw new Error('no control command is expected here'); } },
       ownerEpoch: 1,
       workspaceProvider,
     });
     conn.bind();
-    return { ws, tmux: tmux as EventEmitter, conn, state };
+    return { ws, tmux: tmux as EventEmitter, conn, state, root };
   }
 
   it('is sent the reason once, then nothing: no reply already owed, no pane output, no answer to a new frame', async () => {
@@ -703,9 +821,10 @@ describe('a connection whose token has been replaced', () => {
     const held = new Promise<void>((resolve) => { release = resolve; });
     let asked = 0;
     const { ws, tmux, conn, state } = await connection(async () => { asked += 1; await held; return { revision: 1, projects: [] } as never; });
-    ws.deliver({ type: 'panes.attach', requestId: 'r1', id: '%3' });
+    ws.deliver({ type: 'panes.attach', requestId: 'r1', id: PANE });
     await waitFor(() => ws.sent.some((frame) => frame.type === 'panes.attach.result'), 'the attach');
-    tmux.emit('output', '%3', Buffer.from('before'));
+    expect(ws.binary).toEqual([]);
+    tmux.emit('output', PANE, Buffer.from('before'));
     expect(ws.binary).toHaveLength(1);
     ws.deliver({ type: 'workspace.snapshot', requestId: 'slow' });
     await waitFor(() => asked === 1, 'the slow request to start');
@@ -720,9 +839,9 @@ describe('a connection whose token has been replaced', () => {
       message: 'the daemon token was replaced: read it again and reconnect',
     }]);
     expect(ws.closes).toEqual([{ code: 4401, reason: 'token rotated' }]);
-    expect(tmux.listenerCount('output')).toBe(1);
+    expect(conn.tokenRevoked).toBe(true);
 
-    tmux.emit('output', '%3', Buffer.from('after'));
+    tmux.emit('output', PANE, Buffer.from('after'));
     release?.();
     ws.deliver({ type: 'workspace.snapshot', requestId: 'again' });
     ws.deliver({ type: 'hello', token: NEW });
@@ -734,6 +853,109 @@ describe('a connection whose token has been replaced', () => {
     expect(ws.closes).toHaveLength(1);
     expect(asked).toBe(1);
     expect(conn.enforceToken()).toBe(false);
+  });
+
+  it('gives up its place in the output fan-out', async () => {
+    let subscribed = 0;
+    let unsubscribed = 0;
+    const { ws, conn, state } = await connection(undefined, {
+      paneOutput: { subscribe: () => { subscribed += 1; return () => { unsubscribed += 1; }; } },
+    });
+    ws.deliver({ type: 'panes.attach', requestId: 'r1', id: PANE });
+    await waitFor(() => ws.sent.some((frame) => frame.type === 'panes.attach.result'), 'the attach');
+    expect([subscribed, unsubscribed]).toEqual([1, 0]);
+
+    state.token = NEW;
+    conn.enforceToken();
+
+    expect([subscribed, unsubscribed]).toEqual([1, 1]);
+  });
+
+  it('starts no stream for an attach that was still being looked up when the token was replaced', async () => {
+    let subscribed = 0;
+    const { ws, conn, state } = await connection(undefined, {
+      paneOutput: { subscribe: () => { subscribed += 1; return () => undefined; } },
+    });
+    ws.sent.length = 0;
+
+    // The attach reads the project's configuration before it does anything else.
+    ws.deliver({ type: 'panes.attach', requestId: 'r1', id: PANE });
+    state.token = NEW;
+    expect(conn.enforceToken()).toBe(false);
+    await pause(60);
+
+    expect(subscribed).toBe(0);
+    expect(ws.sent).toEqual([expect.objectContaining({ type: 'error', code: 'token_rotated' })]);
+  });
+
+  it('submits no further control command for a request that was under way when the token was replaced', async () => {
+    const submitted: string[] = [];
+    const settings = { state: null as null | { token: string | null } };
+    const { ws, state, root } = await connection(undefined, {
+      controlRuntime: {
+        submit: async (command) => {
+          submitted.push(command.kind);
+          // The token is replaced while the first lane is being spawned.
+          if (settings.state) settings.state.token = NEW;
+          throw new Error('synthetic lane failure');
+        },
+      },
+    });
+    settings.state = state;
+    ws.sent.length = 0;
+
+    ws.deliver({
+      type: 'panes.spawnMany',
+      requestId: 'batch',
+      idempotencyKey: 'batch-1',
+      launches: [
+        { cwd: root, title: 'one' },
+        { cwd: root, title: 'two' },
+        { cwd: root, title: 'three' },
+        { cwd: root, title: 'four' },
+      ],
+    });
+    await waitFor(() => ws.closes.length > 0, 'the connection to be closed');
+    await pause(40);
+
+    expect(submitted).toEqual(['pane.spawn']);
+    expect(ws.sent).toEqual([expect.objectContaining({ type: 'error', code: 'token_rotated' })]);
+    expect(ws.closes).toEqual([{ code: 4401, reason: 'token rotated' }]);
+  });
+
+  it('is closed and reported once, however long its socket takes to finish closing', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'psyche-daemon-revoked-'));
+    roots.push(root);
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const state = { token: OLD };
+    const tmux = new QuietTmux('psyche-revoked-test');
+    const server = new EventEmitter();
+    const serving = serveLoopbackConnections(server as never, {
+      tokens: { currentDigest: () => tokenDigest(state.token) },
+      sweepMs: 15,
+      connection: {
+        projectRoot: root,
+        serverVersion: 'test',
+        tmux,
+        paneOutput: new PaneOutputFanout(tmux),
+        controlRuntime: { submit: async () => { throw new Error('no control command is expected here'); } },
+        ownerEpoch: 1,
+      },
+    });
+    // Its close event never comes: the peer has not answered the close frame.
+    const ws = new RecordingSocket();
+    server.emit('connection', ws, { headers: { authorization: `Bearer ${OLD}` } });
+    expect(ws.sent).toEqual([{ type: 'welcome', protocol: 0, serverVersion: 'test' }]);
+
+    state.token = NEW;
+    await pause(120);
+    serving.stop();
+    const lines = log.mock.calls.map((call) => String(call[0])).filter((line) => line.includes('connection(s)'));
+    log.mockRestore();
+
+    expect(lines).toEqual(['[daemon] the token is no longer the one 1 connection(s) used: closed']);
+    expect(ws.closes).toEqual([{ code: 4401, reason: 'token rotated' }]);
+    expect(ws.sent.filter((frame) => frame.code === 'token_rotated')).toHaveLength(1);
   });
 
   it('is closed when there is no usable token at all', async () => {
@@ -781,17 +1003,43 @@ describe('a connection whose token has been replaced', () => {
 describe.skipIf(!posix)('psyche daemon --rotate-token', () => {
   afterEach(() => { vi.restoreAllMocks(); });
 
-  function captureStdout(): string[] {
+  function captureStdout(onWrite?: () => void): string[] {
     const written: string[] = [];
     vi.spyOn(process.stdout, 'write').mockImplementation(((chunk: unknown) => {
+      onWrite?.();
       written.push(String(chunk));
+      return true;
+    }) as never);
+    // What the command says while it waits holds no token; it is checked below.
+    vi.spyOn(process.stderr, 'write').mockImplementation(((chunk: unknown) => {
+      said.push(String(chunk));
       return true;
     }) as never);
     return written;
   }
+  const said: string[] = [];
+  beforeEach(() => { said.length = 0; });
+
+  it('prints the new token only after the wait, and says nothing secret while it waits', async () => {
+    await readOrCreateToken();
+    let rotatedAt = 0;
+    let printedAt = 0;
+    faults.rename = () => { rotatedAt = Date.now(); };
+    const written = captureStdout(() => { printedAt = Date.now(); });
+
+    await runDaemon({ rotateToken: true, rotateSettleMs: 300, projectRoot: home });
+
+    vi.restoreAllMocks();
+    expect(printedAt - rotatedAt).toBeGreaterThanOrEqual(295);
+    expect(said).toEqual(['Token replaced. Waiting for running daemons to close connections that used the old one...\n']);
+    expect(said.join('')).not.toContain(written[0].trim());
+    expect(said.join('')).not.toContain(home);
+  });
 
   it('is read from the command line', () => {
     expect(parseDaemonArgs(['--rotate-token'])).toEqual({ rotateToken: true });
+    // The wait before printing cannot be shortened from the command line.
+    expect(parseDaemonArgs(['--rotate-token', '--rotate-settle-ms', '0', '--rotateSettleMs=0'])).toEqual({ rotateToken: true });
     expect(parseDaemonArgs(['--print-token'])).toEqual({ printToken: true });
     expect(parseDaemonArgs([])).toEqual({});
   });
@@ -800,7 +1048,7 @@ describe.skipIf(!posix)('psyche daemon --rotate-token', () => {
     const before = await readOrCreateToken();
     const written = captureStdout();
 
-    await runDaemon({ rotateToken: true, projectRoot: home });
+    await runDaemon({ rotateToken: true, rotateSettleMs: 0, projectRoot: home });
 
     vi.restoreAllMocks();
     expect(written).toHaveLength(1);
@@ -814,7 +1062,7 @@ describe.skipIf(!posix)('psyche daemon --rotate-token', () => {
   it('prints the token once when asked to rotate and to print', async () => {
     const written = captureStdout();
 
-    await runDaemon({ rotateToken: true, printToken: true, projectRoot: home });
+    await runDaemon({ rotateToken: true, printToken: true, rotateSettleMs: 0, projectRoot: home });
 
     vi.restoreAllMocks();
     expect(written).toHaveLength(1);
@@ -828,7 +1076,7 @@ describe.skipIf(!posix)('psyche daemon --rotate-token', () => {
     expect(await readFile(tokenFile, 'utf8')).toBe('short-token\n');
     const written = captureStdout();
 
-    await runDaemon({ rotateToken: true, projectRoot: home });
+    await runDaemon({ rotateToken: true, rotateSettleMs: 0, projectRoot: home });
 
     vi.restoreAllMocks();
     expect(written.join('')).toMatch(/^[0-9a-f]{64}\n$/);
@@ -839,7 +1087,7 @@ describe.skipIf(!posix)('psyche daemon --rotate-token', () => {
     await symlink(path.join(home, 'nothing-here'), tokenFile);
     const written = captureStdout();
 
-    await expect(runDaemon({ rotateToken: true, projectRoot: home })).rejects.toThrow(DAEMON_TOKEN_LINK_MESSAGE);
+    await expect(runDaemon({ rotateToken: true, rotateSettleMs: 0, projectRoot: home })).rejects.toThrow(DAEMON_TOKEN_LINK_MESSAGE);
 
     vi.restoreAllMocks();
     expect(written).toEqual([]);
