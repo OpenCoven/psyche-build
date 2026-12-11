@@ -27,22 +27,38 @@ async function run(input: string, responseMode: 'normal' | 'maximum' | 'malforme
   let pending = ''; let errors = ''; let output = '';
   let requestedRoot = '';
   try { requestedRoot = JSON.parse(input.split('\n')[0]).projectRoot; } catch { /* malformed-request fixture */ }
+  // Bound the worker separately from the parent fixture's filesystem operations.
+  const killWorker = () => child.kill('SIGKILL');
+  const workerTimeoutMs = 2500;
+  let timeout = setTimeout(killWorker, workerTimeoutMs);
+  let persistRequested = false;
   child.stdout.on('data', async chunk => {
     pending += String(chunk);
     expect(Buffer.byteLength(pending)).toBeLessThan(256 * 1024);
     for (let end = pending.indexOf('\n'); end !== -1; end = pending.indexOf('\n')) {
       const message = JSON.parse(pending.slice(0, end)); pending = pending.slice(end + 1);
       if (message.kind === 'persist') {
+        expect(persistRequested).toBe(false);
+        persistRequested = true;
         if (responseMode !== 'normal' && responseMode !== 'maximum') {
           child.stdin.end(responseMode === 'malformed' ? '{bad}\n' : responseMode === 'oversized' ? 'x'.repeat(300 * 1024 + 1) : '');
           continue;
         }
+        clearTimeout(timeout);
+        timeout = setTimeout(killWorker, 15000);
         try {
           const written = await fixtureStore(requestedRoot)(message.request);
           if (responseMode === 'maximum') written.removed = Array.from({ length: 4096 }, (_, index) =>
             `psyche-support-20250101T000000Z-${String(index).padStart(12, '0')}.json`);
           child.stdin.write(JSON.stringify({ kind: 'persisted', ok: true, written }) + '\n');
-        } catch { child.stdin.write(JSON.stringify({ kind: 'persisted', ok: false, code: 'write_failed' }) + '\n'); }
+        } catch {
+          child.stdin.write(JSON.stringify({ kind: 'persisted', ok: false, code: 'write_failed' }) + '\n');
+        } finally {
+          clearTimeout(timeout);
+          if (child.exitCode === null && child.signalCode === null) {
+            timeout = setTimeout(killWorker, workerTimeoutMs);
+          }
+        }
       } else {
         expect(message.kind).toBe('result'); output = JSON.stringify(message.result); child.stdin.end();
       }
@@ -51,7 +67,6 @@ async function run(input: string, responseMode: 'normal' | 'maximum' | 'malforme
   child.stderr.on('data', chunk => { errors += String(chunk); });
   child.stdin.on('error', error => { if ((error as NodeJS.ErrnoException).code !== 'EPIPE') errors += 'stdin_failed'; });
   child.stdin.write(input);
-  const timeout = setTimeout(() => child.kill('SIGKILL'), 2500);
   const code = await new Promise<number | null>((resolve, reject) => { child.on('error', reject); child.on('close', resolve); });
   clearTimeout(timeout);
   expect(errors).toBe('');
