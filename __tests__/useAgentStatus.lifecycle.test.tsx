@@ -31,10 +31,6 @@ function Harness({
   return <Text>{statuses.has('pane-a') ? 'active' : 'inactive'}</Text>;
 }
 
-async function flush(): Promise<void> {
-  await new Promise<void>((resolve) => setImmediate(resolve));
-}
-
 describe('useAgentStatus lifecycle cleanup', () => {
   afterEach(() => {
     resetStatusDetector();
@@ -56,16 +52,17 @@ describe('useAgentStatus lifecycle cleanup', () => {
     expect(detector.listenerCount('pane-reset')).toBe(resetListenersBefore + 1);
 
     detector.emit('status-updated', { paneId: 'pane-a', status: 'working' });
-    await flush();
-    expect(statuses.get('pane-a')).toBe('working');
-    expect(view.lastFrame()).toContain('active');
+    await vi.waitFor(() => {
+      expect(statuses.get('pane-a')).toBe('working');
+      expect(view.lastFrame()).toBe('active');
+    });
 
     detector.emit('pane-reset', { paneId: 'pane-a' });
     detector.emit('pane-reset', { paneId: 'pane-a' });
-    await flush();
-
-    expect(statuses.has('pane-a')).toBe(false);
-    expect(view.lastFrame()).toContain('inactive');
+    await vi.waitFor(() => {
+      expect(statuses.has('pane-a')).toBe(false);
+      expect(view.lastFrame()).toBe('inactive');
+    });
     expect(onPaneRemoved).not.toHaveBeenCalled();
     view.unmount();
     expect(detector.listenerCount('pane-reset')).toBe(resetListenersBefore);
@@ -85,12 +82,10 @@ describe('useAgentStatus lifecycle cleanup', () => {
     );
 
     detector.emit('status-updated', { paneId: 'pane-a', status: 'idle' });
-    await flush();
+    await vi.waitFor(() => expect(statuses.get('pane-a')).toBe('idle'));
     detector.emit('pane-removed', { paneId: 'pane-a' });
     detector.emit('pane-removed', { paneId: 'pane-a' });
-    await flush();
-
-    expect(statuses.has('pane-a')).toBe(false);
+    await vi.waitFor(() => expect(statuses.has('pane-a')).toBe(false));
     expect(onPaneRemoved).toHaveBeenCalledTimes(2);
     expect(onPaneRemoved).toHaveBeenNthCalledWith(1, 'pane-a');
     expect(onPaneRemoved).toHaveBeenNthCalledWith(2, 'pane-a');
