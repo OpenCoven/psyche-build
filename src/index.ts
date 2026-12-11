@@ -1428,18 +1428,29 @@ class Psyche {
   }
 
   private applySessionPaneBorderOptions(sessionName: string, stdio: 'pipe' | 'inherit' = 'pipe') {
-    const sessionOptions = [
-      `set-option -t ${sessionName} pane-border-status top`,
-      `set-option -t ${sessionName} pane-border-format " #{?@psyche_attention,#[bold]![ready] #[default],}${TMUX_PANE_TITLE_PREFIX_FORMAT}${TMUX_PANE_TITLE_LABEL_FORMAT} "`,
+    const tmuxCommands: string[][] = [
+      ['set-option', '-t', sessionName, 'pane-border-status', 'top'],
+      [
+        'set-option',
+        '-t',
+        sessionName,
+        'pane-border-format',
+        ` #{?@psyche_attention,#[bold]![ready] #[default],}${TMUX_PANE_TITLE_PREFIX_FORMAT}${TMUX_PANE_TITLE_LABEL_FORMAT} `,
+      ],
       // Session-scoped mouse on so the Ink sidebar's click/dbl-click handlers
       // receive mouse events. Session-scoped (-t) means we don't touch the
       // user's global tmux preferences. ensureMouseMode() in PsycheApp also
       // tries to set this on mount, but that races with session creation —
       // applying it here guarantees it's on before the control pane spawns.
-      `set-option -t ${sessionName} mouse on`,
-    ].join(' \\; ');
+      ['set-option', '-t', sessionName, 'mouse', 'on'],
+    ];
 
-    execSync(`tmux ${sessionOptions}`, { stdio });
+    for (const args of tmuxCommands) {
+      const result = spawnSync('tmux', args, { stdio, encoding: 'utf-8' });
+      if (result.status !== 0) {
+        throw new Error(result.stderr || `Failed to run tmux ${args.join(' ')}`);
+      }
+    }
     applyTmuxThemeToSession(sessionName, this.projectRoot);
   }
 
