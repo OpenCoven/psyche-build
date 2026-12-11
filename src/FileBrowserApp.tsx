@@ -141,8 +141,8 @@ function openInSystem(targetPath: string): Promise<void> {
       command = 'open';
       args = [targetPath];
     } else if (process.platform === 'win32') {
-      command = 'cmd';
-      args = ['/c', 'start', '', targetPath];
+      command = 'explorer.exe';
+      args = [targetPath];
     } else {
       command = 'xdg-open';
       args = [targetPath];
