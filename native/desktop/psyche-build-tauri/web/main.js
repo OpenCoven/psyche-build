@@ -2551,21 +2551,34 @@
   }
   var workspaceSaveQueue = Promise.resolve();
   var workspaceSaveCriticalSection = null;
+  var workspaceSaveNotice = document.getElementById("workspace-save-notice");
+  document.getElementById("workspace-save-retry").addEventListener("click", function () {
+    saveWorkspaceNow().catch(function () {});
+  });
   function queueWorkspaceSave() {
     if (isRestoringWorkspace) return workspaceSaveQueue;
     workspaceSaveQueue = workspaceSaveQueue.catch(function () {});
-    workspaceSaveQueue = workspaceSaveQueue.then(function () {
+    var requestedVersion;
+    var save = workspaceSaveQueue.then(function () {
+      requestedVersion = workspaceSaveCriticalSection && workspaceSaveCriticalSection.requestVersion;
       var model = workspaceModel();
       if (!model) throw new Error("workspace model is unavailable");
       var workspace = model.sanitizeWorkspaceV3(buildPersistedWorkspace());
       if (!workspace) throw new Error("workspace state is invalid");
       return invoke("workspace_save", { workspace: workspace });
     }).then(function () {
+      if (!workspaceSaveNotice.hidden && workspaceSaveQueue === save && !saveWorkspaceTimer &&
+          (!workspaceSaveCriticalSection ||
+            workspaceSaveCriticalSection.requestVersion === requestedVersion)) {
+        workspaceSaveNotice.hidden = true;
+        toast("Workspace saved.");
+      }
       return true;
     }).catch(function (error) {
-      setStatus("workspace save failed: " + String(error), "error");
+      workspaceSaveNotice.hidden = false;
       throw error;
     });
+    workspaceSaveQueue = save;
     return workspaceSaveQueue;
   }
   function saveWorkspaceNow() {
@@ -4480,6 +4493,27 @@
     });
   }
 
+  // After a reload the native side releases the previous document's tmux
+  // attach clients, but that teardown can still be finishing when this page
+  // restores its panes. Retry only those two transient refusals, briefly and a
+  // bounded number of times; any other error is reported at once.
+  var PTY_ATTACH_RETRY_DELAYS_MS = [120, 240, 480, 800, 1200];
+  function attachPtyAfterReload(request) {
+    var attempt = 0;
+    function tryAttach() {
+      return invoke("pty_attach", request).catch(function (error) {
+        var message = String(error);
+        var transient = message.indexOf("cleanup in progress") !== -1 ||
+          message.indexOf("already running") !== -1;
+        if (!transient || attempt >= PTY_ATTACH_RETRY_DELAYS_MS.length) throw error;
+        var delay = PTY_ATTACH_RETRY_DELAYS_MS[attempt];
+        attempt += 1;
+        return new Promise(function (resolve) { setTimeout(resolve, delay); }).then(tryAttach);
+      });
+    }
+    return tryAttach();
+  }
+
   function attachThreadClient(thread) {
     if (!isLiveThread(thread) || thread.startInFlight || thread.closeStarted ||
         thread.ptyStarted) {
@@ -4511,12 +4545,13 @@
     syncThreadPaneMetadata(thread);
     refreshSidebar();
     refreshTabs();
-    return invoke("pty_attach", {
+    return attachPtyAfterReload({
       options: {
         threadId: thread.id,
         sessionId: thread.id,
         cols: thread.term ? thread.term.cols : 120,
         rows: thread.term ? thread.term.rows : 40,
+        document: (state.env || {}).main_document,
       },
     }).then(function (ptyStartResult) {
       thread.startInFlight = false;
@@ -16504,6 +16539,7 @@
       var defaultPath = (state.env && state.env.home) || undefined;
       selected = await invoke("native_project_open", {
         defaultPath: defaultPath,
+        document: (state.env || {}).main_document,
       });
       if (!selected || typeof selected !== "string") return; // user cancelled
       await addProject(selected, admission);
@@ -17177,6 +17213,9 @@
   }
 
   async function boot(env) {
+    // env.main_document numbers this page load. Requests whose result belongs
+    // to one page (reconcile, the folder picker, terminal attach) send it, so
+    // the native side refuses them if they land after a reload replaced it.
     state.env = env || {};
     await installTerminalImageDrop();
     if (typeof statusController !== "undefined" && statusController) statusController.start();
@@ -17199,6 +17238,7 @@
         }
         await invoke("native_project_reconcile", {
           roots: state.projects.map(function (savedProject) { return savedProject.root; }),
+          document: (state.env || {}).main_document,
         });
         state.projects.forEach(function (savedProject) {
           savedProject.nativeAuthorityReady = true;
@@ -17208,7 +17248,10 @@
           return refreshProjectWorktrees(savedProject);
         }));
       } else {
-        await invoke("native_project_reconcile", { roots: [] });
+        await invoke("native_project_reconcile", {
+          roots: [],
+          document: (state.env || {}).main_document,
+        });
       }
       var liveSessionIds = [];
       if (!legacyWorkspaceMigration.projectsPreserved) {
@@ -17228,7 +17271,10 @@
     }
     renderPaneWorkspace({ preserveTerminalFocus: false });
     refreshSidebar(); refreshTabs(); renderBrowserTabs(); syncProjectBrowser(); loadAgentSkills();
-    if (!legacyWorkspaceMigration.projectsPreserved) await saveWorkspaceNow();
+    if (!legacyWorkspaceMigration.projectsPreserved) {
+      // A failed initial save shows the same retry control as later edits.
+      await saveWorkspaceNow().catch(function () {});
+    }
     startCovenPolling();
     installAgentControlUi();
     if (paneMetricsPollTimer) clearInterval(paneMetricsPollTimer);
