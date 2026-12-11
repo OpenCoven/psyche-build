@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 
 const repoRoot = process.cwd();
 const tauriRoot = join(repoRoot, 'native/desktop/psyche-build-tauri');
@@ -53,6 +53,8 @@ function createWorkspaceSaveRuntime(options: {
 }) {
   let frame: (() => void) | null = null;
   let value = 'initial';
+  const saveNotice = { hidden: true };
+  const announcements: string[] = [];
   const sources = [
     'queueWorkspaceSave',
     'saveWorkspaceNow',
@@ -66,6 +68,8 @@ function createWorkspaceSaveRuntime(options: {
     'workspaceModel',
     'buildPersistedWorkspace',
     'setStatus',
+    'workspaceSaveNotice',
+    'toast',
     'requestAnimationFrame',
     'cancelAnimationFrame',
     `"use strict";
@@ -86,6 +90,8 @@ function createWorkspaceSaveRuntime(options: {
     () => ({ sanitizeWorkspaceV3: (workspace: unknown) => workspace }),
     () => ({ value }),
     () => undefined,
+    saveNotice,
+    (message: string) => announcements.push(message),
     (callback: () => void) => {
       frame = callback;
       return 1;
@@ -106,6 +112,8 @@ function createWorkspaceSaveRuntime(options: {
   };
   return {
     runtime,
+    saveNotice,
+    announcements,
     setValue: (next: string) => { value = next; },
     runFrame: () => {
       const callback = frame;
@@ -1456,7 +1464,7 @@ describe('Tauri workspace persistence model', () => {
   test('serializes native workspace saves in mutation order', () => {
     expect(mainSource).toContain('var workspaceSaveQueue = Promise.resolve();');
     expect(mainSource).toContain(
-      'workspaceSaveQueue = workspaceSaveQueue.then(function () {',
+      'var save = workspaceSaveQueue.then(function () {',
     );
     expect(mainSource).toContain('return workspaceSaveQueue;');
     expect(mainSource).toContain('await saveWorkspaceNow();');
@@ -1524,6 +1532,59 @@ describe('Tauri workspace persistence model', () => {
     await lateSave;
 
     expect(saved).toEqual(['final', 'late']);
+  });
+
+  test('keeps the unsaved warning through a failed retry and saves the latest selection after recovery', async () => {
+    let writable = false;
+    let saved = 'prior';
+    const { runtime, setValue, saveNotice, announcements } = createWorkspaceSaveRuntime({
+      invoke: async (_command, { workspace }) => {
+        if (!writable) throw new Error('storage unavailable');
+        saved = workspace.value;
+      },
+    });
+    setValue('new project');
+    await expect(runtime.saveWorkspaceNow()).rejects.toThrow();
+    expect(saveNotice.hidden).toBe(false);
+    await expect(runtime.saveWorkspaceNow()).rejects.toThrow();
+    expect(saveNotice.hidden).toBe(false);
+    expect(saved).toBe('prior');
+    expect(announcements).toEqual([]);
+
+    setValue('latest project');
+    writable = true;
+    await runtime.saveWorkspaceNow();
+    expect(saved).toBe('latest project');
+    expect(saveNotice.hidden).toBe(true);
+    expect(announcements).toEqual(['Workspace saved.']);
+    await runtime.saveWorkspaceNow();
+    expect(announcements).toHaveLength(1);
+  });
+
+  test('keeps the warning visible while a newer selection awaits a write', async () => {
+    let settle: (() => void) | undefined;
+    let writable = false;
+    const { runtime, setValue, runFrame, saveNotice, announcements } = createWorkspaceSaveRuntime({
+      invoke: async () => {
+        if (!writable) throw new Error('write denied');
+        await new Promise<void>((resolve) => { settle = resolve; });
+      },
+    });
+    await expect(runtime.saveWorkspaceNow()).rejects.toThrow();
+    writable = true;
+    const retry = runtime.saveWorkspaceNow();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    setValue('newer');
+    runtime.saveWorkspaceSoon();
+    settle!();
+    await retry;
+    expect(saveNotice.hidden).toBe(false);
+    runFrame();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    settle!();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(saveNotice.hidden).toBe(true);
+    expect(announcements).toEqual(['Workspace saved.']);
   });
 
   test('takes queued workspace snapshots lazily after earlier saves settle', async () => {
@@ -1650,9 +1711,111 @@ describe('Tauri workspace persistence model', () => {
 
   test('attaches disposable PTYs with the Rust sessionId contract', () => {
     const attach = functionSource('attachThreadClient');
-    expect(attach).toContain('invoke("pty_attach"');
+    expect(attach).toContain('attachPtyAfterReload({');
+    expect(functionSource('attachPtyAfterReload')).toContain('invoke("pty_attach", request)');
     expect(attach).toContain('sessionId: thread.id');
     expect(attach).not.toContain('nativeSessionId');
+  });
+
+  test('retries an attach only while a reloaded page waits for the old client to go', async () => {
+    vi.useFakeTimers();
+    try {
+      const compile = (invoke: (...args: unknown[]) => Promise<unknown>) => Function(
+        'invoke', 'PTY_ATTACH_RETRY_DELAYS_MS',
+        `"use strict"; return (${functionSource('attachPtyAfterReload')});`,
+      )(invoke, [10, 20]) as (request: unknown) => Promise<unknown>;
+
+      const transient = vi.fn()
+        .mockRejectedValueOnce("thread 'p' cleanup in progress")
+        .mockRejectedValueOnce("thread 'p' already running")
+        .mockResolvedValueOnce({ generation: 3 });
+      const settled = compile(transient)({ options: { threadId: 'p' } });
+      await vi.runAllTimersAsync();
+      await expect(settled).resolves.toEqual({ generation: 3 });
+      expect(transient).toHaveBeenCalledTimes(3);
+
+      const fatal = vi.fn().mockRejectedValue('tmux is unavailable');
+      await expect(compile(fatal)({})).rejects.toBe('tmux is unavailable');
+      expect(fatal).toHaveBeenCalledTimes(1);
+
+      const stuck = vi.fn().mockRejectedValue("thread 'p' already running");
+      const bounded = compile(stuck)({}).catch((error: unknown) => error);
+      await vi.runAllTimersAsync();
+      await expect(bounded).resolves.toBe("thread 'p' already running");
+      expect(stuck).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test('a new main document re-arms authority and takes the old attach clients in one step', () => {
+    const app = readFileSync(join(tauriRoot, 'src-tauri/src/app.rs'), 'utf8');
+    const hook = app.slice(app.indexOf('.on_page_load('), app.indexOf('.invoke_handler('));
+    // Only the trusted main webview's own navigations, never a child browser.
+    expect(hook).toContain('webview.label() == "main" && matches!(payload.event(), PageLoadEvent::Started)');
+    expect(hook).toMatch(/let document = webview[\s\S]*?\.begin_main_document\(\);/);
+    // The registry adopts the authority's new document number, and the
+    // previous document's clients are taken synchronously; only their
+    // termination runs off the event loop.
+    const take = hook.indexOf('pty_launch::ATTACH_CLIENTS.lock().begin_document(document)');
+    const release = hook.indexOf('pty_launch::release_attach_clients(previous)');
+    expect(take).toBeGreaterThan(hook.indexOf('.begin_main_document();'));
+    expect(release).toBeGreaterThan(take);
+    expect(hook.slice(take, release)).toContain('spawn_blocking');
+    expect(hook.slice(0, take)).not.toContain('spawn_blocking');
+  });
+
+  test('a page names its own document on every request whose result belongs to it', () => {
+    const page = '(state.env || {}).main_document';
+    const boot = functionSource('boot');
+    const reconciles = boot.split('invoke("native_project_reconcile"').slice(1);
+    expect(reconciles).toHaveLength(2);
+    for (const call of reconciles) {
+      expect(call.slice(0, call.indexOf(');'))).toContain(`document: ${page}`);
+    }
+    const open = mainSource.slice(mainSource.indexOf('invoke("native_project_open"'));
+    expect(open.slice(0, open.indexOf(');'))).toContain(`document: ${page}`);
+    const attach = functionSource('attachThreadClient');
+    const options = attach.slice(attach.indexOf('attachPtyAfterReload({'));
+    expect(options.slice(0, options.indexOf('.then('))).toContain(`document: ${page}`);
+    // The native side reads the number for the page in a synchronous command.
+    const lib = readFileSync(join(tauriRoot, 'src-tauri/src/lib.rs'), 'utf8');
+    expect(lib).toMatch(/#\[tauri::command\]\s*fn app_environment\(\)/);
+    expect(lib).toContain('main_document: pty_launch::current_main_document(),');
+  });
+
+  test('each command checks the document its page named, never one it reads itself', () => {
+    const lib = readFileSync(join(tauriRoot, 'src-tauri/src/lib.rs'), 'utf8');
+    const launch = readFileSync(join(tauriRoot, 'src-tauri/src/pty_launch.rs'), 'utf8');
+    const body = (source: string, start: string) => {
+      const from = source.indexOf(start);
+      expect(from).toBeGreaterThan(-1);
+      const open = source.indexOf('{', source.indexOf(')', from));
+      let depth = 0;
+      for (let index = open; index < source.length; index += 1) {
+        if (source[index] === '{') depth += 1;
+        if (source[index] === '}') depth -= 1;
+        if (depth === 0) return source.slice(from, index + 1);
+      }
+      throw new Error(`unterminated ${start}`);
+    };
+    const reconcile = body(lib, 'async fn native_project_reconcile(');
+    expect(reconcile).toMatch(/document: u64,/);
+    expect(reconcile).toContain('reconcile_startup_roots_for(&roots, document)');
+    expect(reconcile).not.toContain('main_document()');
+
+    const open = body(lib, '#[cfg(desktop)]\n#[tauri::command]\nasync fn native_project_open(');
+    expect(open).toMatch(/document: u64,/);
+    expect(open).toContain('if authority.main_document() != document {');
+    expect(open).toContain('authorize_native_open_for(&selected, document)');
+    expect(open).not.toMatch(/let document = /);
+
+    const attach = body(launch, 'pub(crate) async fn pty_attach(');
+    expect(attach).toContain('let document = options.document;');
+    expect(attach).toContain('admit_attach_document(document)?;');
+    expect(attach).not.toContain('.document()');
+    const attachBlocking = body(launch, 'fn pty_attach_blocking(');
+    expect(attachBlocking).toMatch(/\.record\(document, &thread_id, result\.generation\)/);
   });
 
   test('explicit close stops the durable session before removing its descriptor', () => {
