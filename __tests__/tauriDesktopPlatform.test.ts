@@ -444,12 +444,18 @@ describe('desktop Tauri layout', () => {
     const bundleFreshnessGate = 'pnpm vitest --run __tests__/tauriDesktopPlatform.test.ts __tests__/tauriWebBundles.test.ts __tests__/tauriPackageScripts.test.ts __tests__/tauriDesktopTabs.test.ts';
     const buildBundles = 'pnpm --dir native/desktop/psyche-build-tauri build:web';
 
+    // macOS is checked by rust-test: an unfiltered `cargo test --locked` on
+    // macos-15 compiles the whole crate (what `cargo check` proves) and runs
+    // every test, pty_runtime_tests included. Windows and Linux are checked by
+    // the desktop-check matrix. Together that is exactly the three platforms.
+    expect(rustTest).toContain('runs-on: macos-15');
+    expect(rustTest).toMatch(/^\s+cargo test --manifest-path "\$MANIFEST" --locked$/m);
     expect(desktopCheck).toContain('runs-on: ${{ matrix.os }}');
     expect([...desktopCheck.matchAll(/^\s{10}- (.+)$/gm)].map(([, runner]) => runner)).toEqual([
-      'macos-15',
       'windows-2025',
       'ubuntu-24.04',
     ]);
+    expect(desktopCheck).toContain('cargo test --manifest-path "$MANIFEST" --locked pty_runtime_tests');
     expect(desktopWeb).toContain('pnpm install --frozen-lockfile');
     expect(desktopWeb).toContain(buildBundles);
     expect(rustTest).toContain('cargo fmt --manifest-path "$MANIFEST" --check');

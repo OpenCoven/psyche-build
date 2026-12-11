@@ -33,7 +33,8 @@ function classify(
   cwd: string,
   baseSha: string,
   headSha: string,
-  eventName: 'pull_request' | 'push',
+  eventName: 'pull_request' | 'push' | 'merge_group',
+  extraEnv: Record<string, string> = {},
 ): Record<string, string> {
   const output = join(cwd, 'github-output.txt');
   execFileSync('bash', [classifier], {
@@ -44,6 +45,7 @@ function classify(
       HEAD_SHA: headSha,
       GITHUB_EVENT_NAME: eventName,
       GITHUB_OUTPUT: output,
+      ...extraEnv,
     },
   });
   return Object.fromEntries(
@@ -119,6 +121,79 @@ describe('CI change classifier', () => {
       desktop: 'true',
       typescript: 'true',
     });
+  });
+
+  it('runs only the TypeScript and docs surface for root-level prose', () => {
+    const cwd = createRepository();
+    const base = git(cwd, 'rev-parse', 'HEAD');
+    writeFileSync(join(cwd, 'CHANGELOG.md'), '# Changelog\n');
+    writeFileSync(join(cwd, 'README.md'), 'changed\n');
+    writeFileSync(join(cwd, 'LICENSE'), 'license\n');
+    const head = commitAll(cwd, 'change root prose');
+
+    expect(classify(cwd, base, head, 'pull_request')).toEqual({
+      desktop: 'false',
+      ios: 'false',
+      typescript: 'true',
+    });
+  });
+
+  it('keeps every surface for prose that is not at the root, or a root file that is not prose', () => {
+    const cwd = createRepository();
+    const base = git(cwd, 'rev-parse', 'HEAD');
+    mkdirSync(join(cwd, 'release'), { recursive: true });
+    writeFileSync(join(cwd, 'release/NOTES.md'), 'notes\n');
+    const nested = commitAll(cwd, 'change nested prose');
+    writeFileSync(join(cwd, 'tsconfig.json'), '{}\n');
+    const rootConfig = commitAll(cwd, 'change root config');
+
+    for (const [from, to] of [[base, nested], [nested, rootConfig]]) {
+      expect(classify(cwd, from, to, 'pull_request')).toEqual({
+        desktop: 'true',
+        ios: 'true',
+        typescript: 'true',
+      });
+    }
+  });
+
+  it('classifies a merge group against the target branch, covering the groups queued ahead of it', () => {
+    const cwd = createRepository();
+    git(cwd, 'branch', '--move', 'main');
+    git(cwd, 'remote', 'add', 'origin', cwd);
+    git(cwd, 'checkout', '--quiet', '--detach');
+    // The first queued pull request changes iOS; the second only README.
+    // GitHub may report the second group's base as the first group's head.
+    mkdirSync(join(cwd, 'native/ios'), { recursive: true });
+    writeFileSync(join(cwd, 'native/ios/Feature.swift'), 'struct Feature {}\n');
+    const firstGroup = commitAll(cwd, 'queued iOS change');
+    writeFileSync(join(cwd, 'README.md'), 'queued docs change\n');
+    const secondGroup = commitAll(cwd, 'queued docs change');
+
+    expect(
+      classify(cwd, firstGroup, secondGroup, 'merge_group', {
+        MERGE_GROUP_BASE_REF: 'refs/heads/main',
+      }),
+    ).toEqual({
+      desktop: 'false',
+      ios: 'true',
+      typescript: 'true',
+    });
+  });
+
+  it('fails open for a merge group whose target branch cannot be resolved', () => {
+    const cwd = createRepository();
+    git(cwd, 'remote', 'add', 'origin', cwd);
+    const base = git(cwd, 'rev-parse', 'HEAD');
+    writeFileSync(join(cwd, 'README.md'), 'queued docs change\n');
+    const head = commitAll(cwd, 'queued docs change');
+
+    for (const ref of ['', 'refs/heads/missing', 'main; echo injected']) {
+      expect(classify(cwd, base, head, 'merge_group', { MERGE_GROUP_BASE_REF: ref })).toEqual({
+        desktop: 'true',
+        ios: 'true',
+        typescript: 'true',
+      });
+    }
   });
 
   it('fails open when the classifier itself changes', () => {

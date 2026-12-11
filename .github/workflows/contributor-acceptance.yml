@@ -31,6 +31,12 @@ on:
 permissions:
   contents: read
 
+# A new push supersedes the previous run for the same pull request. A manual
+# run is kept: it may be the evidence someone asked for.
+concurrency:
+  group: contributor-acceptance-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   clean-checkout:
     name: Clean checkout contributor loop
