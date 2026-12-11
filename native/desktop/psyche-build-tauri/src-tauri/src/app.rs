@@ -87,16 +87,21 @@ pub fn run() {
         // restored workspace. Child browser webviews never reach this.
         .on_page_load(|webview, payload| {
             if webview.label() == "main" && matches!(payload.event(), PageLoadEvent::Started) {
-                webview
+                let document = webview
                     .app_handle()
                     .state::<NativeProjectAuthority>()
                     .begin_main_document();
                 // Terminal attach clients belong to the document that started
-                // them; release them off the event loop so the reloaded page
-                // can re-attach its tmux sessions.
-                tauri::async_runtime::spawn_blocking(
-                    pty_launch::detach_attach_clients_for_new_main_document,
-                );
+                // them. Take them now, in the same step that retires that
+                // document, so no attach can slip between; end them off the
+                // event loop so the reloaded page can re-attach its tmux
+                // sessions.
+                let previous = pty_launch::ATTACH_CLIENTS.lock().begin_document(document);
+                if !previous.is_empty() {
+                    tauri::async_runtime::spawn_blocking(move || {
+                        pty_launch::release_attach_clients(previous)
+                    });
+                }
             }
         })
         .invoke_handler(|invoke| {

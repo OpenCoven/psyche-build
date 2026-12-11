@@ -87,6 +87,26 @@ pub struct PtyAttachOptions {
     pub session_id: String,
     pub cols: Option<u16>,
     pub rows: Option<u16>,
+    /// The main-window document that asked for this client.
+    pub document: u64,
+}
+
+const ATTACH_DOCUMENT_REPLACED: &str = "the window reloaded while this pane was attaching";
+
+/// The main-window document current now. `app_environment` reports it to the
+/// page. The page-load hook bumps the authority's number and this registry
+/// adopts it in one step on the main thread, where `app_environment` (a
+/// synchronous command) also runs, so the two never disagree for a request.
+pub(crate) fn current_main_document() -> u64 {
+    ATTACH_CLIENTS.lock().document()
+}
+
+/// Refuses an attach that a replaced main-window document asked for.
+pub(crate) fn admit_attach_document(document: u64) -> Result<(), String> {
+    if ATTACH_CLIENTS.lock().document() != document {
+        return Err(ATTACH_DOCUMENT_REPLACED.to_string());
+    }
+    Ok(())
 }
 
 pub(crate) fn prepare_pty_start(
@@ -316,8 +336,18 @@ fn pty_start_blocking_with_launch(
     resolved_cwd.configure_command_cwd(&mut cmd)?;
     let child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
     drop(resolved_cwd);
-    let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
-    register_pty_client(app, thread_id, pending_start, pair, child, writer)
+    register_pty_client(app, thread_id, pending_start, pair, child, stock_pty_writer)
+}
+
+/// Creates the input writer for a PTY client. `register_pty_client` calls it
+/// only after the spawned process is under its termination guard, so a failure
+/// here never leaves that process running.
+type PtyWriterFactory = fn(&dyn portable_pty::MasterPty) -> Result<Box<dyn Write + Send>, String>;
+
+/// portable-pty's own writer, for a process whose input should see end-of-file
+/// when the client goes away.
+fn stock_pty_writer(master: &dyn portable_pty::MasterPty) -> Result<Box<dyn Write + Send>, String> {
+    master.take_writer().map_err(|error| error.to_string())
 }
 
 /// The input writer for a `tmux attach` client.
@@ -344,7 +374,7 @@ pub(crate) fn attach_client_writer(
 pub(crate) fn attach_client_writer(
     master: &dyn portable_pty::MasterPty,
 ) -> Result<Box<dyn Write + Send>, String> {
-    master.take_writer().map_err(|error| error.to_string())
+    stock_pty_writer(master)
 }
 
 fn register_pty_client(
@@ -353,7 +383,7 @@ fn register_pty_client(
     pending_start: PendingPtyStart,
     pair: portable_pty::PtyPair,
     mut child: Box<dyn Child + Send + Sync>,
-    writer: Box<dyn Write + Send>,
+    take_writer: PtyWriterFactory,
 ) -> Result<PtyStartResult, String> {
     let spawn_time_unix_secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -364,6 +394,7 @@ fn register_pty_client(
         .map_err(|error| error.to_string())?;
     let mut spawn_guard = PtySpawnTerminationGuard::new(terminator.clone());
     let (mut reader, reader_cancellation) = prepare_pty_reader(pair.master.as_ref())?;
+    let writer = take_writer(pair.master.as_ref())?;
     let generation = pending_start.token.generation;
     let pump = OutputPump::new_with_generation(thread_id.clone(), generation)
         .map_err(|e| e.to_string())?;
@@ -438,7 +469,11 @@ fn register_pty_client(
             outcome,
             transport: shutdown.pump.snapshot(),
         });
-        if shutdown.exit_event_allowed {
+        if shutdown.exit_event_allowed
+            && ATTACH_CLIENTS
+                .lock()
+                .report_exit(&exit_token.thread_id, exit_token.generation)
+        {
             let _ = app_for_exit.emit(
                 "pty:exit",
                 PtyExitEvent {
@@ -493,7 +528,15 @@ pub(crate) async fn pty_attach(
     options: PtyAttachOptions,
 ) -> Result<PtyStartResult, String> {
     ensure_trusted_pty_caller(webview.label())?;
-    match tauri::async_runtime::spawn_blocking(move || pty_attach_blocking(app, options)).await {
+    // The page that asked names its own document (see
+    // `NativeProjectAuthority::main_document`). A request from a replaced page
+    // is refused here, or, if the reload lands while it attaches, when the
+    // client is recorded.
+    let document = options.document;
+    admit_attach_document(document)?;
+    match tauri::async_runtime::spawn_blocking(move || pty_attach_blocking(app, options, document))
+        .await
+    {
         Ok(result) => result,
         Err(error) => Err(format!("failed to join PTY attach task: {error}")),
     }
@@ -502,6 +545,7 @@ pub(crate) async fn pty_attach(
 fn pty_attach_blocking(
     app: AppHandle,
     options: PtyAttachOptions,
+    document: u64,
 ) -> Result<PtyStartResult, String> {
     validate_pty_thread_id(&options.thread_id)?;
     let attach_args = native_sessions::build_attach_args(
@@ -530,42 +574,110 @@ fn pty_attach_blocking(
         .slave
         .spawn_command(command)
         .map_err(|error| error.to_string())?;
-    let writer = attach_client_writer(pair.master.as_ref())?;
     let thread_id = options.thread_id.clone();
-    let result = register_pty_client(app, options.thread_id, pending_start, pair, child, writer)?;
-    PTY_ATTACH_CLIENTS
+    let result = register_pty_client(
+        app,
+        options.thread_id,
+        pending_start,
+        pair,
+        child,
+        attach_client_writer,
+    )?;
+    if !ATTACH_CLIENTS
         .lock()
-        .insert(thread_id, result.generation);
+        .record(document, &thread_id, result.generation)
+    {
+        // The document that asked for this client was replaced while it
+        // attached: no page will ever show it, and the new document must be
+        // able to attach the same session.
+        release_attach_clients(vec![(thread_id, result.generation)]);
+        return Err(ATTACH_DOCUMENT_REPLACED.to_string());
+    }
     Ok(result)
 }
 
-/// `tmux attach` clients the main window's current document started, by
-/// thread identifier and PTY generation. Only these are safe to end when that
-/// document goes away: the tmux session they display keeps running, and the
-/// next document re-attaches with a full repaint. A raw `pty_start` process
-/// is the user's work itself and is never listed here.
-pub(crate) static PTY_ATTACH_CLIENTS: Lazy<Mutex<HashMap<String, u64>>> =
-    Lazy::new(|| Mutex::new(HashMap::new()));
+/// The `tmux attach` clients that belong to the main window's current
+/// document, keyed by thread identifier and PTY generation. A raw `pty_start`
+/// process is the user's work itself and is never listed here.
+///
+/// A new main document (a reload) adopts the authority's new document number
+/// as `document` and takes every current client in one step under this lock,
+/// so an attach that finishes later can tell that its document is gone. Clients released that way are remembered
+/// until they exit, and their exit is not reported: it belongs to no page, and
+/// reaching the new page while that page re-attaches the same thread would
+/// read as the new client failing.
+#[derive(Default)]
+pub(crate) struct AttachClients {
+    document: u64,
+    current: HashMap<String, u64>,
+    released: HashSet<(String, u64)>,
+}
 
-/// The main window started a new document (a reload). End every attach client
-/// the previous document owned so the new one can attach the same sessions
-/// instead of failing with "already running". Stale entries — a client that
-/// already exited, or an identifier since reused at a newer generation — are
-/// refused by the generation check and left alone.
-pub(crate) fn detach_attach_clients_for_new_main_document() -> usize {
-    let clients: Vec<(String, u64)> = PTY_ATTACH_CLIENTS.lock().drain().collect();
-    let mut detached = 0;
+impl AttachClients {
+    pub(crate) fn document(&self) -> u64 {
+        self.document
+    }
+
+    /// A new main document begins: returns the previous document's clients,
+    /// which the caller must release.
+    pub(crate) fn begin_document(&mut self, document: u64) -> Vec<(String, u64)> {
+        self.document = document;
+        let previous: Vec<(String, u64)> = self.current.drain().collect();
+        self.released.extend(previous.iter().cloned());
+        previous
+    }
+
+    /// Records a client attached on behalf of `document`. Returns false, and
+    /// marks the client released, when that document has since been replaced.
+    pub(crate) fn record(&mut self, document: u64, thread_id: &str, generation: u64) -> bool {
+        if self.document == document {
+            self.current.insert(thread_id.to_string(), generation);
+            true
+        } else {
+            self.released.insert((thread_id.to_string(), generation));
+            false
+        }
+    }
+
+    /// Called once as a PTY exits: whether its exit is reported to the page.
+    pub(crate) fn report_exit(&mut self, thread_id: &str, generation: u64) -> bool {
+        if self.current.get(thread_id) == Some(&generation) {
+            self.current.remove(thread_id);
+        }
+        !self.released.remove(&(thread_id.to_string(), generation))
+    }
+
+    /// A released client turned out to have exited already; nothing will
+    /// report it, so stop remembering it.
+    fn forget_released(&mut self, thread_id: &str, generation: u64) {
+        self.released.remove(&(thread_id.to_string(), generation));
+    }
+}
+
+pub(crate) static ATTACH_CLIENTS: Lazy<Mutex<AttachClients>> =
+    Lazy::new(|| Mutex::new(AttachClients::default()));
+
+/// Ends attach clients whose document is gone. The tmux sessions they display
+/// keep running; only each client's own process group is signalled. A stale
+/// generation (an identifier reused by a newer PTY) is refused by the
+/// lifecycle's generation check and left alone.
+pub(crate) fn release_attach_clients(clients: Vec<(String, u64)>) -> usize {
+    let mut released = 0;
     for (thread_id, generation) in clients {
         let action = PTY_LIFECYCLES.lock().stop(&thread_id, Some(generation));
         match action {
             Ok(StopSessionOutcome::Terminate { session, .. }) => {
                 if terminate_pty_session(session).is_ok() {
-                    detached += 1;
+                    released += 1;
                 }
             }
-            Ok(StopSessionOutcome::RecordedDuringStart { .. }) => detached += 1,
-            Err(_) => {}
+            Ok(StopSessionOutcome::RecordedDuringStart { .. }) => released += 1,
+            // Its exit is still to come, and stays unreported.
+            Err(PtyLifecycleError::AlreadyStopping { .. }) => {}
+            Err(_) => ATTACH_CLIENTS
+                .lock()
+                .forget_released(&thread_id, generation),
         }
     }
-    detached
+    released
 }

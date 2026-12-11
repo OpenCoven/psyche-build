@@ -1748,6 +1748,76 @@ describe('Tauri workspace persistence model', () => {
     }
   });
 
+  test('a new main document re-arms authority and takes the old attach clients in one step', () => {
+    const app = readFileSync(join(tauriRoot, 'src-tauri/src/app.rs'), 'utf8');
+    const hook = app.slice(app.indexOf('.on_page_load('), app.indexOf('.invoke_handler('));
+    // Only the trusted main webview's own navigations, never a child browser.
+    expect(hook).toContain('webview.label() == "main" && matches!(payload.event(), PageLoadEvent::Started)');
+    expect(hook).toMatch(/let document = webview[\s\S]*?\.begin_main_document\(\);/);
+    // The registry adopts the authority's new document number, and the
+    // previous document's clients are taken synchronously; only their
+    // termination runs off the event loop.
+    const take = hook.indexOf('pty_launch::ATTACH_CLIENTS.lock().begin_document(document)');
+    const release = hook.indexOf('pty_launch::release_attach_clients(previous)');
+    expect(take).toBeGreaterThan(hook.indexOf('.begin_main_document();'));
+    expect(release).toBeGreaterThan(take);
+    expect(hook.slice(take, release)).toContain('spawn_blocking');
+    expect(hook.slice(0, take)).not.toContain('spawn_blocking');
+  });
+
+  test('a page names its own document on every request whose result belongs to it', () => {
+    const page = '(state.env || {}).main_document';
+    const boot = functionSource('boot');
+    const reconciles = boot.split('invoke("native_project_reconcile"').slice(1);
+    expect(reconciles).toHaveLength(2);
+    for (const call of reconciles) {
+      expect(call.slice(0, call.indexOf(');'))).toContain(`document: ${page}`);
+    }
+    const open = mainSource.slice(mainSource.indexOf('invoke("native_project_open"'));
+    expect(open.slice(0, open.indexOf(');'))).toContain(`document: ${page}`);
+    const attach = functionSource('attachThreadClient');
+    const options = attach.slice(attach.indexOf('attachPtyAfterReload({'));
+    expect(options.slice(0, options.indexOf('.then('))).toContain(`document: ${page}`);
+    // The native side reads the number for the page in a synchronous command.
+    const lib = readFileSync(join(tauriRoot, 'src-tauri/src/lib.rs'), 'utf8');
+    expect(lib).toMatch(/#\[tauri::command\]\s*fn app_environment\(\)/);
+    expect(lib).toContain('main_document: pty_launch::current_main_document(),');
+  });
+
+  test('each command checks the document its page named, never one it reads itself', () => {
+    const lib = readFileSync(join(tauriRoot, 'src-tauri/src/lib.rs'), 'utf8');
+    const launch = readFileSync(join(tauriRoot, 'src-tauri/src/pty_launch.rs'), 'utf8');
+    const body = (source: string, start: string) => {
+      const from = source.indexOf(start);
+      expect(from).toBeGreaterThan(-1);
+      const open = source.indexOf('{', source.indexOf(')', from));
+      let depth = 0;
+      for (let index = open; index < source.length; index += 1) {
+        if (source[index] === '{') depth += 1;
+        if (source[index] === '}') depth -= 1;
+        if (depth === 0) return source.slice(from, index + 1);
+      }
+      throw new Error(`unterminated ${start}`);
+    };
+    const reconcile = body(lib, 'async fn native_project_reconcile(');
+    expect(reconcile).toMatch(/document: u64,/);
+    expect(reconcile).toContain('reconcile_startup_roots_for(&roots, document)');
+    expect(reconcile).not.toContain('main_document()');
+
+    const open = body(lib, '#[cfg(desktop)]\n#[tauri::command]\nasync fn native_project_open(');
+    expect(open).toMatch(/document: u64,/);
+    expect(open).toContain('if authority.main_document() != document {');
+    expect(open).toContain('authorize_native_open_for(&selected, document)');
+    expect(open).not.toMatch(/let document = /);
+
+    const attach = body(launch, 'pub(crate) async fn pty_attach(');
+    expect(attach).toContain('let document = options.document;');
+    expect(attach).toContain('admit_attach_document(document)?;');
+    expect(attach).not.toContain('.document()');
+    const attachBlocking = body(launch, 'fn pty_attach_blocking(');
+    expect(attachBlocking).toMatch(/\.record\(document, &thread_id, result\.generation\)/);
+  });
+
   test('explicit close stops the durable session before removing its descriptor', () => {
     const close = functionSource('closeThread');
     expect(close).toContain('invoke("native_session_stop"');
