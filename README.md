@@ -1,5 +1,7 @@
 <h1 align="center">Psyche Build ✨</h1>
 
+<img src="https://raw.githubusercontent.com/OpenCoven/.github/93d44fab673718401cf8374d1a579813c163db1b/profile/assets/readme-kit/workspace.svg" width="100%" alt="" />
+
 <h3 align="center">Multiagent coding harness for parallel agent lanes</h3>
 
 <p align="center">
