@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const webRoot = join(process.cwd(), 'native/desktop/psyche-build-tauri/web');
 const mainJs = readFileSync(join(webRoot, 'main.js'), 'utf8');
 const stylesCss = readFileSync(join(webRoot, 'styles.css'), 'utf8');
+const indexHtml = readFileSync(join(webRoot, 'index.html'), 'utf8');
 
 /** The theme list and default as main.js actually declares them. Parsed rather
  *  than duplicated so adding a theme to main.js fails here until it also has a
@@ -74,8 +75,26 @@ describe('theme tokens', () => {
     for (const shape of shapes) expect(shape).toEqual(shapes[0]);
   });
 
-  it('pins the canonical OpenCoven UI graphite palette', () => {
-    const block = themeBlock('coven-purple') ?? '';
+  it('keeps the default theme graphite with a visible violet accent', () => {
+    const block = themeBlock(defaultTheme) ?? '';
+    const accent = block.match(/--rgb-accent:\s*([0-9,\s]+);/);
+    const term = block.match(/--rgb-term:\s*([0-9,\s]+);/);
+    expect(accent).not.toBeNull();
+    expect(term).not.toBeNull();
+    expect(chroma(accent![1])).toBeGreaterThanOrEqual(MIN_DEFAULT_ACCENT_CHROMA);
+    expect(chroma(term![1])).toBeLessThanOrEqual(MAX_DEFAULT_SURFACE_CHROMA);
+  });
+
+  it('ships only the canonical Coven presentation', () => {
+    expect(names).toEqual(['coven']);
+    expect(defaultTheme).toBe('coven');
+    expect(stylesCss.match(/:root\[data-theme="[^"]+"\]\s*\{/g)?.every(
+      (selector) => selector.includes('"coven"'),
+    )).toBe(true);
+  });
+
+  it('pins the Coven palette: canvas, raised charcoal, ivory, lavender, porcelain', () => {
+    const block = themeBlock('coven') ?? '';
 
     expect({
       rgbAccent: customProperty(block, '--rgb-accent'),
@@ -92,56 +111,151 @@ describe('theme tokens', () => {
     }).toEqual({
       rgbAccent: '147, 134, 208',
       accent: '#9386d0',
-      accentStrong: '#6b5bbf',
-      deep: '11, 11, 13',
-      surface1: '19, 19, 21',
-      surface2: '26, 26, 30',
-      surface3: '32, 32, 36',
-      terminal: '11, 11, 13',
-      text: '#f1eff4',
-      textSoft: '#b8b4c0',
-      muted: '#7d7883',
+      accentStrong: '#d7cbea',
+      deep: '18, 18, 18',
+      surface1: '25, 25, 25',
+      surface2: '33, 33, 33',
+      surface3: '44, 44, 44',
+      terminal: '25, 25, 25',
+      text: '#f6f0e6',
+      textSoft: '#cdc6bb',
+      muted: '#8f8a83',
     });
   });
 
-  it('pins the approved Codex Blackish palette', () => {
-    const block = themeBlock('codex-blackish') ?? '';
-
-    expect({
-      rgbAccent: customProperty(block, '--rgb-accent'),
-      accent: customProperty(block, '--accent'),
-      accentStrong: customProperty(block, '--accent-strong'),
-      deep: customProperty(block, '--rgb-deep'),
-      surface1: customProperty(block, '--rgb-s1'),
-      surface2: customProperty(block, '--rgb-s2'),
-      surface3: customProperty(block, '--rgb-s3'),
-      terminal: customProperty(block, '--rgb-term'),
-      text: customProperty(block, '--text'),
-      textSoft: customProperty(block, '--text-soft'),
-      muted: customProperty(block, '--muted'),
-    }).toEqual({
-      rgbAccent: '196, 202, 214',
-      accent: '#c4cad6',
-      accentStrong: '#9da6b8',
-      deep: '15, 15, 17',
-      surface1: '22, 23, 26',
-      surface2: '30, 30, 31',
-      surface3: '43, 44, 48',
-      terminal: '15, 15, 17',
-      text: '#f0f1f4',
-      textSoft: '#c2c6ce',
-      muted: '#858b96',
-    });
+  it('resolves every legacy theme slug and opacity setting to the opaque Coven canvas', () => {
+    expect(mainJs).toContain('theme: DEFAULT_THEME,');
+    expect(mainJs).toContain('solidBg: true,');
+    expect(mainJs).toContain('bgOpacity: DEFAULT_BG_OPACITY,');
+    expect(mainJs).not.toMatch(/saved\.theme|saved\.solidBg|saved\.bgOpacity/);
   });
 
-  it('keeps the default theme graphite with a visible violet accent', () => {
-    const block = themeBlock(defaultTheme) ?? '';
-    const accent = block.match(/--rgb-accent:\s*([0-9,\s]+);/);
-    const term = block.match(/--rgb-term:\s*([0-9,\s]+);/);
-    expect(accent).not.toBeNull();
-    expect(term).not.toBeNull();
-    expect(chroma(accent![1])).toBeGreaterThanOrEqual(MIN_DEFAULT_ACCENT_CHROMA);
-    expect(chroma(term![1])).toBeLessThanOrEqual(MAX_DEFAULT_SURFACE_CHROMA);
+  it('uses the canonical Coven type roles from bundled, licensed font files', () => {
+    for (const [family, file] of [
+      ['Inter', 'inter/inter-latin.woff2'],
+      ['EB Garamond', 'eb-garamond/eb-garamond-latin.woff2'],
+      ['JetBrains Mono', 'jetbrains-mono/jetbrains-mono-latin.woff2'],
+    ]) {
+      expect(stylesCss).toMatch(new RegExp(
+        `@font-face\\s*\\{[^}]*font-family: "${family}";[^}]*url\\("\\./assets/fonts/${file.replace('.', '\\.')}"\\)`,
+      ));
+      expect(existsSync(join(webRoot, 'assets/fonts', file))).toBe(true);
+      expect(existsSync(join(webRoot, 'assets/fonts', file.split('/')[0], 'OFL.txt'))).toBe(true);
+    }
+    const block = themeBlock('coven') ?? '';
+    const shell = stylesCss.slice(stylesCss.lastIndexOf(':root[data-theme="coven"] {'));
+    expect(block).not.toContain('--font-ui');
+    expect(shell).toMatch(/--font-ui: "Inter",/);
+    // Coven canon: Inter is the display face; Garamond is the editorial voice.
+    expect(shell).toMatch(/--font-display: "Inter",/);
+    expect(shell).toMatch(/--font-editorial: "EB Garamond",/);
+    expect(shell).toMatch(/--font-mono: "JetBrains Mono",/);
+  });
+
+  it('closes the sidebar top row on the same hairline as the workspace header', () => {
+    const shell = stylesCss.slice(stylesCss.lastIndexOf('/* -------- Grid: sidebar | inset card'));
+    const sidebarRow = shell.match(/\n\.titlebar-sidebar \{([^}]*)\}/)![1];
+    const workspaceRow = shell.match(/\n\.titlebar-workspace \{([^}]*)\}/)![1];
+    expect(sidebarRow).toMatch(/height: var\(--titlebar-h\);/);
+    expect(sidebarRow).toMatch(/border-bottom: 1px solid var\(--border\);/);
+    expect(workspaceRow).toMatch(/border-bottom: 1px solid var\(--border\);/);
+    // Both rows end on the titlebar row's last line.
+    expect(workspaceRow).toMatch(/align-self: end;/);
+    expect(sidebarRow).toMatch(/align-self: stretch;/);
+  });
+
+  it('frames the workspace as one raised inset card beside a canvas sidebar', () => {
+    const card = ruleBlock('.app::before') ?? '';
+    expect(card).toMatch(/grid-column:\s*2;/);
+    expect(card).toMatch(/grid-row:\s*1 \/ -1;/);
+    expect(card).toMatch(/background:\s*rgb\(var\(--rgb-s1\)\);/);
+    expect(card).toMatch(/border-radius:\s*var\(--inset-radius\);/);
+    expect(card).toMatch(/pointer-events:\s*none;/);
+    expect(ruleBlock('.app')).toMatch(/background:\s*rgb\(var\(--rgb-deep\)\);/);
+    expect(stylesCss).toMatch(/\.app > \.titlebar,\s*\.app > \.workbench \{ display: contents; \}/);
+    expect(ruleBlock('.app > .workbench > .detail')).toMatch(/grid-column:\s*2;/);
+    expect(ruleBlock('.app > .footer-stack')).toMatch(/grid-row:\s*5;/);
+  });
+
+  it('keeps the workspace save notice, update notice and footer in their own rows inside the card', () => {
+    const shell = stylesCss.slice(stylesCss.lastIndexOf('/* -------- Grid: sidebar | inset card'));
+    const app = shell.match(/\n\.app \{([^}]*)\}/)![1];
+    // titlebar, workbench, save notice, update notice, footer: the same rows as main.
+    expect(app).toMatch(/grid-template-rows: var\(--titlebar-h\) minmax\(0, 1fr\) auto auto auto;/);
+    const rows: Array<[string, number]> = [
+      ['.app > .workspace-save-notice', 3],
+      ['.app > .update-banner', 4],
+      ['.app > .footer-stack', 5],
+    ];
+    for (const [selector, row] of rows) {
+      const block = ruleBlock(selector) ?? '';
+      expect(block, selector).toMatch(/grid-column:\s*2;/);
+      expect(block, selector).toMatch(new RegExp(`grid-row:\\s*${row};`));
+    }
+  });
+
+  it('lays the collapsed card flush against the window edge with its toggle at the far left', () => {
+    const shell = stylesCss.slice(stylesCss.lastIndexOf('/* -------- Grid: sidebar | inset card'));
+    const block = (selector: string) => {
+      const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      return shell.match(new RegExp(`(^|\\n)${escaped}\\s*\\{([^}]*)\\}`, 's'))?.[2] ?? '';
+    };
+    // The sidebar column closes to nothing, and the brand cell goes with it.
+    expect(block('.app[data-sidebar="collapsed"]')).toMatch(/grid-template-columns:\s*0 minmax\(0, 1fr\);/);
+    expect(block('.app[data-sidebar="collapsed"] > .titlebar > .titlebar-sidebar')).toMatch(/display:\s*none;/);
+    // The card loses its left gap, border and corners rather than floating 1px in.
+    const card = block('.app[data-sidebar="collapsed"]::before');
+    expect(card).toMatch(/border-left-width:\s*0;/);
+    expect(card).toMatch(/border-top-left-radius:\s*0;/);
+    expect(card).toMatch(/border-bottom-left-radius:\s*0;/);
+    const rows = [
+      '.app[data-sidebar="collapsed"] > .titlebar > .titlebar-workspace',
+      '.app[data-sidebar="collapsed"] > .workbench > .detail',
+      '.app[data-sidebar="collapsed"] > .workspace-save-notice',
+      '.app[data-sidebar="collapsed"] > .update-banner',
+      '.app[data-sidebar="collapsed"] > .footer-stack',
+    ];
+    expect(shell).toContain(`${rows.join(',\n')} {\n  margin-left: 0;\n}`);
+    const header = block('.app[data-sidebar="collapsed"] .titlebar-workspace');
+    expect(header).toMatch(/padding-left:\s*0;/);
+    expect(header).toMatch(/border-top-left-radius:\s*0;/);
+    expect(block('.app[data-sidebar="collapsed"] > .footer-stack > .status-bar')).toMatch(
+      /border-bottom-left-radius:\s*0;/,
+    );
+  });
+
+  it('titles the workspace header with the active project and its branch', () => {
+    const source = mainJs.match(/function renderWorkspaceTitle\(\) \{[\s\S]*?\n  \}/)?.[0];
+    expect(source).toBeDefined();
+    const elements: Record<string, { textContent: string; hidden: boolean }> = {
+      'titlebar-title-project': { textContent: '', hidden: false },
+      'titlebar-title-branch': { textContent: '', hidden: false },
+    };
+    let project: Record<string, unknown> | null = null;
+    let worktree: Record<string, unknown> | null = null;
+    const render = Function(
+      'document', 'activeProject', 'selectedWorktree',
+      `"use strict"; return (${source});`,
+    )(
+      { getElementById: (id: string) => elements[id] ?? null },
+      () => project,
+      () => worktree,
+    ) as () => void;
+
+    render();
+    expect(elements['titlebar-title-project'].textContent).toBe('Workspace');
+    expect(elements['titlebar-title-branch'].hidden).toBe(true);
+
+    project = { name: 'open-sesame' };
+    worktree = { branch: 'refs/heads/main' };
+    render();
+    expect(elements['titlebar-title-project'].textContent).toBe('open-sesame');
+    expect(elements['titlebar-title-branch']).toEqual({ textContent: 'main', hidden: false });
+
+    worktree = { branch: null };
+    render();
+    expect(elements['titlebar-title-branch'].hidden).toBe(true);
+    expect(indexHtml).toMatch(/<h1 class="titlebar-title" id="titlebar-title"[^>]*>/);
   });
 
   it('ignores commented declarations when matching custom properties', () => {
@@ -161,38 +275,24 @@ describe('theme tokens', () => {
     expect(stylesCss).toContain('--workspace-radius: 18px;');
   });
 
-  it('maps titlebar and workspace surfaces onto the correct shell regions', () => {
-    expect(ruleBlock('.titlebar-sidebar')).toMatch(/background:\s*var\(--sidebar-surface\);/);
-    expect(ruleBlock('.sidebar')).toMatch(/background:\s*var\(--sidebar-surface\);/);
-    expect(ruleBlock('.titlebar-workspace')).toMatch(/background:\s*var\(--workspace-surface\);/);
-    expect(ruleBlock('.detail')).toMatch(/background:\s*var\(--workspace-surface\);/);
-    expect(ruleBlock('.workbench')).toMatch(/background:\s*var\(--sidebar-surface\);/);
-  });
-
   it('keeps the shared titlebar/workspace seam borderless', () => {
     expect(stylesCss).not.toMatch(/\.titlebar\s*\{[^}]*border-bottom\s*:/s);
   });
 
-  it('keeps the detail surface square on the bottom edge with only the inward top-left curve', () => {
-    const detail = ruleBlock('.detail') ?? '';
-    expect(detail).toMatch(/border-radius:\s*var\(--workspace-radius\)\s+0\s+0\s+0;/);
-    expect(detail).not.toMatch(/border-bottom-left-radius\s*:/);
-    expect(detail).not.toMatch(/border-bottom-right-radius\s*:/);
-    expect(detail).not.toMatch(/border-top-right-radius\s*:/);
+  it('tiles panes on hairlines and carries focus by brightness', () => {
+    const shell = stylesCss.slice(stylesCss.indexOf('/* -------- Panes: tiled, hairline, focus by light'));
+    // Edge to edge with no frame of their own: the divider draws the one 1px
+    // rule two panes share.
+    expect(shell).toContain('.app .terminal-host { padding: 0; gap: 1px; --pane-head-h: 30px; --pane-foot-h: 22px; }');
+    expect(shell).toMatch(/\.app \.terminal-pane\.focused \{[^}]*border-radius: 0;[^}]*box-shadow: none;/);
+    expect(shell).toMatch(/\.terminal-pane-divider \{[^}]*center \/ 100% 1px no-repeat;/);
+    // Status and attention are drawn inside the pane so they never double the seam.
+    expect(shell).toMatch(/:not\(\.needs-attention\) \{\s*box-shadow: inset 2px 0 0 rgba\(var\(--pane-status-rgb\), 0\.6\);/);
+    expect(shell).toMatch(/\.terminal-pane\.focused\.needs-attention \{\s*box-shadow: inset 0 0 0 1px rgba\(251, 191, 36, 0\.45\);/);
+    // Unfocused panes rest dimmed only while some pane holds focus, lift on
+    // hover, and never animate for people who ask for less motion.
+    expect(shell).toContain('.terminal-host:has(.terminal-pane.focused) .terminal-pane:not(.focused):not(:hover) .terminal-pane-body { opacity: 0.58; }');
+    expect(shell).toMatch(/@media \(prefers-reduced-motion: reduce\) \{[^}]*\.terminal-pane-body,[^}]*transition: none;/);
   });
 
-  it('keeps the titlebar workspace square and the detail as the only curved shell surface', () => {
-    for (const selector of [
-      '.titlebar',
-      '.titlebar-sidebar',
-      '.titlebar-workspace',
-      '.workbench',
-      '.sidebar',
-    ]) {
-      expect(ruleBlock(selector)).not.toMatch(/border-(?:top-left-)?radius\s*:/);
-    }
-    expect(ruleBlock('.detail')).toMatch(
-      /border-radius:\s*var\(--workspace-radius\)\s+0\s+0\s+0;/,
-    );
-  });
 });
