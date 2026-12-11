@@ -208,9 +208,14 @@ function attachedThread(overrides: Record<string, any> = {}) {
   };
 }
 
+// Discovery reconciles only the Coven sessions Psyche Build launched, so the
+// default harness owns the session ids these lifecycle cases exercise.
+const DEFAULT_LAUNCHED_COVEN_SESSION_IDS = ['coven-1', 'coven-a', 'coven-b', 'new', 'old', 'remote'];
+
 function discoveryHarness(
   projects: Array<Record<string, unknown>>,
   visibilityState = 'visible',
+  launchedSessionIds: string[] = DEFAULT_LAUNCHED_COVEN_SESSION_IDS,
 ) {
   const requests: Array<{
     command: string;
@@ -232,8 +237,14 @@ function discoveryHarness(
     'noteStatusCovenSample',
     'refreshStatusController',
     'performance',
+    'launchedSessionIds',
     `
-      var state = { projects: initialProjects };
+      var state = {
+        projects: initialProjects,
+        threads: launchedSessionIds.map(function (id) {
+          return { id: 'pane-' + id, launch: { launchKind: 'coven-code', covenSessionId: id } };
+        }),
+      };
       var document = { visibilityState: initialVisibilityState };
       var covenDiscovery = PsycheSessions.createCovenDiscoveryState();
       var covenDiscoveryFlight = null;
@@ -243,6 +254,8 @@ function discoveryHarness(
       function setStatus() {}
       ${functionSource(mainJs, 'covenDiscoveryScopes')}
       ${functionSource(mainJs, 'covenDiscoveryRoots')}
+      ${functionSource(mainJs, 'psycheLaunchedCovenSessionIds')}
+      ${functionSource(mainJs, 'onlyPsycheLaunchedCovenSessions')}
       ${functionSource(mainJs, 'refreshCovenSessions')}
       ${functionSource(mainJs, 'closeCovenSession')}
       return {
@@ -250,6 +263,11 @@ function discoveryHarness(
         close: closeCovenSession,
         setProjects: function (projects) { state.projects = projects; },
         setVisibility: function (value) { document.visibilityState = value; },
+        setLaunchedSessionIds: function (ids) {
+          state.threads = ids.map(function (id) {
+            return { id: 'pane-' + id, launch: { launchKind: 'coven-code', covenSessionId: id } };
+          });
+        },
         discovery: function () { return covenDiscovery; },
       };
     `,
@@ -262,12 +280,14 @@ function discoveryHarness(
     (sample: Record<string, unknown>) => { statusSamples.push(sample); },
     () => { statusRefreshes += 1; return Promise.resolve(null); },
     performance,
+    launchedSessionIds,
   );
   return { ...harness, requests, statusSamples, statusRefreshes: () => statusRefreshes } as {
     refresh: (options?: { force?: boolean }) => Promise<unknown>;
     close: (session: { id: string }) => Promise<boolean>;
     setProjects: (projects: Array<Record<string, unknown>>) => void;
     setVisibility: (value: string) => void;
+    setLaunchedSessionIds: (ids: string[]) => void;
     discovery: () => ReturnType<typeof PsycheSessions.createCovenDiscoveryState>;
     requests: typeof requests;
     statusSamples: typeof statusSamples;
@@ -303,6 +323,61 @@ describe('macOS Coven session lifecycle boundary', () => {
 
   it('keeps remote records outside local thread state', () => {
     expect(functionSource(mainJs, 'refreshCovenSessions')).not.toContain('state.threads');
+  });
+
+  it('does not contact the daemon while Psyche Build owns no Coven session', async () => {
+    const harness = discoveryHarness([{ root: '/alpha', worktrees: [] }], 'visible', []);
+
+    await harness.refresh();
+    await harness.refresh({ force: true });
+
+    expect(harness.requests).toHaveLength(0);
+    expect(harness.discovery().phase).toBe('ready');
+    expect(harness.discovery().message).toBeNull();
+    expect(harness.discovery().allSessionsByProject.size).toBe(0);
+    expect(harness.statusSamples).toHaveLength(0);
+  });
+
+  it('keeps only the sessions Psyche Build launched from a discovery response', async () => {
+    const harness = discoveryHarness([{ root: '/alpha', worktrees: [] }], 'visible', ['ours']);
+
+    const refreshing = harness.refresh();
+    expect(harness.requests.map((request) => request.command)).toEqual(['coven_sessions']);
+    harness.requests[0].resolve({
+      status: 'ready',
+      sessions: [
+        { id: 'ours', projectRoot: '/alpha', status: 'running', labels: ['source:psyche-build'] },
+        { id: 'cli-started', projectRoot: '/alpha', status: 'running', labels: ['source:psyche-build'] },
+        { id: 'other-client', projectRoot: '/alpha', status: 'running' },
+      ],
+    });
+    await refreshing;
+
+    expect((harness.discovery().allSessionsByProject.get('/alpha') ?? []).map(
+      (session: { id: string }) => session.id,
+    )).toEqual(['ours']);
+    expect((harness.discovery().sessionsByProject.get('/alpha') ?? []).map(
+      (session: { id: string }) => session.id,
+    )).toEqual(['ours']);
+  });
+
+  it('settles a stale discovery to empty once the last launched session is gone', async () => {
+    const harness = discoveryHarness([{ root: '/alpha', worktrees: [] }], 'visible', ['ours']);
+    const first = harness.refresh();
+    harness.requests[0].resolve({
+      status: 'error',
+      sessions: [],
+      message: 'Coven sessions could not be loaded',
+    });
+    await first;
+    expect(harness.discovery().phase).toBe('error');
+
+    harness.setLaunchedSessionIds([]);
+    await harness.refresh();
+
+    expect(harness.requests).toHaveLength(1);
+    expect(harness.discovery().phase).toBe('ready');
+    expect(harness.discovery().message).toBeNull();
   });
 
   it('skips a queued refresh after the window hides or the last project closes', async () => {

@@ -183,7 +183,7 @@ describe('Tauri desktop tab shortcuts', () => {
     expect(stylesCss).not.toMatch(/\.tab-strip \{[^}]*[^.]mask-image/);
   });
 
-  it('lets embedded browser webviews forward exact T/D/F and meta-only K app shortcuts', () => {
+  it('lets embedded browser webviews forward exact T/D/F and meta-shift K app shortcuts', () => {
     const injection = browserShortcutInjectionSource();
     const invokeCapture = injection.indexOf('var invoke = core.invoke;');
     const promiseCapture = injection.indexOf('var promiseThen = Promise.prototype.then;');
@@ -211,9 +211,6 @@ describe('Tauri desktop tab shortcuts', () => {
     expect(injection).toContain('shortcut = "terminal-pane"');
     expect(injection).toContain('shortcut = "agent-pane"');
     expect(injection).toContain('shortcut = "composer"');
-    expect(injection).toContain(
-      'event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && key === "k"',
-    );
     expect(injection).toContain('shortcut = "composer-toggle"');
     expect(injection).toContain('url: location.href');
     expect(injection).toContain('secret: secret');
@@ -240,8 +237,9 @@ describe('Tauri desktop tab shortcuts', () => {
     expect(injection).toContain('else if (primary && key === "d") {');
     expect(injection).toContain('else if (primary && key === "f") {');
     expect(injection).not.toContain('key === "p"');
-    // ⌘K is meta-only so ⌃K stays the page's own shortcut.
+    // ⌘⇧K is meta-only so ⌃K and plain ⌘K stay the page's own shortcuts.
     expect(injection).not.toContain('(primary && key === "k")');
+    expect(injection).toContain('event.metaKey && !event.ctrlKey && !event.altKey && event.shiftKey && key === "k"');
     expect(injection).toContain('function(initialSecret)');
     expect(tauriLib).toMatch(/\.initialization_script\(shortcut_script\)/);
     const ensureBrowserStart = tauriLib.indexOf('fn ensure_browser(');
