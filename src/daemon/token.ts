@@ -83,7 +83,7 @@ export async function readOrCreateToken(): Promise<string> {
  * the limit is read, so a large file is refused without being read through.
  */
 async function readToken(): Promise<string | null> {
-  let contents: string;
+  let contents: Buffer;
   try {
     contents = await readTokenFile();
   } catch (error) {
@@ -91,8 +91,11 @@ async function readToken(): Promise<string | null> {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
     throw new Error(`Could not read the daemon token (${errnoName(error)})`);
   }
-  const token = contents.trim();
-  if (token.length < MIN_TOKEN_LENGTH) throw new Error(DAEMON_TOKEN_INVALID_MESSAGE);
+  // The same two bounds a running daemon applies, so that a daemon never
+  // starts with a token file it will then refuse to authenticate anyone with:
+  // `readTokenFile` refuses a file over the size limit, and this a short one.
+  const token = tokenIn(contents);
+  if (token === null) throw new Error(DAEMON_TOKEN_INVALID_MESSAGE);
   return token;
 }
 
@@ -104,7 +107,7 @@ function refuseUnlessRegular(entry: Stats): void {
   if (!entry.isFile()) throw new TokenFileRefusal(DAEMON_TOKEN_NOT_A_FILE_MESSAGE);
 }
 
-async function readTokenFile(): Promise<string> {
+async function readTokenFile(): Promise<Buffer> {
   // Checked before the open as well, so a device is refused without being
   // opened: opening some devices does something. The check on the handle
   // below is the one that counts, since the name can change in between.
@@ -120,10 +123,16 @@ async function readTokenFile(): Promise<string> {
       filled += bytesRead;
     }
     if (filled > MAX_TOKEN_FILE_BYTES) throw new TokenFileRefusal(DAEMON_TOKEN_TOO_LARGE_MESSAGE);
-    return buffer.subarray(0, filled).toString('utf8');
+    return buffer.subarray(0, filled);
   } finally {
     await handle.close();
   }
+}
+
+/** The token a file's bytes hold, or `null` when they are too short to be one. */
+function tokenIn(contents: Buffer): string | null {
+  const token = contents.toString('utf8').trim();
+  return token.length >= MIN_TOKEN_LENGTH ? token : null;
 }
 
 /**
@@ -245,20 +254,36 @@ function identityOf(info: BigIntStats): string {
 }
 
 /**
+ * A file read this soon after it last changed is read again next time, even
+ * if it looks the same. Some file systems keep times to the second, so a
+ * second write of the same size inside that second would otherwise go unseen.
+ */
+const UNSETTLED_NS = 2_000_000_000n;
+
+function settled(info: BigIntStats, readAtNs: bigint): boolean {
+  const changedAtNs = info.mtimeNs > info.ctimeNs ? info.mtimeNs : info.ctimeNs;
+  return readAtNs - changedAtNs > UNSETTLED_NS;
+}
+
+/**
  * The token file as a running daemon sees it: read again whenever the file
  * changes, and never written.
  *
  * `currentDigest` is synchronous on purpose. It runs before every request, and
  * a check that yielded would let two frames from one connection overtake each
  * other. Its usual cost is one `stat`: the content is read only when the file's
- * identity (device, inode, size, change times) is not the one last seen.
+ * identity (device, inode, size, change times) is not the one last seen, or
+ * when it was last read within two seconds of its last change.
  *
  * A file that is missing, unreadable, not a file, or too short to be a token
  * gives `null`, and with `null` nothing authenticates. Creating a token here
  * would hand a new credential to whoever deleted the old one.
  */
 export class DaemonTokenFile {
-  private seen: { identity: string; digest: Buffer | null } | null = null;
+  private seen: { identity: string; digest: Buffer | null; settled: boolean } | null = null;
+
+  /** `nowNs` is the wall clock in nanoseconds; a test supplies its own. */
+  constructor(private readonly nowNs: () => bigint = () => BigInt(Date.now()) * 1_000_000n) {}
 
   /** Digest of the token the file holds now, or `null` when it holds none that can be used. */
   currentDigest(): Buffer | null {
@@ -266,22 +291,23 @@ export class DaemonTokenFile {
     try {
       const named = statSync(TOKEN_FILE, { bigint: true, throwIfNoEntry: false });
       if (!named?.isFile()) return this.forget();
-      if (this.seen?.identity === identityOf(named)) return this.seen.digest;
+      if (this.seen?.settled && this.seen.identity === identityOf(named)) return this.seen.digest;
 
       // One descriptor for the identity and the content, so they are one file's.
       descriptor = openSync(TOKEN_FILE, READ_FLAGS);
       const before = fstatSync(descriptor, { bigint: true });
       if (!before.isFile()) return this.forget();
+      const readAtNs = this.nowNs();
       let digest: Buffer | null = null;
       if (before.size <= BigInt(MAX_TOKEN_FILE_BYTES)) {
         const buffer = Buffer.alloc(MAX_TOKEN_FILE_BYTES + 1);
         const length = readSync(descriptor, buffer, 0, buffer.length, 0);
-        const token = buffer.subarray(0, length).toString('utf8').trim();
-        if (length <= MAX_TOKEN_FILE_BYTES && token.length >= MIN_TOKEN_LENGTH) digest = tokenDigest(token);
+        const token = length <= MAX_TOKEN_FILE_BYTES ? tokenIn(buffer.subarray(0, length)) : null;
+        if (token !== null) digest = tokenDigest(token);
       }
       // Written to while it was being read: not trusted, and read again next time.
       if (identityOf(fstatSync(descriptor, { bigint: true })) !== identityOf(before)) return this.forget();
-      this.seen = { identity: identityOf(before), digest };
+      this.seen = { identity: identityOf(before), digest, settled: settled(before, readAtNs) };
       return digest;
     } catch {
       return this.forget();

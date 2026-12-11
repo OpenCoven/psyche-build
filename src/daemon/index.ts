@@ -74,6 +74,8 @@ export interface DaemonOptions {
   printToken: boolean;
   /** Replace the token, print the new one and exit. Every client must read it again. */
   rotateToken: boolean;
+  /** Overrides `ROTATE_SETTLE_MS`. There is no flag for it: only a caller in this process can set it. */
+  rotateSettleMs: number;
   serverVersion: string;
   capabilityStrategies: readonly AgenticCapabilityStrategy[];
   /** Optional lane backend override for orchestration tasks. */
@@ -105,6 +107,16 @@ export const AUTH_DEADLINE_MS = 10_000;
  * keeps running after its token is replaced.
  */
 export const TOKEN_SWEEP_MS = 5_000;
+
+/**
+ * How long `--rotate-token` waits before it prints the new token.
+ *
+ * The command may be run in a pane that a holder of the old token is still
+ * watching. Printed at once, the new token would reach that connection as pane
+ * output, up to a sweep before the daemon closes it. One sweep and a margin
+ * later, every daemon that is running and healthy has closed it.
+ */
+export const ROTATE_SETTLE_MS = TOKEN_SWEEP_MS + 1_000;
 
 /**
  * Live attach streams allowed per connection.
@@ -221,7 +233,10 @@ export async function runDaemon(opts: Partial<DaemonOptions> = {}): Promise<void
   });
 
   if (opts.rotateToken) {
-    process.stdout.write(await rotateToken() + '\n');
+    const rotated = await rotateToken();
+    process.stderr.write('Token replaced. Waiting for running daemons to close connections that used the old one...\n');
+    await new Promise((resolve) => setTimeout(resolve, opts.rotateSettleMs ?? ROTATE_SETTLE_MS));
+    process.stdout.write(rotated + '\n');
     return;
   }
 
@@ -506,6 +521,8 @@ export function serveLoopbackConnections(
     const current = opts.tokens.currentDigest();
     let closed = 0;
     for (const conn of connections) {
+      // One already closed for this, and still closing, is not counted again.
+      if (conn.tokenRevoked) continue;
       if (!conn.enforceToken(current)) closed += 1;
     }
     if (closed > 0) {
@@ -586,6 +603,11 @@ export class Connection {
   ) {
     this.tokenDigest = deps.headerDigest;
     this.authed = deps.headerDigest !== null;
+  }
+
+  /** Whether this connection was closed because its token stopped being the current one. */
+  get tokenRevoked(): boolean {
+    return this.revoked;
   }
 
   /**
@@ -799,6 +821,12 @@ export class Connection {
   }
 
   private submitControl(command: ControlCommand): Promise<CommandOutcome> {
+    // A request can outlive the token it arrived with: one frame can submit
+    // several commands, with awaits between them. It finishes what it had
+    // already submitted and starts nothing new.
+    if (!this.enforceToken()) {
+      return Promise.reject(Object.assign(new Error('the daemon token was replaced'), { code: 'token_rotated' }));
+    }
     return this.deps.controlRuntime.submit(command);
   }
 
@@ -1024,6 +1052,9 @@ export class Connection {
           this.send({ type: 'error', requestId: msg.requestId, code: bridgeErrorCode(e, 'attach_failed'), message: bridgeErrorMessage(e) });
           return;
         }
+        // Revoked while the pane was being looked up: no stream starts, and
+        // nothing is read from the pane for it.
+        if (this.revoked) return;
 
         if (this.activeStreams.size >= MAX_STREAMS_PER_CONNECTION) {
           this.send({
