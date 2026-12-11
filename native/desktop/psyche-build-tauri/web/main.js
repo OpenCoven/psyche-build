@@ -9569,6 +9569,158 @@
     return focusSessionTreeItem(target);
   }
 
+  // Branched tree motion. The session list is rebuilt from scratch on every
+  // render, so motion is keyed to what changed since the previous render and
+  // never replays: a group folds or unfolds only when it alone changed, the
+  // accent reach draws only when the active row changes, and the rail marker
+  // glides only when the current project changes.
+  var TREE_FOLD_MS = 300;
+  var TREE_DRAW_MS = 400;
+  var renderedSessionReachKey = "";
+  var renderedCurrentProjectKey = "";
+
+  function treeMotionAllowed() {
+    return !(typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+  }
+
+  function captureSessionTreeMotion() {
+    var groups = new Map();
+    var expandable = sessionListEl.querySelectorAll("[data-tree-key][aria-expanded]");
+    for (var i = 0; i < expandable.length; i++) {
+      var group = expandable[i];
+      var children = null;
+      for (var child = group.firstElementChild; child; child = child.nextElementSibling) {
+        if (child.getAttribute("role") === "group") children = child;
+      }
+      groups.set(group.dataset.treeKey, {
+        expanded: group.getAttribute("aria-expanded") === "true",
+        children: children,
+      });
+    }
+    var markerTop = null;
+    var currentKey = state.activeProjectId || "";
+    if (renderedCurrentProjectKey && currentKey !== renderedCurrentProjectKey) {
+      var marked = sessionListEl.querySelector(".session-project.is-current");
+      if (marked) markerTop = marked.getBoundingClientRect().top;
+    }
+    return { groups: groups, markerTop: markerTop };
+  }
+
+  // A folding group keeps its old children on screen while they close. They
+  // are stripped of every tree, selection, and virtual-list hook first, so
+  // keyboard navigation and the virtual window never see them.
+  function inertTreeGhost(ghost) {
+    var nodes = [ghost].concat(Array.prototype.slice.call(ghost.querySelectorAll("*")));
+    nodes.forEach(function (node) {
+      Array.prototype.slice.call(node.attributes).forEach(function (attribute) {
+        var name = attribute.name;
+        if (name === "id" || name === "role" || name === "tabindex" ||
+            name.indexOf("data-") === 0 || name.indexOf("aria-") === 0) {
+          node.removeAttribute(name);
+        }
+      });
+    });
+    ghost.classList.add("tree-ghost");
+    ghost.setAttribute("aria-hidden", "true");
+    ghost.inert = true;
+  }
+
+  // Everything after a group in the list: its later siblings, and the later
+  // siblings of each group it sits in.
+  function treeFollowers(group) {
+    var followers = [];
+    for (var node = group; node && node !== sessionListEl; node = node.parentNode) {
+      for (var sibling = node.nextElementSibling; sibling; sibling = sibling.nextElementSibling) {
+        followers.push(sibling);
+      }
+    }
+    return followers;
+  }
+
+  // Compositor-only fold: the children fade in or out where they stand while
+  // everything below glides from where it was to where it now lies.
+  function playTreeFold(group, className, ghost) {
+    var children = ghost || group.lastElementChild;
+    if (ghost) {
+      inertTreeGhost(ghost);
+      var head = group.firstElementChild;
+      ghost.style.setProperty("--tree-ghost-top", (head ? head.offsetHeight : 0) + "px");
+      group.appendChild(ghost);
+    }
+    var shift = children ? children.offsetHeight : 0;
+    var followers = shift ? treeFollowers(group) : [];
+    followers.forEach(function (follower) {
+      follower.style.setProperty("--tree-shift", (ghost ? shift : -shift) + "px");
+      follower.classList.add("is-tree-shifting");
+    });
+    var settled = false;
+    function settle() {
+      if (settled) return;
+      settled = true;
+      group.classList.remove(className);
+      followers.forEach(function (follower) {
+        follower.classList.remove("is-tree-shifting");
+      });
+      if (ghost && ghost.parentNode) ghost.parentNode.removeChild(ghost);
+    }
+    group.classList.add(className);
+    group.addEventListener("animationend", function (event) {
+      if (/^tree-children-(in|out)$/.test(event.animationName)) settle();
+    });
+    setTimeout(settle, TREE_FOLD_MS + 120);
+  }
+
+  function drawSessionTreeReach(motion) {
+    var activeRow = sessionListEl.querySelector(".session-branch-children .session-row.active");
+    var key = "";
+    if (activeRow) {
+      var trunk = activeRow.closest(".session-branch-children");
+      var wrap = activeRow.closest(".session-row-wrap") || activeRow;
+      var reach = wrap.getBoundingClientRect().top - trunk.getBoundingClientRect().top +
+        wrap.offsetHeight / 2;
+      trunk.style.setProperty("--tree-reach", Math.max(0, reach) + "px");
+      trunk.classList.add("has-reach");
+      wrap.classList.add("is-reach-end");
+      key = activeRow.dataset.treeKey || "";
+      if (motion && key !== renderedSessionReachKey) trunk.classList.add("is-drawing");
+    }
+    renderedSessionReachKey = key;
+  }
+
+  function glideSessionRailMarker(fromTop, motion) {
+    var marked = sessionListEl.querySelector(".session-project.is-current");
+    renderedCurrentProjectKey = state.activeProjectId || "";
+    if (!motion || fromTop === null || !marked) return;
+    var offset = fromTop - marked.getBoundingClientRect().top;
+    if (!offset) return;
+    marked.style.setProperty("--tree-marker-from", offset + "px");
+    marked.classList.add("is-marker-gliding");
+  }
+
+  function settleSessionTreeMotion(prior) {
+    var motion = treeMotionAllowed();
+    drawSessionTreeReach(motion);
+    glideSessionRailMarker(prior.markerTop, motion);
+    var changes = [];
+    var expandable = sessionListEl.querySelectorAll("[data-tree-key][aria-expanded]");
+    for (var i = 0; i < expandable.length; i++) {
+      var before = prior.groups.get(expandable[i].dataset.treeKey);
+      if (!before) continue;
+      var expanded = expandable[i].getAttribute("aria-expanded") === "true";
+      if (before.expanded !== expanded) {
+        changes.push({ group: expandable[i], expanded: expanded, before: before });
+      }
+    }
+    // Search expands many groups at once; only a single toggle animates.
+    if (!motion || changes.length !== 1) return;
+    var change = changes[0];
+    if (change.expanded) playTreeFold(change.group, "is-unfolding", null);
+    else if (change.before.children) {
+      playTreeFold(change.group, "is-folding", change.before.children);
+    }
+  }
+
   function renderSessionList(options) {
     if (!sessionListEl) return;
     if (editingContext && editingContext.surface === "sidebar") return;
@@ -9630,6 +9782,7 @@
     var measuredSessionScrollTop = virtualRuntime
       ? sessionVirtualScrollTop(sessionRowHeight)
       : sessionListEl.scrollTop || 0;
+    var priorTreeMotion = captureSessionTreeMotion();
     sessionListEl.replaceChildren();
 
     var currentSearchQuery = "";
@@ -10141,6 +10294,8 @@
           : "No project open — ⌘O to add one.";
       sessionListEl.appendChild(empty);
     }
+
+    settleSessionTreeMotion(priorTreeMotion);
 
     var renderedItems = Array.prototype.slice.call(
       sessionListEl.querySelectorAll("[data-tree-item]")
@@ -11373,6 +11528,7 @@
     markActiveSurface("terminal");
     refreshTabs();
     renderFileView();
+    syncFileTreeSelection();
     return true;
   }
 
@@ -15446,6 +15602,100 @@
   var gitOpenRemoteBtn = document.getElementById("git-open-remote");
   var renderedFileRows = [];
   var fileVirtualFocusKey = "";
+  var FILE_TREE_INDENT = 14;
+  var renderedFileReachKey = "";
+  var fileTreeUnfoldPath = "";
+
+  // Branch geometry for the flat file list. Walking it backwards, each row
+  // learns which ancestor trunks pass beside it and whether its own trunk runs
+  // on below it; the rows from the selected file's folder down to the file
+  // carry the accent reach, in drawing order.
+  function fileTreeGuides(fileRows, selectedPath) {
+    var guides = new Map();
+    var later = [];
+    for (var i = fileRows.length - 1; i >= 0; i--) {
+      var depth = fileRows[i].depth || 0;
+      var passing = [];
+      for (var column = 0; column < depth - 1; column++) {
+        if (later[column + 1]) passing.push(column);
+      }
+      guides.set(fileRows[i], {
+        depth: depth,
+        passing: passing,
+        continues: Boolean(later[depth]),
+        reachColumn: -1,
+        reachIndex: 0,
+        reachTotal: 0,
+        reachEnd: false,
+      });
+      later[depth] = true;
+      later.length = depth + 1;
+    }
+    var selected = fileRows.findIndex(function (fileRow) {
+      return fileRow.entry && fileRow.entry.path === selectedPath;
+    });
+    var selectedDepth = selected >= 0 ? fileRows[selected].depth || 0 : 0;
+    if (selectedDepth > 0) {
+      var parent = selected - 1;
+      while (parent >= 0 && (fileRows[parent].depth || 0) >= selectedDepth) parent--;
+      if (parent >= 0) guides.get(fileRows[parent]).reachHead = true;
+      for (var r = parent + 1; r <= selected; r++) {
+        var guide = guides.get(fileRows[r]);
+        guide.reachColumn = selectedDepth - 1;
+        guide.reachIndex = r - parent - 1;
+        guide.reachTotal = selected - parent;
+        guide.reachEnd = r === selected;
+      }
+    }
+    return guides;
+  }
+
+  function fileTreeGuideHtml(guide) {
+    if (!guide || guide.depth < 1) return "";
+    function span(className, column, extra) {
+      return '<span class="' + className + '" aria-hidden="true" style="--tree-col:' +
+        column + (extra || "") + '"></span>';
+    }
+    var html = "";
+    guide.passing.forEach(function (column) {
+      html += span("tree-guide", column);
+    });
+    var own = guide.depth - 1;
+    html += span("tree-elbow", own);
+    if (guide.continues) html += span("tree-guide is-tail", own);
+    if (guide.reachColumn >= 0) {
+      html += span(
+        guide.reachEnd ? "tree-reach tree-elbow" : "tree-reach",
+        guide.reachColumn,
+        ";--tree-reach-i:" + guide.reachIndex + ";--tree-reach-n:" + guide.reachTotal
+      );
+    }
+    return html;
+  }
+
+  // Collapsing a folder lets its rows fold away before the list is rebuilt
+  // without them; expanding marks the new rows so they unfold into place.
+  function foldFileTreeDir(row, depth, commit) {
+    var folding = [];
+    for (var next = row.nextElementSibling; next; next = next.nextElementSibling) {
+      if (!next.classList.contains("file-row")) continue;
+      if (Number(next.dataset.treeDepth) <= depth) break;
+      folding.push(next);
+    }
+    if (!folding.length || !treeMotionAllowed()) {
+      commit();
+      return;
+    }
+    folding.forEach(function (child) { child.classList.add("is-folding"); });
+    setTimeout(commit, 160);
+  }
+  // The sidebar tree marks the active file and draws the reach to it. When the
+  // active file changes, repaint the rows already listed instead of listing
+  // the folders again.
+  function syncFileTreeSelection() {
+    if (!fileTreeEl || !renderedFileRows.length) return;
+    renderFileRows(renderedFileRows);
+  }
   var filesPanelGeneration = 0;
 
   function invalidateFilesPanelRender() {
@@ -15652,6 +15902,19 @@
       });
       visibleRows = fileVirtualWindow.items.map(function (item) { return item.item; });
     }
+    var selectedFilePath = activeFilePath();
+    var fileGuides = fileTreeGuides(fileRows, selectedFilePath);
+    var reachKey = "";
+    fileGuides.forEach(function (guide, fileRow) {
+      if (guide.reachEnd) reachKey = fileRow.key;
+    });
+    fileTreeEl.classList.toggle(
+      "is-drawing",
+      Boolean(reachKey) && reachKey !== renderedFileReachKey && treeMotionAllowed()
+    );
+    renderedFileReachKey = reachKey;
+    var unfoldDepth = -1;
+    var unfoldIndex = 0;
     fileTreeEl.replaceChildren();
     if (fileVirtualWindow) {
       fileTreeEl.appendChild(createVirtualListSpacer("before", fileVirtualWindow.before));
@@ -15672,17 +15935,36 @@
       row.type = "button";
       var isOpen = !!expandedDirs[entry.path];
       row.className = "file-row" + (entry.is_dir ? " is-dir" : "") +
-        (isOpen ? " open" : "") + (activeFilePath() === entry.path ? " selected" : "");
-      row.style.paddingLeft = 10 + depth * 12 + "px";
-      row.innerHTML =
+        (isOpen ? " open" : "") + (selectedFilePath === entry.path ? " selected" : "") +
+        (fileGuides.get(fileRow) && fileGuides.get(fileRow).reachHead ? " is-reach-head" : "");
+      if (unfoldDepth >= 0 && depth <= unfoldDepth) unfoldDepth = -1;
+      if (unfoldDepth >= 0) {
+        row.classList.add("is-unfolding");
+        row.style.setProperty("--tree-unfold-i", String(Math.min(unfoldIndex++, 12)));
+      }
+      if (entry.path === fileTreeUnfoldPath && isOpen) {
+        unfoldDepth = depth;
+        fileTreeUnfoldPath = "";
+      }
+      row.style.paddingLeft = 10 + depth * FILE_TREE_INDENT + "px";
+      row.innerHTML = fileTreeGuideHtml(fileGuides.get(fileRow)) +
         '<span class="twisty">' + (entry.is_dir ? "▶" : "") + "</span>" +
         '<span class="file-name">' + escapeHtml(entry.name) + "</span>";
       row.title = entry.path;
       row.dataset.virtualKey = entry.path;
+      row.dataset.treeDepth = String(depth);
       row.addEventListener("click", async function () {
         if (entry.is_dir) {
-          if (expandedDirs[entry.path]) delete expandedDirs[entry.path];
-          else expandedDirs[entry.path] = true;
+          if (expandedDirs[entry.path]) {
+            foldFileTreeDir(row, depth, function () {
+              if (!expandedDirs[entry.path]) return;
+              delete expandedDirs[entry.path];
+              renderFilesPanel();
+            });
+            return;
+          }
+          expandedDirs[entry.path] = true;
+          fileTreeUnfoldPath = treeMotionAllowed() ? entry.path : "";
           renderFilesPanel();
         } else {
           await openFileTab(entry.path, activeProject());

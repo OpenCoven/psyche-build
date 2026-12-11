@@ -5413,3 +5413,304 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
   font-size: 12.5px;
 }
 .app .support-button:hover:not(:disabled) { background: var(--hover-fill); color: var(--text); }
+
+/* -------- Sidebar trees: branched menu --------
+   Projects, branches, sessions, and files read as one branched tree: a quiet
+   trunk under each open head, a curved branch into every child, and an accent
+   reach drawn from the head down to the active child. A 2px rail on the left
+   edge carries a marker beside the current project. Idle items rest in muted
+   ink; the active one takes the accent. Motion is keyed by main.js to what
+   changed since the last render, so a rebuild never replays it, and like
+   every animation here it moves only transform and opacity. */
+.session-list,
+.file-tree {
+  --tree-line: rgba(var(--rgb-ink), 0.13);
+  --tree-reach-color: var(--accent);
+  --tree-ink: color-mix(in srgb, var(--text) 58%, transparent);
+  --tree-ease: cubic-bezier(0.23, 1, 0.32, 1);
+  --tree-fold-ms: 300ms;
+  --tree-draw-ms: 400ms;
+}
+.session-list {
+  --tree-r: 6px;
+  --tree-project-trunk: 11.5px;
+  --tree-branch-x: 24px;
+  --tree-branch-trunk: 29.5px;
+  --tree-row-x: 42px;
+  --tree-branch-head-h: 28px;
+  background: linear-gradient(rgba(var(--rgb-ink), 0.05), rgba(var(--rgb-ink), 0.05))
+    0 0 / 2px 100% no-repeat local;
+}
+
+/* Section heads: the project, then its branches. */
+.session-list .session-project { position: relative; }
+.session-list .session-project > .session-project-head { padding-left: 6px; }
+.session-list .session-disclosure {
+  flex: 0 0 12px;
+  width: 12px;
+  color: var(--faint);
+  font-size: 9px;
+}
+.session-list .session-project-name { color: var(--tree-ink); }
+.session-list .session-project.is-current .session-project-name { color: var(--text); }
+.session-list .session-project.is-current::before {
+  content: "";
+  position: absolute;
+  z-index: 3;
+  left: -6px;
+  top: 6px;
+  width: 2px;
+  height: 18px;
+  border-radius: 999px;
+  background: var(--accent);
+  box-shadow: 0 0 8px rgba(var(--rgb-accent), 0.45);
+  pointer-events: none;
+}
+.session-list .session-project.is-marker-gliding::before {
+  animation: tree-marker-glide var(--tree-fold-ms) var(--tree-ease) both;
+}
+
+.session-list .session-project-children > .session-branch {
+  margin: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.session-list .session-project-children > .session-branch > .session-branch-head {
+  min-height: var(--tree-branch-head-h);
+  width: calc(100% - var(--tree-branch-x));
+  margin-left: var(--tree-branch-x);
+  padding: 0 8px 0 0;
+  gap: 4px;
+  color: var(--tree-ink);
+  font-size: 12px;
+  font-weight: 500;
+}
+.session-list .session-project-children > .session-branch > .session-branch-head:hover { color: var(--text); }
+.session-list .session-project.is-current .session-branch.is-active > .session-branch-head { color: var(--text); }
+
+/* Project trunk: a branch into each branch head, running on past all but the
+   last. The current project's selected branch takes the reach. */
+.session-list .session-project-children > .session-branch::before {
+  content: "";
+  position: absolute;
+  z-index: 0;
+  left: var(--tree-project-trunk);
+  top: 0;
+  bottom: auto;
+  width: calc(var(--tree-branch-x) - var(--tree-project-trunk) - 3px);
+  height: calc(var(--tree-branch-head-h) / 2);
+  border: 0 solid var(--tree-line);
+  border-left-width: 1px;
+  border-bottom-width: 1px;
+  border-radius: 0 0 0 var(--tree-r);
+  background: none;
+  box-shadow: none;
+  transform: none;
+  pointer-events: none;
+}
+.session-list .session-project-children > .session-branch:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  left: var(--tree-project-trunk);
+  top: calc(var(--tree-branch-head-h) / 2 - var(--tree-r));
+  bottom: 0;
+  width: 1px;
+  background: var(--tree-line);
+  pointer-events: none;
+}
+.session-list .session-project.is-current > .session-project-children > .session-branch.is-active::before {
+  border-color: var(--tree-reach-color);
+}
+.session-list .session-project.is-current > .session-project-children > .session-branch:has(~ .session-branch.is-active)::before {
+  border-left-color: var(--tree-reach-color);
+}
+.session-list .session-project.is-current > .session-project-children > .session-branch:has(~ .session-branch.is-active)::after {
+  background: var(--tree-reach-color);
+}
+
+/* Branch trunk: drawn by the children group itself, stopping where the last
+   row's branch curves away. The reach is laid over it, at a length main.js
+   measures to the active row, and draws by growing down from the head. */
+.session-list .session-branch-children {
+  position: relative;
+  background-image: linear-gradient(var(--tree-line), var(--tree-line));
+  background-repeat: no-repeat;
+  background-position: var(--tree-branch-trunk) 0;
+  background-size: 1px calc(100% - var(--session-row-h) / 2 - var(--tree-r));
+}
+.session-list .session-branch-children:not(:has(.session-row-wrap)) { background-image: none; }
+.session-list .session-branch-children.has-reach::after {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  left: calc(var(--tree-branch-trunk) - 0.25px);
+  top: 0;
+  width: 1.5px;
+  height: max(0px, calc(var(--tree-reach) - var(--tree-r)));
+  background: var(--tree-reach-color);
+  transform-origin: top;
+  pointer-events: none;
+}
+.session-list .session-branch-children.is-drawing::after {
+  animation: tree-draw-down var(--tree-draw-ms) var(--tree-ease) both;
+}
+.session-list .session-branch-children .session-row-wrap { margin-left: var(--tree-row-x); }
+.session-list .session-branch-children .session-row-wrap::before {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  left: calc(var(--tree-branch-trunk) - var(--tree-row-x));
+  top: calc(50% - var(--tree-r));
+  width: calc(var(--tree-row-x) - var(--tree-branch-trunk) - 3px);
+  height: var(--tree-r);
+  border: 0 solid var(--tree-line);
+  border-left-width: 1px;
+  border-bottom-width: 1px;
+  border-bottom-left-radius: var(--tree-r);
+  pointer-events: none;
+}
+.session-list .session-branch-children .session-row-wrap.is-reach-end::before {
+  left: calc(var(--tree-branch-trunk) - var(--tree-row-x) - 0.25px);
+  border-color: var(--tree-reach-color);
+  border-left-width: 1.5px;
+  border-bottom-width: 1.5px;
+  transform-origin: left;
+}
+.session-list .session-branch-children.is-drawing .session-row-wrap.is-reach-end::before {
+  animation: tree-elbow-draw calc(var(--tree-draw-ms) * 0.45) var(--tree-ease)
+    calc(var(--tree-draw-ms) * 0.7) both;
+}
+.session-list .session-branch-children .session-subsection-label,
+.session-list .session-branch-children .session-worktree-empty {
+  padding-left: calc(var(--tree-row-x) + 8px);
+}
+
+/* Rows: muted ink at rest, full ink under the pointer, accent when active.
+   The reach marks the active row, so the row's own edge bar stands down. */
+.session-list .session-branch-children .session-row { padding-left: 8px; }
+.session-list .session-branch-children .session-row.active::before { content: none; }
+.session-list .session-row:not(.active):not(.needs-attention) .session-title { color: var(--tree-ink); }
+.session-list .session-row-wrap:hover .session-row:not(.active) .session-title { color: var(--text); }
+.session-list .session-row.active .session-title { color: var(--porcelain); }
+
+/* Fold and unfold. Only one toggled group moves: its children fade in or out
+   where they stand, and everything below it glides from its old place to its
+   new one. A folding group's children are an inert copy, held over the gap
+   until main.js removes it. */
+.session-list .is-unfolding > :last-child {
+  animation: tree-children-in var(--tree-fold-ms) var(--tree-ease) both;
+}
+.session-list .is-folding > .tree-ghost {
+  position: absolute;
+  z-index: 0;
+  top: var(--tree-ghost-top, 0);
+  right: 0;
+  left: 0;
+  pointer-events: none;
+  animation: tree-children-out var(--tree-fold-ms) var(--tree-ease) both;
+}
+.session-list .is-tree-shifting {
+  position: relative;
+  z-index: 1;
+  animation: tree-shift var(--tree-fold-ms) var(--tree-ease) both;
+}
+
+/* Files: the same tree over a flat, virtualized list. main.js hands each row
+   the trunks that pass beside it as spans, by column. */
+.file-tree {
+  --tree-r: 5px;
+  --tree-indent: 14px;
+}
+.file-tree .file-row { position: relative; color: var(--tree-ink); }
+.file-tree .file-row.is-dir .file-name { color: color-mix(in srgb, var(--text) 78%, transparent); }
+.file-tree .file-row:hover,
+.file-tree .file-row:hover .file-name { color: var(--text); }
+.file-tree .file-row.is-reach-head .file-name { color: var(--text); }
+.file-tree .file-row.selected {
+  background: transparent;
+  color: var(--porcelain);
+  font-weight: 500;
+}
+.file-tree .file-row.selected:hover { background: var(--hover-fill); }
+.file-row > .tree-guide,
+.file-row > .tree-elbow,
+.file-row > .tree-reach {
+  position: absolute;
+  left: calc(14.5px + var(--tree-col) * var(--tree-indent));
+  pointer-events: none;
+}
+.file-row > .tree-guide {
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--tree-line);
+}
+.file-row > .tree-guide.is-tail { top: 50%; }
+.file-row > .tree-elbow {
+  top: 0;
+  height: 50%;
+  width: calc(var(--tree-indent) - 6.5px);
+  border: 0 solid var(--tree-line);
+  border-left-width: 1px;
+  border-bottom-width: 1px;
+  border-bottom-left-radius: var(--tree-r);
+  background: none;
+}
+.file-row:not(.is-dir) > .tree-elbow { width: calc(var(--tree-indent) + 3.5px); }
+.file-row > .tree-reach {
+  z-index: 1;
+  transform-origin: top;
+  top: 0;
+  bottom: 0;
+  width: 1.5px;
+  margin-left: -0.25px;
+  background: var(--tree-reach-color);
+}
+.file-row > .tree-reach.tree-elbow {
+  bottom: auto;
+  width: calc(var(--tree-indent) - 6.5px);
+  border-color: var(--tree-reach-color);
+  border-left-width: 1.5px;
+  border-bottom-width: 1.5px;
+  background: none;
+  transform-origin: left;
+}
+.file-row:not(.is-dir) > .tree-reach.tree-elbow { width: calc(var(--tree-indent) + 3.5px); }
+.file-tree.is-drawing .tree-reach {
+  animation: tree-draw-down calc(var(--tree-draw-ms) / var(--tree-reach-n)) linear
+    calc(var(--tree-draw-ms) / var(--tree-reach-n) * var(--tree-reach-i)) both;
+}
+.file-tree.is-drawing .tree-reach.tree-elbow {
+  animation-name: tree-elbow-draw;
+  animation-timing-function: var(--tree-ease);
+}
+.file-tree .file-row.is-unfolding {
+  animation: tree-row-in 240ms var(--tree-ease) calc(var(--tree-unfold-i) * 18ms) both;
+}
+.file-tree .file-row.is-folding {
+  animation: tree-row-out 160ms var(--tree-ease) both;
+  pointer-events: none;
+}
+
+@keyframes tree-draw-down { from { transform: scaleY(0); } }
+@keyframes tree-elbow-draw { from { opacity: 0; transform: scaleX(0.2); } }
+@keyframes tree-marker-glide { from { transform: translateY(var(--tree-marker-from, 0)); } }
+@keyframes tree-shift { from { transform: translateY(var(--tree-shift, 0)); } }
+@keyframes tree-children-in { from { opacity: 0; transform: translateY(-3px); } }
+@keyframes tree-children-out { to { opacity: 0; transform: translateY(-3px); } }
+@keyframes tree-row-in { from { opacity: 0; transform: translateY(-4px); } }
+@keyframes tree-row-out { to { opacity: 0; transform: translateY(-3px); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .session-list .is-unfolding > :last-child,
+  .session-list .is-folding > .tree-ghost,
+  .session-list .is-tree-shifting,
+  .session-list .session-project.is-marker-gliding::before,
+  .session-list .session-branch-children.is-drawing::after,
+  .session-list .session-branch-children.is-drawing .session-row-wrap.is-reach-end::before,
+  .file-tree.is-drawing .tree-reach,
+  .file-tree .file-row.is-unfolding,
+  .file-tree .file-row.is-folding {
+    animation: none;
+  }
+}

@@ -486,6 +486,8 @@ describe('Tauri GPU diagnostics panel', () => {
       activeWorkspaceRoot: () => '/workspace', discardGpuDiagnosticsStressWorkspace: () => {},
       paneLayouts: new Map(), setSidebarOpen: () => {},
       refreshSidebar: () => {}, renderBrowserTabs: () => {}, syncUrlInput: () => {},
+      // The sidebar file tree repaint is exercised in tauriBranchedTree.test.ts.
+      syncFileTreeSelection: () => {},
     };
     const source = readWebFile('main.js');
     const api = Function(...Object.keys(deps), `
