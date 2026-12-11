@@ -180,7 +180,11 @@ export class TokenStore {
     // In the queue with every other write, so a pairing made meanwhile is kept.
     const next = this.mutationQueue.then(async () => {
       const { file, legacy } = await this.load();
-      if (legacy === 0) return;
+      if (legacy === 0) {
+        // Nothing left to migrate, whoever wrote it: an old failure is over.
+        this.failedMigration = null;
+        return;
+      }
       try {
         await this.write(file);
         outcome = { migrated: legacy, failure: null };
