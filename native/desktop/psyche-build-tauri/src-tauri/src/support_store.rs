@@ -162,7 +162,7 @@ impl ScopedStore {
         // at the public name must never be unlinked on the earlier inspection.
         self.verify_links()?;
         let mut random = [0u8; 16];
-        getrandom::getrandom(&mut random).map_err(|_| "write_failed")?;
+        getrandom::fill(&mut random).map_err(|_| "write_failed")?;
         let suffix: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
         let quarantine_name = name(OsStr::new(&format!(".retention-{suffix}")))?;
         if unsafe { libc::mkdirat(self.directory.as_raw_fd(), quarantine_name.as_ptr(), 0o700) }
@@ -232,7 +232,7 @@ impl ScopedStore {
             return Err("write_failed".into());
         }
         let mut random = [0u8; 16];
-        getrandom::getrandom(&mut random).map_err(|_| "write_failed")?;
+        getrandom::fill(&mut random).map_err(|_| "write_failed")?;
         let suffix: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
         let temporary = format!(".{filename}.{suffix}.tmp");
         let child = name(OsStr::new(&temporary))?;
