@@ -2321,8 +2321,10 @@
 
   var HARD_MAX_PROJECTS = 10;
   var HARD_MAX_BROWSER_TABS_PER_PROJECT = 10;
-  var THEMES = ["coven-purple", "claude-orange", "codex-blackish", "gemini-blue", "emerald", "rose"];
-  var DEFAULT_THEME = "coven-purple";
+  // Psyche Build ships one presentation: the canonical Coven design. Older
+  // persisted theme slugs (coven-purple, claude-orange, ...) resolve to it.
+  var THEMES = ["coven"];
+  var DEFAULT_THEME = "coven";
   var DEFAULT_BG_OPACITY = 1;
   // Surfaces are rgba(..., calc(--bg-opacity * own-alpha)) and CSS clamps alpha
   // to 1, so a multiplier this large drives every one of them fully opaque —
@@ -2420,7 +2422,7 @@
       maxBrowserTabsPerProject: 10,
       bgOpacity: DEFAULT_BG_OPACITY,
       theme: DEFAULT_THEME,
-      solidBg: false,
+      solidBg: true,
       sessionFilter: "all",
       selectedSessionKey: "",
     };
@@ -2429,10 +2431,12 @@
       return {
         maxProjects: clampInt(saved.maxProjects, defaults.maxProjects, 1, HARD_MAX_PROJECTS),
         maxBrowserTabsPerProject: clampInt(saved.maxBrowserTabsPerProject, defaults.maxBrowserTabsPerProject, 1, HARD_MAX_BROWSER_TABS_PER_PROJECT),
-        bgOpacity: clampFloat(saved.bgOpacity, defaults.bgOpacity, MIN_BG_OPACITY, MAX_BG_OPACITY),
-        theme: THEMES.indexOf(saved.theme) === -1 ? defaults.theme : saved.theme,
-        solidBg: saved.solidBg === true,
-        sessionFilter: PsycheSessions.normalizeSidebarFilter(saved.sessionFilter),
+        bgOpacity: DEFAULT_BG_OPACITY,
+        theme: DEFAULT_THEME,
+        // The Coven canvas is opaque by design; vibrancy is no longer offered.
+        solidBg: true,
+        // The sidebar no longer offers type filters; every session is listed.
+        sessionFilter: "all",
         selectedSessionKey: typeof saved.selectedSessionKey === "string" ? saved.selectedSessionKey.slice(0, 1024) : "",
       };
     } catch (_) { return defaults; }
@@ -2451,11 +2455,23 @@
     settings.maxProjects = clampInt(settings.maxProjects, 10, 1, HARD_MAX_PROJECTS);
     settings.maxBrowserTabsPerProject = clampInt(settings.maxBrowserTabsPerProject, 10, 1, HARD_MAX_BROWSER_TABS_PER_PROJECT);
     settings.bgOpacity = clampFloat(settings.bgOpacity, DEFAULT_BG_OPACITY, MIN_BG_OPACITY, MAX_BG_OPACITY);
-    if (THEMES.indexOf(settings.theme) === -1) settings.theme = DEFAULT_THEME;
-    settings.solidBg = settings.solidBg === true;
+    settings.theme = DEFAULT_THEME;
+    settings.solidBg = true;
     settings.sessionFilter = PsycheSessions.normalizeSidebarFilter(settings.sessionFilter);
     settings.selectedSessionKey = typeof settings.selectedSessionKey === "string" ? settings.selectedSessionKey.slice(0, 1024) : "";
-    localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+    // The appearance the previous release let users choose (theme, vibrancy,
+    // opacity, sidebar filter) is ignored at run time but kept in storage, so
+    // rolling back to that release restores it instead of the Coven defaults.
+    var stored = Object.assign({}, settings);
+    try {
+      var previous = JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}");
+      if (previous && typeof previous === "object" && !Array.isArray(previous)) {
+        ["theme", "solidBg", "bgOpacity", "sessionFilter"].forEach(function (key) {
+          if (Object.prototype.hasOwnProperty.call(previous, key)) stored[key] = previous[key];
+        });
+      }
+    } catch (_) { /* unreadable settings are replaced, as before */ }
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(stored));
   }
   function saveProjectAppearances() {
     try {
@@ -2481,7 +2497,6 @@
     var t = THEMES.indexOf(name) === -1 ? DEFAULT_THEME : name;
     settings.theme = t;
     document.documentElement.setAttribute("data-theme", t);
-    if (themeSelectEl && themeSelectEl.value !== t) themeSelectEl.value = t;
     refreshTerminalThemes();
     if (!opts || opts.persist !== false) saveSettings();
   }
@@ -2500,9 +2515,6 @@
     document.documentElement.setAttribute("data-surface", v ? "solid" : "vibrant");
     document.documentElement.style.setProperty(
       "--bg-opacity", String(v ? SOLID_BG_MULTIPLIER : settings.bgOpacity));
-    if (solidBgEl && solidBgEl.checked !== v) solidBgEl.checked = v;
-    // The opacity slider only bites against the vibrancy material.
-    if (bgOpacityInput) bgOpacityInput.disabled = v;
     refreshTerminalThemes();
     if (!opts || opts.persist !== false) saveSettings();
   }
@@ -2512,8 +2524,6 @@
     // Solid mode wins: it pins the multiplier regardless of the slider.
     document.documentElement.style.setProperty(
       "--bg-opacity", String(settings.solidBg ? SOLID_BG_MULTIPLIER : v));
-    if (bgOpacityInput && bgOpacityInput.value !== String(v)) bgOpacityInput.value = String(v);
-    if (bgOpacityValueEl) bgOpacityValueEl.textContent = Math.round(v * 100) + "%";
     refreshTerminalThemes();
     if (!opts || opts.persist !== false) saveSettings();
   }
@@ -2787,9 +2797,7 @@
 
   var appEl = document.getElementById("app");
   var sidebarEl = document.getElementById("sidebar");
-  var sidebarMiniEl = document.getElementById("sidebar-mini");
   var sidebarCollapseEl = document.getElementById("sidebar-collapse");
-  var sidebarExpandEl = document.getElementById("sidebar-expand");
   var sidebarResizeEl = document.getElementById("sidebar-resize");
   var newPaneMenuEl = document.getElementById("new-pane-menu");
   var newPaneMenuHeadEl = document.getElementById("new-pane-menu-head");
@@ -7850,10 +7858,26 @@
   function refreshSidebar() {
     refreshTabs();
     renderSessionList();
+    renderWorkspaceTitle();
     renderPaneWorkspace();
     syncComposerChrome();
     syncDaemonStatus();
     syncSessionListScroll();
+  }
+
+  // The workspace header names what the canvas is showing: the active project
+  // and, when it has one, the selected worktree's branch.
+  function renderWorkspaceTitle() {
+    var projectEl = document.getElementById("titlebar-title-project");
+    if (!projectEl) return;
+    var project = activeProject();
+    projectEl.textContent = project ? project.name : "Workspace";
+    var branchEl = document.getElementById("titlebar-title-branch");
+    if (!branchEl) return;
+    var worktree = project ? selectedWorktree(project) : null;
+    var branch = worktree && worktree.branch ? String(worktree.branch).replace(/^refs\/heads\//, "") : "";
+    branchEl.textContent = branch;
+    branchEl.hidden = !branch;
   }
 
   // ============================================================
@@ -7863,10 +7887,6 @@
   // Local rows remain backed by state.threads, the same source used by the tab
   // strip and terminal host.
 
-  var themeSelectEl = document.getElementById("theme-select");
-  var solidBgEl = document.getElementById("solid-bg");
-  var bgOpacityInput = document.getElementById("bg-opacity");
-  var bgOpacityValueEl = document.getElementById("bg-opacity-value");
   var sidebarSessionControlsEl = document.getElementById("sidebar-session-controls");
   var sessionListEl = document.getElementById("session-list");
   var sidebarFilesEl = document.getElementById("sidebar-files");
@@ -10355,24 +10375,7 @@
     return popover;
   }
 
-  if (bgOpacityInput) {
-    // `input` fires continuously while dragging so the window responds live;
-    // the write to localStorage is deferred to `change` (drag end) so a single
-    // drag does not thrash it.
-    bgOpacityInput.addEventListener("input", function () {
-      applyBgOpacity(bgOpacityInput.value, { persist: false });
-    });
-    bgOpacityInput.addEventListener("change", function () {
-      applyBgOpacity(bgOpacityInput.value);
-    });
-  }
-  if (themeSelectEl) {
-    themeSelectEl.addEventListener("change", function () { applyTheme(themeSelectEl.value); });
-  }
-  if (solidBgEl) {
-    solidBgEl.addEventListener("change", function () { applySolidBg(solidBgEl.checked); });
-  }
-  // Apply whatever was persisted before the first paint settles.
+  // One presentation, applied before the first paint settles.
   applyTheme(settings.theme, { persist: false });
   applySolidBg(settings.solidBg, { persist: false });
   applyBgOpacity(settings.bgOpacity, { persist: false });
@@ -10386,14 +10389,6 @@
     });
     sessionListEl.addEventListener("keydown", handleSessionTreeKeydown);
   }
-  Array.prototype.forEach.call(
-    document.querySelectorAll("[data-session-filter]"),
-    function (button) {
-      button.addEventListener("click", function () {
-        setSessionTypeFilter(button.dataset.sessionFilter);
-      });
-    }
-  );
   setSidebarView("sessions");
   setSessionTypeFilter(settings.sessionFilter, { persist: false });
 
@@ -11964,15 +11959,12 @@
     },
     {
       cmd: "/settings",
-      desc: "Show or set: projects 8, browser-tabs 6, bg-opacity 70, theme claude-orange, solid on",
+      desc: "Show or set: projects 8, browser-tabs 6",
       run: function (rest) {
         var parts = rest.split(/\s+/).filter(Boolean);
         function summary() {
           return "projects " + settings.maxProjects + "/" + HARD_MAX_PROJECTS +
-            ", browser-tabs " + settings.maxBrowserTabsPerProject + "/" + HARD_MAX_BROWSER_TABS_PER_PROJECT +
-            ", bg-opacity " + Math.round(settings.bgOpacity * 100) + "%" +
-            ", theme " + settings.theme +
-            ", solid " + (settings.solidBg ? "on" : "off");
+            ", browser-tabs " + settings.maxBrowserTabsPerProject + "/" + HARD_MAX_BROWSER_TABS_PER_PROJECT;
         }
         if (parts.length === 0) {
           writeToActive("\r\n\x1b[36m[settings]\x1b[0m " + summary() + "\r\n");
@@ -11982,21 +11974,8 @@
           settings.maxProjects = clampInt(parts[1], settings.maxProjects, 1, HARD_MAX_PROJECTS);
         } else if (parts.length >= 2 && parts[0] === "browser-tabs") {
           settings.maxBrowserTabsPerProject = clampInt(parts[1], settings.maxBrowserTabsPerProject, 1, HARD_MAX_BROWSER_TABS_PER_PROJECT);
-        } else if (parts.length >= 2 && parts[0] === "bg-opacity") {
-          // Accept both 0-1 and a 0-100 percentage, since both read naturally.
-          var raw = parseFloat(parts[1]);
-          if (Number.isFinite(raw) && raw > 1) raw = raw / 100;
-          applyBgOpacity(raw);
-        } else if (parts.length >= 2 && parts[0] === "theme") {
-          if (THEMES.indexOf(parts[1]) === -1) {
-            writeToActive("\r\n\x1b[33m[/settings]\x1b[0m themes: " + THEMES.join(", ") + "\r\n");
-            return;
-          }
-          applyTheme(parts[1]);
-        } else if (parts.length >= 2 && parts[0] === "solid") {
-          applySolidBg(parts[1] === "on" || parts[1] === "true" || parts[1] === "1");
         } else {
-          writeToActive("\r\n\x1b[33m[/settings]\x1b[0m try /settings projects 8, browser-tabs 6, bg-opacity 70, theme claude-orange, or solid on\r\n");
+          writeToActive("\r\n\x1b[33m[/settings]\x1b[0m try /settings projects 8 or browser-tabs 6\r\n");
           return;
         }
         saveSettings();
@@ -14970,6 +14949,13 @@
     }
     // ⌘O opens a new project (folder picker → addProject → Coven).
     if (e.key === "o") { openProjectPicker(); e.preventDefault(); return; }
+    // ⌘, opens Settings, as in every Mac app. Unlike ?, it works while a
+    // terminal pane holds focus, because no shell reads Command-comma.
+    if (e.key === "," && e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+      e.preventDefault();
+      toggleHelp();
+      return;
+    }
     // Outside Files, ⌘W keeps its workspace-level project behavior.
     if (e.key === "w") {
       e.preventDefault();
@@ -15062,12 +15048,6 @@
       sidebarCollapseEl.setAttribute("aria-label", titlebarLabel);
       sidebarCollapseEl.setAttribute("aria-pressed", collapsed ? "true" : "false");
     }
-    if (sidebarExpandEl) {
-      sidebarExpandEl.hidden = !collapsed;
-      sidebarExpandEl.setAttribute("title", "Expand sidebar (⌘B)");
-      sidebarExpandEl.setAttribute("aria-label", "Expand sidebar");
-      sidebarExpandEl.setAttribute("aria-pressed", collapsed ? "true" : "false");
-    }
   }
   function setSidebarOpen(open) {
     if (!appEl) return;
@@ -15086,7 +15066,6 @@
         var open = pendingSidebarOpen;
         pendingSidebarOpen = null;
         appEl.dataset.sidebar = open ? "open" : "collapsed";
-        if (sidebarMiniEl) sidebarMiniEl.hidden = open;
         syncSidebarToggleState(!open);
         layoutChanged = true;
       }
@@ -15105,7 +15084,6 @@
   function toggleSidebar() { setSidebarOpen(!sidebarOpen()); }
 
   onRailClick("sidebar-collapse", function () { toggleSidebar(); });
-  onRailClick("sidebar-expand", function () { setSidebarOpen(true); });
   // Sidebar width is a CSS custom property shared by the grid and the rail.
   if (sidebarResizeEl) {
     sidebarResizeEl.addEventListener("pointerdown", function (event) {
@@ -15362,7 +15340,7 @@
     ["Cycle file tabs", "⌘[ · ⌘]"],
     ["Save the focused file", "⌘S"],
     ["Return from the Files pane", "esc"],
-    ["This overlay", "?"],
+    ["Settings and shortcuts", "⌘,  ?"],
   ];
   function renderHelpRows() {
     if (!helpGridEl || helpGridEl.childElementCount) return;
