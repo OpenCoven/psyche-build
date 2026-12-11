@@ -597,7 +597,7 @@ static RECENT_PTY_SNAPSHOTS: Lazy<Mutex<RecentOutputSnapshots>> =
 
 #[derive(Clone, Default)]
 struct MetricsState {
-    collector: Arc<Mutex<Option<MetricsCollector>>>,
+    collector: Arc<Mutex<MetricsCollector>>,
 }
 
 #[tauri::command]
@@ -1880,12 +1880,9 @@ async fn workspace_metrics(
     let scope = scope.unwrap_or(MetricsScope { thread_id: None });
 
     tauri::async_runtime::spawn_blocking(move || {
-        let mut guard = collector.lock();
-        let collector = match guard.as_mut() {
-            Some(collector) => collector,
-            None => guard.insert(MetricsCollector::new()?),
-        };
-        Ok(collector.snapshot(std::process::id(), &tracked_sessions, scope))
+        collector
+            .lock()
+            .snapshot(std::process::id(), &tracked_sessions, scope)
     })
     .await
     .map_err(|error| format!("metrics collector task failed: {error}"))?
