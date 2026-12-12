@@ -5,6 +5,8 @@
  * `:devices` colon command in useInputHandling.ts.
  */
 
+import { bridgeFailureStatus } from "../../services/bridge/readStateFile.js";
+
 export interface DeviceRecord {
   token: string;
   clientId: string;
@@ -37,7 +39,15 @@ export async function runDevicesAction(ctx: DevicesActionContext): Promise<void>
     ctx.setStatusMessage?.("bridge daemon not running");
     return;
   }
-  const devices = await ctx.bridgeDaemon.listDevices();
+  let devices: DeviceRecord[];
+  try {
+    devices = await ctx.bridgeDaemon.listDevices();
+  } catch (error) {
+    // A device list that cannot be read is reported, never read as empty.
+    // Nothing above this catches: a rejection here would end the cockpit.
+    ctx.setStatusMessage?.(bridgeFailureStatus(error, "could not read the paired devices"));
+    return;
+  }
   if (devices.length === 0) {
     ctx.setStatusMessage?.("no paired devices");
     return;
@@ -55,6 +65,10 @@ export async function runDevicesAction(ctx: DevicesActionContext): Promise<void>
   if (!selected) return;
 
   const deviceLabel = devices.find((d) => d.token === selected)?.clientName ?? selected;
-  const ok = await ctx.bridgeDaemon.revokeDevice(selected);
-  ctx.setStatusMessage?.(ok ? `revoked ${deviceLabel}` : "revoke failed");
+  try {
+    const ok = await ctx.bridgeDaemon.revokeDevice(selected);
+    ctx.setStatusMessage?.(ok ? `revoked ${deviceLabel}` : "revoke failed");
+  } catch (error) {
+    ctx.setStatusMessage?.(bridgeFailureStatus(error, `could not revoke ${deviceLabel}: it is still paired`));
+  }
 }
