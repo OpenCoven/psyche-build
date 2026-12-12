@@ -84,6 +84,7 @@ import {
 } from './utils/paneTitlePrefix.js';
 import type { PsycheConfig } from './types.js';
 import { BridgeDaemon } from './services/bridge/BridgeDaemon.js';
+import { ClientVisibleError } from './services/bridge/clientErrors.js';
 import type { PaneSnapshot, Project, Ritual } from './services/bridge/wireProtocol.js';
 import { toLegacyPaneSnapshot } from './services/bridge/legacyPaneSnapshot.js';
 import { tmuxSessionNameForRoot } from './services/tmuxControl.js';
@@ -867,7 +868,8 @@ class Psyche {
             projectId: ritual.scope === 'builtin' ? null : projectRoot,
           }));
         },
-        launchRitual: async () => { throw new Error("psyche UI not ready — try again in a moment"); },
+        // Written for the person holding the phone, so it is sent as it is.
+        launchRitual: async () => { throw new ClientVisibleError("psyche UI not ready — try again in a moment"); },
       });
 
       const { port, fingerprint } = await this.bridgeDaemon.start();
