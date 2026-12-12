@@ -1723,7 +1723,7 @@ describe('Tauri workspace persistence model', () => {
       const thread = { id: 'panel', launch: { launchKind: 'shell' }, term: { write: vi.fn() } };
       const invoke = vi.fn(async (command: string) => {
         if (command === 'native_session_list') return live ? [thread.id] : [];
-        throw new Error('thread already running');
+        throw new Error("thread 'panel' already running");
       });
       const noop = () => undefined;
       const shared = {
@@ -1772,18 +1772,19 @@ describe('Tauri workspace persistence model', () => {
         `"use strict"; return (${functionSource('attachPtyAfterReload')});`,
       )(invoke, [10, 20]) as (request: unknown, canRetry: () => boolean) => Promise<unknown>;
 
+      const request = { options: { threadId: 'p' } };
       const transient = vi.fn()
         .mockRejectedValueOnce("thread 'p' cleanup in progress")
         .mockRejectedValueOnce("thread 'p' already running")
         .mockResolvedValueOnce({ generation: 3 });
-      const settled = compile(transient)({ options: { threadId: 'p' } }, () => true);
+      const settled = compile(transient)(request, () => true);
       await vi.runAllTimersAsync();
       await expect(settled).resolves.toEqual({ generation: 3 });
       expect(transient).toHaveBeenCalledTimes(3);
 
       let paneOpen = true;
       const closed = vi.fn().mockRejectedValue("thread 'p' already running");
-      const cancelled = compile(closed)({}, () => paneOpen).catch((error: unknown) => error);
+      const cancelled = compile(closed)(request, () => paneOpen).catch((error: unknown) => error);
       await Promise.resolve();
       paneOpen = false;
       await vi.runAllTimersAsync();
@@ -1791,14 +1792,22 @@ describe('Tauri workspace persistence model', () => {
       expect(closed).toHaveBeenCalledTimes(1);
 
       const fatal = vi.fn().mockRejectedValue('tmux is unavailable');
-      await expect(compile(fatal)({}, () => true)).rejects.toBe('tmux is unavailable');
+      await expect(compile(fatal)(request, () => true)).rejects.toBe('tmux is unavailable');
       expect(fatal).toHaveBeenCalledTimes(1);
 
       const stuck = vi.fn().mockRejectedValue("thread 'p' already running");
-      const bounded = compile(stuck)({}, () => true).catch((error: unknown) => error);
+      const bounded = compile(stuck)(request, () => true).catch((error: unknown) => error);
       await vi.runAllTimersAsync();
       await expect(bounded).resolves.toBe("thread 'p' already running");
       expect(stuck).toHaveBeenCalledTimes(3);
+
+      for (const message of ["thread 'other' already running", 'service cleanup in progress']) {
+        const unrelated = vi.fn().mockRejectedValue(message);
+        const refused = compile(unrelated)(request, () => true).catch((error: unknown) => error);
+        await vi.runAllTimersAsync();
+        expect(await refused).toBe(message);
+        expect(unrelated).toHaveBeenCalledTimes(1);
+      }
     } finally {
       vi.useRealTimers();
     }

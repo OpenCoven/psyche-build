@@ -4547,9 +4547,12 @@
     var attempt = 0;
     function tryAttach() {
       return invoke("pty_attach", request).catch(function (error) {
-        var message = String(error);
-        var transient = message.indexOf("cleanup in progress") !== -1 ||
-          message.indexOf("already running") !== -1;
+        // Match the lifecycle refusals returned by PendingPtyStart::reserve
+        // for this pane only. Other errors can contain the same words.
+        var message = error instanceof Error ? error.message : String(error);
+        var prefix = "thread '" + request.options.threadId + "' ";
+        var transient = message === prefix + "cleanup in progress" ||
+          message === prefix + "already running";
         if (!transient || attempt >= PTY_ATTACH_RETRY_DELAYS_MS.length) throw error;
         var delay = PTY_ATTACH_RETRY_DELAYS_MS[attempt];
         attempt += 1;
