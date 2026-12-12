@@ -4640,6 +4640,12 @@
           typeof terminalController.restoreAfterFailedPtyStart === "function") {
         terminalController.restoreAfterFailedPtyStart(ptyStartAttempt);
       }
+      // An accepted exit during backoff owns the status and exit code.
+      // The earlier attach refusal must not overwrite that observation.
+      if (thread.exitDuringStart) {
+        thread.exitDuringStart = false;
+        return false;
+      }
       if (!isLiveThread(thread)) return false;
       thread.ptyStarted = false;
       thread.spawning = false;

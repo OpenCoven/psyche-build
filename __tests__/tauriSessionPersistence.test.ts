@@ -1717,6 +1717,53 @@ describe('Tauri workspace persistence model', () => {
     expect(attach).not.toContain('nativeSessionId');
   });
 
+  test.each([false, true])('preserves the exit observed during attach backoff (session live: %s)', async (live) => {
+    vi.useFakeTimers();
+    try {
+      const thread = { id: 'panel', launch: { launchKind: 'shell' }, term: { write: vi.fn() } };
+      const invoke = vi.fn(async (command: string) => {
+        if (command === 'native_session_list') return live ? [thread.id] : [];
+        throw new Error('thread already running');
+      });
+      const noop = () => undefined;
+      const shared = {
+        invoke, state: { threads: [thread] }, syncThreadPaneMetadata: noop,
+        refreshSidebar: noop, refreshTabs: noop, saveWorkspaceSoon: noop,
+      };
+      const attach = compileFunction<(pane: typeof thread) => Promise<boolean>>(
+        functionSource('attachThreadClient'), {
+          ...shared, isLiveThread: compileFunction(functionSource('isLiveThread'), shared),
+          ensureThreadPtyController: noop, attentionTracker: { forget: noop },
+          syncThreadAttentionChrome: noop,
+          attachPtyAfterReload: compileFunction(functionSource('attachPtyAfterReload'), {
+            invoke, PTY_ATTACH_RETRY_DELAYS_MS: [120],
+          }),
+        },
+      );
+      const exit = compileFunction<(payload: object) => Promise<boolean>>(
+        functionSource('handlePtyExit'), {
+          ...shared, findThread: () => thread, clearThreadAttention: noop,
+          isPersistentThread: compileFunction(functionSource('isPersistentThread')),
+        },
+      );
+
+      const starting = attach(thread);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(vi.getTimerCount()).toBe(1);
+      await expect(exit({ thread_id: thread.id, generation: 7, code: 0 })).resolves.toBe(true);
+      await vi.runAllTimersAsync();
+      await expect(starting).resolves.toBe(false);
+      expect(invoke.mock.calls.map(([name]) => name)).toEqual(['pty_attach', 'native_session_list']);
+      expect(thread).toMatchObject({
+        startInFlight: false, exitDuringStart: false, ptyStarted: false,
+        status: live ? 'failed' : 'exited', exitCode: 0, persistentLive: live,
+      });
+      expect(thread.term.write).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   test('retries an attach only while a reloaded page waits for the old client to go', async () => {
     vi.useFakeTimers();
     try {
