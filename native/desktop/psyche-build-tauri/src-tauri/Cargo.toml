@@ -15,6 +15,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dev-dependencies]
+# Keep in sync with the locked tauri-runtime-wry adapter.
 tauri-runtime = "=2.10.1"
 
 [dependencies]
