@@ -656,6 +656,8 @@ function compileRenderSessionListFocusHarness(initial: {
     function showProjectFiles() { return Promise.resolve(true); }
     function openSessionContextMenu() {}
     function activateProjectWorktree() { return Promise.resolve(true); }
+    function captureSessionTreeMotion() { return null; }
+    function settleSessionTreeMotion() {}
     function createProjectGroup(projectModel, options) {
       var group = document.createElement("div");
       group.className = "session-project" + (options.current ? " is-current" : "");

@@ -1700,6 +1700,7 @@ describe('Tauri physical terminal panes', () => {
       {
         refreshTabs: () => undefined,
         renderSessionList: () => undefined,
+        renderWorkspaceTitle: () => undefined,
         renderPaneWorkspace: harness.renderPaneWorkspace,
         syncComposerChrome: () => undefined,
         syncDaemonStatus: () => undefined,
