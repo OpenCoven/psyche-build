@@ -38,6 +38,7 @@ section fixes how far each row goes on it, not what it contains.
 | #622 | ⌘⇧K toggles the composer; ⌘K clears the terminal | Yes (owner decision, 9 December) |
 | #623 | Coven design for the shell; one Settings dialog | Yes (owner decision, 9 December) |
 | #624 | Branched sidebar trees | Yes (owner decision, 9 December) |
+| #636 | A re-attach stops when its pane closes; a workspace that was not restored is never saved over | Yes |
 
 Every row gets a fresh observation and its own evidence digest in the new
 manifest, on each architecture. Nothing is copied from the
@@ -58,16 +59,16 @@ silicon:
 | `G2.6` | Smoke | Full | #624 redraws the file tree and moves its selection |
 | `G2.7` | Full | Full | Not observed on `rc-4ed92de5903a` |
 | `G2.8` | Full | Full | #621 changes which sessions each project lists |
-| `G2.9` | Full | Full | #607 changes workspace saving; #625 changes reconciliation at start |
+| `G2.9` | Full | Full | #607 and #636 change workspace saving; #625 changes reconciliation at start |
 | `G3.1` | Full | Full | #607 changes how installed agents are found |
 | `G3.2` | Full | Full | Not observed on `rc-4ed92de5903a` |
-| `G3.3` | Full | Full | #620 and #625 change what happens to a live pane's client |
+| `G3.3` | Full | Full | #620, #625 and #636 change what happens to a live pane's client |
 | `G3.4`, `G3.5` | Full | Full | Failed on `rc-4ed92de5903a`; repaired by #607 |
 | `G3.6` | Full | Full | Checked after each `G3` case |
 | `G4.1`, `G4.2` | Full | Full | #607 and #625 run against state written by `v0.0.2` |
 | `G4.3`, `G4.4` | Smoke | Full | #623 ignores the saved appearance settings and must hand them back unchanged to `v0.0.2` after rollback |
 
-Four observations ride on rows above. The first three are the packaged proof
+Five observations ride on rows above. The first four are the packaged proof
 the pull requests name for themselves:
 
 - In `G2.3` and `G3.3`, after closing a pane's view and after the restart,
@@ -81,6 +82,11 @@ the pull requests name for themselves:
   separately: the unsaved notice, **Retry save**, the repository untouched, and
   the new selection kept after writes are restored and the app is restarted
   (#607).
+- In `G2.9`, after the row itself, quit the app, keep a copy of
+  `~/.psyche/macos-app/workspace-v3.json`, replace its content with `{` and
+  reopen the app. It says that the saved workspace was not restored, and the
+  file still holds `{` after the window is hidden and after the app quits. Put
+  the copy back and confirm that the projects and panes return (#636).
 - If #623 is in the candidate: before `G4.1`, choose a theme other than the
   default in `v0.0.2`, turn vibrancy on and move the opacity. The candidate
   has none of those controls; it ignores the saved values and keeps them in

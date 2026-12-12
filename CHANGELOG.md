@@ -78,7 +78,14 @@
 - Closing a terminal's view of a durable tmux session no longer types Enter
   and Ctrl-D into that session, which could end its shell (#620).
 - Reloading the desktop window restores the workspace and re-attaches its
-  terminal sessions. Before, the reloaded window failed to start (#625).
+  terminal sessions. Before, the reloaded window failed to start (#625). A pane
+  closed or replaced while it waits to re-attach is no longer attached again
+  (#636).
+- The desktop app no longer saves over a workspace it did not restore. When the
+  saved workspace cannot be read, a saved project cannot reopen, or the app fails
+  while starting, the app says so and replaces it only when you choose **Replace
+  saved workspace**. Before, it could store an empty or partial workspace in its
+  place (#636).
 - The desktop sidebar lists only the Coven sessions Psyche Build launched, and
   no longer reports a load failure when it has launched none (#621).
 
