@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { hostname } from "node:os";
 import { loadOrCreateTLS, TLSMaterial } from "./TLSCertificate.js";
 import { WSSListener, type WSSListenerOptions } from "./WSSListener.js";
@@ -116,6 +116,22 @@ function classifyScopeError(error: unknown): string {
 export const BRIDGE_NOT_RUNNING_MESSAGE =
   "The bridge is not running, so no device can pair. "
   + "Fix what it reported when it started, then restart the cockpit.";
+
+/**
+ * What the mobile gateway knows a paired device by. It is a digest of the
+ * device's token and not the token: the gateway keys what it remembers by
+ * this, and has no use for a credential. It is the same on every connection
+ * the device makes, and a new pairing gets a new one. A session with no token
+ * gets the empty scope, which the gateway refuses to remember anything for.
+ */
+function deviceScopeForToken(token: string | null): string {
+  if (!token) return "";
+  // Over UTF-16 code units, so that no two different tokens share a scope.
+  return createHash("sha256")
+    .update("psyche-bridge-device-scope\0")
+    .update(Buffer.from(token, "utf16le"))
+    .digest("hex");
+}
 
 function sendUnpublishedPaneError(s: Session): void {
   s.send({ type: "error", payload: { code: "unknown_pane", message: "pane is not published by this host" } });
@@ -292,6 +308,7 @@ export class BridgeDaemon {
   async revokeDevice(token: string): Promise<boolean> {
     const ok = await this.tokens.revoke(token);
     if (!ok) return false;
+    this.mobileGateway?.forgetDevice(deviceScopeForToken(token));
     // Close any live session that authenticated with this token
     if (this.listener) {
       for (const s of this.listener.activeSessions) {
@@ -836,6 +853,7 @@ export class BridgeDaemon {
 
     try {
       const response = await this.mobileGateway.handle(request, {
+        deviceScope: deviceScopeForToken(s.token),
         ownerId: this.ownerIdForSession(s),
         connectionId: s.connectionId,
         sendBinary,
