@@ -2,9 +2,9 @@ import { describe, expect, it, vi } from "vitest";
 import { runDevicesAction } from "../../src/actions/implementations/devicesAction";
 
 const makeDevice = (overrides: Partial<{
-  token: string; clientId: string; clientName: string; pairedAt: string; lastSeenAt: string;
+  verifier: string; clientId: string; clientName: string; pairedAt: string; lastSeenAt: string;
 }> = {}) => ({
-  token: "tk1",
+  verifier: "5e".repeat(32),
   clientId: "ios-1",
   clientName: "iPad",
   pairedAt: new Date("2025-01-01").toISOString(),
@@ -20,14 +20,57 @@ describe("devicesAction", () => {
       revokeDevice: vi.fn(async () => true),
     };
     const setStatusMessage = vi.fn();
-    const launchChoicePopup = vi.fn(async () => device.token);
+    const launchChoicePopup = vi.fn(async () => device.verifier);
     await runDevicesAction({
       bridgeDaemon: fakeDaemon,
       popup: { launchChoicePopup } as any,
       setStatusMessage,
     });
-    expect(fakeDaemon.revokeDevice).toHaveBeenCalledWith(device.token);
+    expect(fakeDaemon.revokeDevice).toHaveBeenCalledWith(device.verifier);
     expect(setStatusMessage).toHaveBeenCalledWith(`revoked ${device.clientName}`);
+  });
+
+  it("names each device to the popup by its verifier, and shows the verifier nowhere", async () => {
+    const device = makeDevice();
+    const setStatusMessage = vi.fn();
+    const launchChoicePopup = vi.fn(async () => "not-a-listed-device");
+    await runDevicesAction({
+      bridgeDaemon: { listDevices: vi.fn(async () => [device]), revokeDevice: vi.fn(async () => false) },
+      popup: { launchChoicePopup } as any,
+      setStatusMessage,
+    });
+    const [title, message, options] = launchChoicePopup.mock.calls[0] as unknown as [string, string, Array<{ id: string; label: string }>];
+    expect(options.map((option) => option.id)).toEqual([device.verifier]);
+    expect(`${title} ${message} ${options.map((option) => option.label).join(" ")}`).not.toContain(device.verifier);
+    expect(JSON.stringify(setStatusMessage.mock.calls)).not.toContain("not-a-listed-device");
+  });
+
+  it("says so while the device list still holds tokens, when it has nothing else to say", async () => {
+    const device = makeDevice();
+    const notice = "Could not write bridge device store (ENOSPC): the device list still holds device tokens as issued, until a write of it succeeds";
+    const dismissed = vi.fn();
+    await runDevicesAction({
+      bridgeDaemon: { listDevices: vi.fn(async () => [device]), revokeDevice: vi.fn(), deviceStoreNotice: () => notice },
+      popup: { launchChoicePopup: vi.fn(async () => null) } as any,
+      setStatusMessage: dismissed,
+    });
+    const empty = vi.fn();
+    await runDevicesAction({
+      bridgeDaemon: { listDevices: vi.fn(async () => []), revokeDevice: vi.fn(), deviceStoreNotice: () => notice },
+      popup: {} as any,
+      setStatusMessage: empty,
+    });
+    const revoked = vi.fn();
+    await runDevicesAction({
+      bridgeDaemon: { listDevices: vi.fn(async () => [device]), revokeDevice: vi.fn(async () => true), deviceStoreNotice: () => notice },
+      popup: { launchChoicePopup: vi.fn(async () => device.verifier) } as any,
+      setStatusMessage: revoked,
+    });
+
+    expect(dismissed.mock.calls).toEqual([[notice]]);
+    expect(empty.mock.calls).toEqual([[notice]]);
+    // A revocation reports its own outcome.
+    expect(revoked.mock.calls).toEqual([[`revoked ${device.clientName}`]]);
   });
 
   it("status-messages when no devices paired", async () => {
@@ -79,7 +122,7 @@ describe("devicesAction", () => {
       revokeDevice: vi.fn(async () => false),
     };
     const setStatusMessage = vi.fn();
-    const launchChoicePopup = vi.fn(async () => device.token);
+    const launchChoicePopup = vi.fn(async () => device.verifier);
     await runDevicesAction({
       bridgeDaemon: fakeDaemon,
       popup: { launchChoicePopup } as any,
@@ -135,7 +178,7 @@ describe("devicesAction", () => {
           listDevices: vi.fn(async () => [device]),
           revokeDevice: vi.fn(async () => { throw failure; }),
         },
-        popup: { launchChoicePopup: vi.fn(async () => device.token) } as any,
+        popup: { launchChoicePopup: vi.fn(async () => device.verifier) } as any,
         setStatusMessage,
       })).resolves.toBeUndefined();
     }

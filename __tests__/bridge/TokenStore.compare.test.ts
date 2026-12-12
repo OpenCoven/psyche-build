@@ -8,8 +8,9 @@ import path from "node:path";
  * How the device store compares a presented token with the ones it holds.
  *
  * A timing difference cannot be asserted in a test, so what is pinned is the
- * mechanism: every stored token is compared, each through `timingSafeEqual`,
- * and the store's source has no ordinary string comparison of a token left.
+ * mechanism: the presented token's verifier is compared with every stored
+ * one, each through `timingSafeEqual`, and the store's source has no ordinary
+ * string comparison of a token or a verifier left.
  * Tokens here are issued by the store under test into a temporary directory.
  */
 
@@ -92,7 +93,7 @@ describe("TokenStore token comparison", () => {
   it("tells apart strings that differ only in an unpaired surrogate", async () => {
     // Possible only in a device file written by hand: issued tokens are hex.
     // UTF-8 would turn each of these into the same replacement character.
-    const { TokenStore } = await import("../../src/services/bridge/TokenStore");
+    const { TokenStore, deviceVerifier } = await import("../../src/services/bridge/TokenStore");
     const tail = "synthetic-token-with-an-odd-first-character";
     const stored = `\ufffd${tail}`;
     await fs.mkdir(path.join(tmpHome, ".psyche", "bridge"), { recursive: true });
@@ -105,11 +106,11 @@ describe("TokenStore token comparison", () => {
     expect((await store.validate(stored))?.clientName).toBe("odd");
     expect(await store.validate(`\ud800${tail}`)).toBeNull();
     expect(await store.validate(`\udfff${tail}`)).toBeNull();
-    expect(await store.revoke(`\ud800${tail}`)).toBe(false);
+    expect(await store.revoke(deviceVerifier(`\ud800${tail}`))).toBe(false);
   });
 
   it("treats two records with one token as before: the first is found, both are revoked", async () => {
-    const { TokenStore } = await import("../../src/services/bridge/TokenStore");
+    const { TokenStore, deviceVerifier } = await import("../../src/services/bridge/TokenStore");
     const token = "synthetic-token-written-twice-by-hand-0001";
     const record = (clientName: string) => ({ token, clientId: "c", clientName, pairedAt: "x", lastSeenAt: "x" });
     await fs.mkdir(path.join(tmpHome, ".psyche", "bridge"), { recursive: true });
@@ -120,32 +121,35 @@ describe("TokenStore token comparison", () => {
     const store = new TokenStore();
 
     expect((await store.validate(token))?.clientName).toBe("first");
-    await store.touch(token);
+    await store.touch(deviceVerifier(token));
     const [first, second] = await store.list();
     expect(first.lastSeenAt).not.toBe("x");
     expect(second.lastSeenAt).toBe("x");
-    expect(await store.revoke(token)).toBe(true);
+    expect(await store.revoke(deviceVerifier(token))).toBe(true);
     expect(await store.list()).toEqual([]);
   });
 
   it("finds the device to touch and to revoke the same way", async () => {
     const { store, devices } = await storeWithThreeDevices();
 
-    await store.touch(devices[1].token);
+    const { deviceVerifier } = await import("../../src/services/bridge/TokenStore");
+    await store.touch(devices[1].device.verifier);
     expect(comparisons).toHaveLength(3);
     comparisons.length = 0;
-    expect(await store.revoke(devices[1].token)).toBe(true);
+    expect(await store.revoke(devices[1].device.verifier)).toBe(true);
     expect(comparisons).toHaveLength(3);
 
     expect((await store.list()).map((d) => d.clientName)).toEqual(["one", "three"]);
-    expect(await store.revoke(`${devices[0].token}0`)).toBe(false);
+    expect(await store.revoke(deviceVerifier(`${devices[0].token}0`))).toBe(false);
+    // Nor by the token itself, which names no device.
+    expect(await store.revoke(devices[0].token)).toBe(false);
     expect(await store.list()).toHaveLength(2);
   });
 
-  it("has no ordinary string comparison of a token in its source", () => {
+  it("has no ordinary string comparison of a token or a verifier in its source", () => {
     const source = readFileSync(new URL("../../src/services/bridge/TokenStore.ts", import.meta.url), "utf8")
-      // The shape check of a record read from disk asks for a type, not a value.
-      .replace('typeof device.token === "string"', "");
-    expect(source.match(/token\s*[!=]==?|[!=]==?\s*(\w+\.)?token\b/g) ?? []).toEqual([]);
+      // A shape check asks for a type, not a value.
+      .replace(/typeof [\w.]+ [!=]== "string"/g, "");
+    expect(source.match(/\b(token|verifier)\s*[!=]==?|[!=]==?\s*(\w+\.)?(token|verifier)\b/g) ?? []).toEqual([]);
   });
 });

@@ -8,7 +8,8 @@
 import { bridgeFailureStatus } from "../../services/bridge/readStateFile.js";
 
 export interface DeviceRecord {
-  token: string;
+  /** What the host knows the device by. Not its token, which the host does not keep. */
+  verifier: string;
   clientId: string;
   clientName: string;
   pairedAt: string;
@@ -28,7 +29,9 @@ export interface DevicesPopup {
 export interface DevicesActionContext {
   bridgeDaemon: {
     listDevices(): Promise<DeviceRecord[]>;
-    revokeDevice(token: string): Promise<boolean>;
+    revokeDevice(verifier: string): Promise<boolean>;
+    /** Set while the device list could not be rewritten without its tokens. */
+    deviceStoreNotice?(): string | null;
   } | null | undefined;
   popup: DevicesPopup;
   setStatusMessage?: (msg: string) => void;
@@ -48,8 +51,10 @@ export async function runDevicesAction(ctx: DevicesActionContext): Promise<void>
     ctx.setStatusMessage?.(bridgeFailureStatus(error, "could not read the paired devices"));
     return;
   }
+  // Shown when nothing else is: a revocation reports its own outcome.
+  const notice = ctx.bridgeDaemon.deviceStoreNotice?.() ?? null;
   if (devices.length === 0) {
-    ctx.setStatusMessage?.("no paired devices");
+    ctx.setStatusMessage?.(notice ?? "no paired devices");
     return;
   }
 
@@ -57,14 +62,17 @@ export async function runDevicesAction(ctx: DevicesActionContext): Promise<void>
     "Paired devices — pick to revoke",
     "Select a device to revoke its access.",
     devices.map((d) => ({
-      id: d.token,
+      id: d.verifier,
       label: `${d.clientName} — paired ${new Date(d.pairedAt).toLocaleDateString()}`,
       danger: true,
     })),
   );
-  if (!selected) return;
+  if (!selected) {
+    if (notice) ctx.setStatusMessage?.(notice);
+    return;
+  }
 
-  const deviceLabel = devices.find((d) => d.token === selected)?.clientName ?? selected;
+  const deviceLabel = devices.find((d) => d.verifier === selected)?.clientName ?? "the device";
   try {
     const ok = await ctx.bridgeDaemon.revokeDevice(selected);
     ctx.setStatusMessage?.(ok ? `revoked ${deviceLabel}` : "revoke failed");

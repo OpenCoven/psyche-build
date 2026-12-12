@@ -6,7 +6,7 @@ import { WebSocket } from "ws";
 import { BridgeDaemon } from "../../src/services/bridge/BridgeDaemon";
 import { PaneStreamHub } from "../../src/services/bridge/PaneStreamHub";
 import { PairingFlow } from "../../src/services/bridge/PairingFlow";
-import { TokenStore } from "../../src/services/bridge/TokenStore";
+import { TokenStore, deviceVerifier } from "../../src/services/bridge/TokenStore";
 import { PROTOCOL_VERSION } from "../../src/services/bridge/wireProtocol";
 import { LogService } from "../../src/services/LogService";
 
@@ -280,7 +280,7 @@ describe("bridge identity on disk: the device list goes bad while the bridge run
     const token = await pairDevice(port, pairing);
     await fs.writeFile(devicesFile(), CORRUPT, "utf8");
 
-    await expect(daemon.revokeDevice(token)).rejects.toThrow("Invalid bridge device store");
+    await expect(daemon.revokeDevice(deviceVerifier(token))).rejects.toThrow("Invalid bridge device store");
     await expect(daemon.listDevices()).rejects.toThrow("Invalid bridge device store");
     expect(await fs.readFile(devicesFile(), "utf8")).toBe(CORRUPT);
   });
@@ -312,7 +312,7 @@ describe("bridge identity on disk: the device list goes bad while the bridge run
     const revoked = await pairDevice(port, first.pairing);
 
     // A second store on the same file stands in for a second cockpit.
-    expect(await new TokenStore().revoke(revoked)).toBe(true);
+    expect(await new TokenStore().revoke(deviceVerifier(revoked))).toBe(true);
 
     const refused = await connect(port);
     refused.send(hello(revoked));

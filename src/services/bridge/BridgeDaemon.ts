@@ -119,17 +119,17 @@ export const BRIDGE_NOT_RUNNING_MESSAGE =
 
 /**
  * What the mobile gateway knows a paired device by. It is a digest of the
- * device's token and not the token: the gateway keys what it remembers by
- * this, and has no use for a credential. It is the same on every connection
- * the device makes, and a new pairing gets a new one. A session with no token
- * gets the empty scope, which the gateway refuses to remember anything for.
+ * verifier the device file holds for the device: the gateway keys what it
+ * remembers by this, and neither holds a credential nor the name the device
+ * is revoked by. It is the same on every connection the device makes, and a
+ * new pairing gets a new one. A session that authenticated as no device gets
+ * the empty scope, which the gateway refuses to remember anything for.
  */
-function deviceScopeForToken(token: string | null): string {
-  if (!token) return "";
-  // Over UTF-16 code units, so that no two different tokens share a scope.
+function deviceScopeFor(verifier: string | null): string {
+  if (!verifier) return "";
   return createHash("sha256")
     .update("psyche-bridge-device-scope\0")
-    .update(Buffer.from(token, "utf16le"))
+    .update(verifier, "utf8")
     .digest("hex");
 }
 
@@ -231,6 +231,22 @@ export class BridgeDaemon {
     // and the file is left exactly as it was found.
     await this.tokens.list();
     this.tls = await loadOrCreateTLS();
+    // A list an earlier build wrote holds each device's token as it was
+    // issued. It is rewritten here to hold a verifier in its place: after the
+    // list and the TLS identity have been read, so that a bridge they stop
+    // has not taken a step that cannot be undone, and before anything
+    // listens. If the write fails the bridge still starts: the old file is
+    // whole, every device in it still authenticates, and the next write of
+    // any kind migrates it.
+    const migration = await this.tokens.migrate();
+    if (migration.failure) {
+      LogService.getInstance().warn(this.migrationNotice(migration.failure), 'bridge');
+    } else if (migration.migrated > 0) {
+      LogService.getInstance().info(
+        `bridge device store migrated: ${migration.migrated} device(s) now stored by verifier, not by token`,
+        'bridge',
+      );
+    }
     this.hub = this.opts.hubFactory
       ? this.opts.hubFactory(this.opts.sessionName)
       : new PaneStreamHub(this.opts.sessionName);
@@ -298,6 +314,12 @@ export class BridgeDaemon {
     // closing as if it had worked.
     if (!this.listener) throw new BridgeStateError(BRIDGE_NOT_RUNNING_MESSAGE);
     await this.tokens.list();
+    // Nor while the list is known not to take a write: the migration that
+    // failed at start is tried again first, and its failure is the answer.
+    if (this.tokens.migrationFailure) {
+      const again = await this.tokens.migrate();
+      if (again.failure) throw again.failure;
+    }
     return this.pairing.open();
   }
 
@@ -305,14 +327,28 @@ export class BridgeDaemon {
     return this.tokens.list();
   }
 
-  async revokeDevice(token: string): Promise<boolean> {
-    const ok = await this.tokens.revoke(token);
+  /**
+   * Words for the host's user while the device list could not be rewritten
+   * without its tokens, or `null`. They hold no path and no token.
+   */
+  deviceStoreNotice(): string | null {
+    const failure = this.tokens.migrationFailure;
+    return failure ? this.migrationNotice(failure) : null;
+  }
+
+  private migrationNotice(failure: BridgeStateError): string {
+    return `${failure.message}: the device list still holds device tokens as issued, until a write of it succeeds`;
+  }
+
+  /** Revoke the device the list shows under this verifier. A token given here revokes nothing. */
+  async revokeDevice(verifier: string): Promise<boolean> {
+    const ok = await this.tokens.revoke(verifier);
     if (!ok) return false;
-    this.mobileGateway?.forgetDevice(deviceScopeForToken(token));
-    // Close any live session that authenticated with this token
+    this.mobileGateway?.forgetDevice(deviceScopeFor(verifier));
+    // Close any live session that authenticated as this device
     if (this.listener) {
       for (const s of this.listener.activeSessions) {
-        if (s.token === token) s.close("revoked by host");
+        if (s.verifier === verifier) s.close("revoked by host");
       }
     }
     return true;
@@ -458,9 +494,21 @@ export class BridgeDaemon {
           if (s.rejected || !s.isOpen()) return;
           if (rec) {
             s.state = "authenticated";
-            // The stored token, which is what revocation compares with.
-            s.token = rec.token;
-            await this.tokens.touch(m.payload.token);
+            // What the device file knows the device by, and what revocation
+            // looks for. The token itself is kept nowhere from here on.
+            s.verifier = rec.verifier;
+            try {
+              await this.tokens.touch(rec.verifier);
+            } catch (error) {
+              // While the list could not be migrated it takes no write, and
+              // this one would fail for every device at every `hello`. The
+              // device is authenticated all the same and is not sent an
+              // error for it: the bridge started on the promise that no
+              // device is dropped. Otherwise a failed write is reported to
+              // the device as before.
+              if (!this.tokens.migrationFailure) throw error;
+              this.logHostFailure("record of when a device was last seen", error);
+            }
           } else {
             s.send({ type: "error", payload: { code: "invalid_token", message: "token not recognized" } });
             // session stays unauthenticated; caller may then run :pair on the Mac and retry
@@ -479,19 +527,20 @@ export class BridgeDaemon {
           s.send({ type: "pairRejected", payload: { reason: outcome } });
           return;
         }
-        const rec = await this.tokens.issue(m.payload.clientId, m.payload.clientName);
+        const issued = await this.tokens.issue(m.payload.clientId, m.payload.clientName);
         // The connection can be refused by the authentication deadline, or
-        // simply drop, while the token is being written. The peer will never
-        // be sent it, so it must not remain a valid credential nobody holds.
+        // simply drop, while the device is being written. The peer will never
+        // be sent its token, so it must not remain a valid credential nobody holds.
         if (s.rejected || !s.isOpen()) {
-          await this.tokens.revoke(rec.token);
+          await this.tokens.revoke(issued.device.verifier);
           return;
         }
         s.state = "authenticated";
-        s.token = rec.token;
+        s.verifier = issued.device.verifier;
         s.clientId = m.payload.clientId;
         s.clientName = m.payload.clientName;
-        s.send({ type: "pairAccepted", payload: { token: rec.token } });
+        // The only place the token leaves the host, and the last it is held.
+        s.send({ type: "pairAccepted", payload: { token: issued.token } });
         return;
       }
       case "listPanes":
@@ -854,7 +903,7 @@ export class BridgeDaemon {
 
     try {
       const response = await this.mobileGateway.handle(request, {
-        deviceScope: deviceScopeForToken(s.token),
+        deviceScope: deviceScopeFor(s.verifier),
         ownerId: this.ownerIdForSession(s),
         connectionId: s.connectionId,
         sendBinary,
