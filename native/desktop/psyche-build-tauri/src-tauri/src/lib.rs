@@ -7407,6 +7407,28 @@ pub(crate) mod workspace_panel_tests {
     pub(super) static ATTACH_CLIENT_TEST: Mutex<()> = parking_lot::const_mutex(());
 
     #[test]
+    fn a_new_main_document_releases_only_current_attach_clients() {
+        let _serial = ATTACH_CLIENT_TEST.lock();
+        let starting = format!("reload-attach-starting-{}", std::process::id());
+        let unknown = format!("reload-attach-unknown-{}", std::process::id());
+        let reserved = PendingPtyStart::reserve(&starting).unwrap();
+        let generation = reserved.token.generation;
+        let previous = {
+            let mut clients = pty_launch::ATTACH_CLIENTS.lock();
+            let document = clients.document();
+            assert!(clients.record(document, &starting, generation));
+            assert!(clients.record(document, &unknown, 7));
+            clients.begin_document(document + 1)
+        };
+        assert_eq!(pty_launch::release_attach_clients(previous), 1);
+        let mut clients = pty_launch::ATTACH_CLIENTS.lock();
+        let next = clients.document() + 1;
+        assert!(clients.begin_document(next).is_empty());
+        drop(clients);
+        drop(reserved);
+    }
+
+    #[test]
     fn an_attach_from_a_replaced_document_is_refused_before_it_starts() {
         let _serial = ATTACH_CLIENT_TEST.lock();
         let current = pty_launch::ATTACH_CLIENTS.lock().document();

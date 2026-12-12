@@ -4543,7 +4543,7 @@
   // restores its panes. Retry only those two transient refusals, briefly and a
   // bounded number of times; any other error is reported at once.
   var PTY_ATTACH_RETRY_DELAYS_MS = [120, 240, 480, 800, 1200];
-  function attachPtyAfterReload(request) {
+  function attachPtyAfterReload(request, canRetry) {
     var attempt = 0;
     function tryAttach() {
       return invoke("pty_attach", request).catch(function (error) {
@@ -4553,7 +4553,10 @@
         if (!transient || attempt >= PTY_ATTACH_RETRY_DELAYS_MS.length) throw error;
         var delay = PTY_ATTACH_RETRY_DELAYS_MS[attempt];
         attempt += 1;
-        return new Promise(function (resolve) { setTimeout(resolve, delay); }).then(tryAttach);
+        return new Promise(function (resolve) { setTimeout(resolve, delay); }).then(function () {
+          if (!canRetry()) throw error;
+          return tryAttach();
+        });
       });
     }
     return tryAttach();
@@ -4598,6 +4601,8 @@
         rows: thread.term ? thread.term.rows : 40,
         document: (state.env || {}).main_document,
       },
+    }, function () {
+      return isLiveThread(thread) && !thread.closeStarted && thread.ptyLifecycleToken === ptyLifecycleToken;
     }).then(function (ptyStartResult) {
       thread.startInFlight = false;
       thread.ptyGeneration = ptyStartResult && Number.isSafeInteger(ptyStartResult.generation) &&
