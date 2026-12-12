@@ -122,10 +122,21 @@ durable device token with pane-input rights.
 codes, with close reason `exhausted`; the client sees `pairRejected` with reason
 `too_many_attempts`, and the host must consciously run `:pair` again. Pairing-code
 comparison uses `timingSafeEqual` behind a length guard. The legacy loopback
-daemon token also uses a guarded timing-safe comparison. In contrast, LAN
-`TokenStore.validate` uses ordinary JavaScript string equality to search device
-records; no constant-time device-token lookup is claimed. This is a documented
-implementation gap, not a change to token issuance or authentication.
+daemon token also uses a guarded timing-safe comparison.
+
+The LAN `TokenStore` finds a device by comparing SHA-256 digests of the
+presented token and of each stored one with `timingSafeEqual`, in `validate`,
+`touch` and `revoke`. Hashing gives both sides one length, so the length of
+what a peer presents decides nothing, and every record is compared with no
+early exit. This says less than "constant-time lookup", which is not claimed:
+
+- the time taken grows with the number of paired devices, and includes reading
+  and parsing `devices.json` on each call;
+- the tokens are still stored as they are issued. Storing only a verifier is a
+  change to the stored format and has not been made (#506);
+- after the lookup, the daemon's own handling of a match and of a miss takes
+  different paths and different time. That difference is whether a 256-bit
+  token is valid, which the answer states anyway.
 
 `PairingFlow.attempt` returns the outcome — `accepted`, `invalid_code`,
 `too_many_attempts`, `expired`, `no_window_open` — and the daemon forwards it

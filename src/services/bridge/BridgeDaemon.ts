@@ -458,7 +458,8 @@ export class BridgeDaemon {
           if (s.rejected || !s.isOpen()) return;
           if (rec) {
             s.state = "authenticated";
-            s.token = m.payload.token;
+            // The stored token, which is what revocation compares with.
+            s.token = rec.token;
             await this.tokens.touch(m.payload.token);
           } else {
             s.send({ type: "error", payload: { code: "invalid_token", message: "token not recognized" } });
