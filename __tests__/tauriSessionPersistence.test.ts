@@ -1764,6 +1764,105 @@ describe('Tauri workspace persistence model', () => {
     }
   });
 
+  test.each(['refused', 'attached'])(
+    'a close that fails during an attach leaves the pane retryable (attach %s)',
+    async (outcome) => {
+      vi.useFakeTimers();
+      try {
+        const thread: Record<string, any> = {
+          id: 'panel', name: 'panel', launch: { launchKind: 'shell' }, persistentLive: true,
+        };
+        let settleAttach: (value?: unknown) => void = () => undefined;
+        let failClose: (error: unknown) => void = () => undefined;
+        let attaches = 0;
+        const invoke = vi.fn((command: string) => {
+          if (command === 'pty_attach') {
+            attaches += 1;
+            if (attaches > 1) return Promise.resolve({ generation: 9 });
+            if (outcome === 'refused') return Promise.reject("thread 'panel' already running");
+            return new Promise((resolve) => { settleAttach = resolve; });
+          }
+          if (command === 'native_session_stop') {
+            return new Promise((_resolve, reject) => { failClose = reject; });
+          }
+          return Promise.resolve(true);
+        });
+        const noop = () => undefined;
+        const shared = {
+          invoke, state: { threads: [thread] }, syncThreadPaneMetadata: noop,
+          refreshSidebar: noop, refreshTabs: noop, saveWorkspaceSoon: noop, setStatus: noop,
+          findThread: () => thread, findProject: () => null, setProjectStatus: noop,
+          noteStatusActivity: noop,
+        };
+        const isLiveThread = compileFunction(functionSource('isLiveThread'), shared);
+        const isPersistentThread = compileFunction(functionSource('isPersistentThread'));
+        const attach = compileFunction<(pane: typeof thread) => Promise<boolean>>(
+          functionSource('attachThreadClient'), {
+            ...shared, isLiveThread,
+            ensureThreadPtyController: noop, attentionTracker: { forget: noop },
+            syncThreadAttentionChrome: noop,
+            stopThreadPty: compileFunction(functionSource('stopThreadPty'), shared),
+            attachPtyAfterReload: compileFunction(functionSource('attachPtyAfterReload'), {
+              invoke, PTY_ATTACH_RETRY_DELAYS_MS: [120],
+            }),
+          },
+        );
+        const close = compileFunction<(id: string) => Promise<boolean>>(
+          functionSource('closeThread'), {
+            ...shared, isPersistentThread,
+            settlePaneAfterFailedClose: compileFunction(
+              functionSource('settlePaneAfterFailedClose'), { ...shared, isPersistentThread },
+            ),
+          },
+        );
+        const retry = compileFunction<(id: string) => Promise<boolean>>(
+          functionSource('retryThread'), {
+            ...shared, isLiveThread, isPersistentThread,
+            attachThreadClientAndResolveRecovery: attach,
+          },
+        );
+
+        const starting = attach(thread);
+        await vi.advanceTimersByTimeAsync(0);
+        const closing = close(thread.id);
+        await vi.advanceTimersByTimeAsync(0);
+        settleAttach({ generation: 4 });
+        await vi.runAllTimersAsync();
+        await expect(starting).resolves.toBe(false);
+        expect(attaches).toBe(1);
+        failClose('failed to run tmux');
+        await expect(closing).resolves.toBe(false);
+
+        expect(thread).toMatchObject({
+          closeStarted: false, startInFlight: false, spawning: false,
+          status: 'failed', persistentLive: true,
+        });
+        await expect(retry(thread.id)).resolves.toBe(true);
+        expect(thread).toMatchObject({ status: 'running', ptyGeneration: 9 });
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  test('a close that fails while the attach is still waiting does not disturb it', async () => {
+    const thread: Record<string, any> = {
+      id: 'panel', status: 'starting', spawning: true, startInFlight: true, ptyStarted: false,
+      launch: { launchKind: 'shell' },
+    };
+    const settle = compileFunction<(pane: typeof thread) => void>(
+      functionSource('settlePaneAfterFailedClose'), {
+        isPersistentThread: () => true, syncThreadPaneMetadata: () => undefined,
+        refreshSidebar: () => undefined, refreshTabs: () => undefined,
+      },
+    );
+    settle(thread);
+    expect(thread).toMatchObject({ status: 'starting', spawning: true, startInFlight: true });
+    Object.assign(thread, { status: 'running', startInFlight: false, ptyStarted: true });
+    settle(thread);
+    expect(thread.status).toBe('running');
+  });
+
   test('retries an attach only while a reloaded page waits for the old client to go', async () => {
     vi.useFakeTimers();
     try {

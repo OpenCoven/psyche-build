@@ -7203,6 +7203,23 @@
     return true;
   }
 
+  // An attach that settles while its pane is closing leaves the pane's status
+  // alone, because the pane is expected to go. When the close fails the pane
+  // stays, so give it the state that offers Retry.
+  function settlePaneAfterFailedClose(thread) {
+    if (thread.startInFlight || thread.ptyStarted || thread.status !== "starting") return;
+    thread.status = "failed";
+    thread.spawning = false;
+    thread.stopRequested = false;
+    thread.finishedAt = Date.now();
+    // The session was not confirmed stopped, so Retry must attach to it rather
+    // than create a second one. A missing session is found out on that attach.
+    if (isPersistentThread(thread)) thread.persistentLive = true;
+    syncThreadPaneMetadata(thread);
+    refreshSidebar();
+    refreshTabs();
+  }
+
   async function closeThread(id, options) {
     var thread = findThread(id);
     if (!thread || thread.closeStarted) return false;
@@ -7254,6 +7271,7 @@
       } catch (error) {
         thread.closeStarted = false;
         thread.closing = false;
+        settlePaneAfterFailedClose(thread);
         setStatus("failed to stop " + thread.name + ": " + String(error), "error");
         return false;
       }
@@ -7266,6 +7284,7 @@
         thread.closeStarted = false;
         thread.closing = false;
         if (!thread.startInFlight) thread.stopRequested = false;
+        settlePaneAfterFailedClose(thread);
         setStatus("failed to confirm terminal shutdown for " + thread.name, "error");
         return false;
       }
