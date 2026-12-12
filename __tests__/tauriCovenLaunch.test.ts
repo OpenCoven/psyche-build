@@ -633,6 +633,7 @@ describe('Tauri Coven launch project scope', () => {
         settings: { maxProjects: 5 },
         HARD_MAX_PROJECTS: 10,
         isRestoringWorkspace: false,
+        setWorkspaceNotRestored: () => undefined,
         restoreSavedProjects: async (
           projects: Array<Record<string, unknown>>,
           activeProjectId: string,
@@ -788,6 +789,7 @@ describe('Tauri Coven launch project scope', () => {
         settings: { maxProjects: 5 },
         HARD_MAX_PROJECTS: 10,
         isRestoringWorkspace: false,
+        setWorkspaceNotRestored: () => undefined,
         restoreSavedProjects: async () => {
           throw new Error('restoreSavedProjects should not run without saved projects');
         },
@@ -894,6 +896,7 @@ describe('Tauri Coven launch project scope', () => {
           getItem: (key: string) => storage.get(key) || null,
         },
         LEGACY_WORKSPACE_STATE_KEY: 'legacy-workspace',
+        state,
         legacyWorkspaceMigration,
         setStatus: (message: string, level: string) => statuses.push([message, level]),
       },
@@ -909,6 +912,7 @@ describe('Tauri Coven launch project scope', () => {
         settings: { maxProjects: 5 },
         HARD_MAX_PROJECTS: 10,
         isRestoringWorkspace: false,
+        setWorkspaceNotRestored: () => undefined,
         restoreSavedProjects: async () => {
           throw new Error('legacy projects must not restore');
         },

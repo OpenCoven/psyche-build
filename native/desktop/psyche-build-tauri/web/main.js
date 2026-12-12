@@ -1385,6 +1385,9 @@
    */
   var state = {
     env: null,
+    /** The stored workspace could not be read, or boot failed before restoring
+     *  it. Nothing is saved over it until the user asks, from the save notice. */
+    workspaceNotRestored: false,
     projects: [],
     threads: [],
     activeProjectId: null,
@@ -2340,7 +2343,9 @@
   var LEGACY_WORKSPACE_STATE_KEY = "psyche.tauri.workspace.v1";
   var settings = loadSettings();
   var projectAppearances = loadProjectAppearances();
-  var isRestoringWorkspace = false;
+  // True until boot has restored the stored workspace. A save before then would
+  // replace the stored panes with a page that has none.
+  var isRestoringWorkspace = true;
   var legacyWorkspaceMigration = { projectsPreserved: false };
   var saveWorkspaceTimer = 0;
 
@@ -2599,11 +2604,42 @@
   var workspaceSaveQueue = Promise.resolve();
   var workspaceSaveCriticalSection = null;
   var workspaceSaveNotice = document.getElementById("workspace-save-notice");
-  document.getElementById("workspace-save-retry").addEventListener("click", function () {
-    saveWorkspaceNow().catch(function () {});
+  var workspaceSaveNoticeText = workspaceSaveNotice.querySelector("[role=alert]");
+  var workspaceSaveRetry = document.getElementById("workspace-save-retry");
+  var WORKSPACE_SAVE_NOTICE = {
+    text: workspaceSaveNoticeText.textContent,
+    action: workspaceSaveRetry.textContent,
+  };
+  function setWorkspaceNotRestored(notRestored) {
+    state.workspaceNotRestored = notRestored;
+    isRestoringWorkspace = notRestored;
+    workspaceSaveNoticeText.textContent = notRestored
+      ? "The saved workspace was not restored, so changes are not being saved. " +
+        "Reopen the app to try again, or replace it with what is open now."
+      : WORKSPACE_SAVE_NOTICE.text;
+    workspaceSaveRetry.textContent = notRestored
+      ? "Replace saved workspace"
+      : WORKSPACE_SAVE_NOTICE.action;
+    if (notRestored) workspaceSaveNotice.hidden = false;
+  }
+  async function retryWorkspaceSave() {
+    if (!state.workspaceNotRestored) return saveWorkspaceNow();
+    // The protection stays on until this one save has replaced the stored
+    // workspace, so nothing else can write, close or remove in between.
+    await queueWorkspaceSave({ replace: true });
+    setWorkspaceNotRestored(false);
+    return true;
+  }
+  workspaceSaveRetry.addEventListener("click", function () {
+    retryWorkspaceSave().catch(function () {});
   });
-  function queueWorkspaceSave() {
-    if (isRestoringWorkspace) return workspaceSaveQueue;
+  function queueWorkspaceSave(options) {
+    var replace = !!(options && options.replace);
+    // Callers that need a durable record must see that there is none.
+    if (state.workspaceNotRestored && !replace) {
+      return Promise.reject(new Error("the saved workspace was not restored; nothing was saved"));
+    }
+    if (isRestoringWorkspace && !replace) return workspaceSaveQueue;
     workspaceSaveQueue = workspaceSaveQueue.catch(function () {});
     var requestedVersion;
     var save = workspaceSaveQueue.then(function () {
@@ -2629,7 +2665,7 @@
     return workspaceSaveQueue;
   }
   function saveWorkspaceNow() {
-    if (isRestoringWorkspace) return workspaceSaveQueue;
+    if (isRestoringWorkspace) return queueWorkspaceSave();
     if (workspaceSaveCriticalSection) {
       workspaceSaveCriticalSection.requestVersion += 1;
       return workspaceSaveCriticalSection.promise;
@@ -2712,10 +2748,12 @@
       var saved = await invoke("workspace_load");
       if (saved) {
         var sanitized = model.sanitizeWorkspaceV3(saved);
+        state.workspaceNotRestored = !sanitized;
         if (!sanitized) setStatus("workspace restore failed: invalid workspace v3", "error");
         return sanitized;
       }
     } catch (error) {
+      state.workspaceNotRestored = true;
       setStatus("workspace restore failed: " + String(error), "error");
       return null;
     }
@@ -7207,7 +7245,9 @@
   // alone, because the pane is expected to go. When the close fails the pane
   // stays, so give it the state that offers Retry.
   function settlePaneAfterFailedClose(thread) {
-    if (thread.startInFlight || thread.ptyStarted || thread.status !== "starting") return;
+    if (thread.startInFlight || thread.ptyStarted) return;
+    // A restored pane reads "running" until its first attach begins.
+    if (thread.status !== "starting" && thread.status !== "running") return;
     thread.status = "failed";
     thread.spawning = false;
     thread.stopRequested = false;
@@ -7353,7 +7393,8 @@
     }
     refreshSidebar();
     refreshTabs();
-    if (!options || options.persist !== false) await saveWorkspaceNow();
+    // With the stored workspace not restored, the pane was never recorded there.
+    if ((!options || options.persist !== false) && !state.workspaceNotRestored) await saveWorkspaceNow();
     return true;
   }
 
@@ -10688,6 +10729,14 @@
   async function removeProject(id) {
     var project = findProject(id);
     if (!project || project.closing) return false;
+    if (state.workspaceNotRestored) {
+      // Removal stops the project's sessions, then has to record that.
+      setStatus(
+        project.name + " cannot be closed until the saved workspace is replaced or restored",
+        "error"
+      );
+      return false;
+    }
     function hasUnresolvedCovenLaunch() {
       return state.threads.some(function (thread) {
         return thread.projectId === id
@@ -11938,7 +11987,7 @@
     try {
       if (!(await guardDirtyFiles(state.openFiles.slice()))) return;
       destroyingWindow = true;
-      await saveWorkspaceNow();
+      if (!state.workspaceNotRestored) await saveWorkspaceNow();
       await currentWindow.destroy();
     } catch (error) {
       destroyingWindow = false;
@@ -17571,48 +17620,46 @@
     var saved = await readSavedWorkspace();
     var project = null;
     isRestoringWorkspace = true;
-    try {
-      if (saved && saved.projects.length) {
-        var restored = await restoreSavedProjects(
-          saved.projects,
-          saved.activeProjectId,
-          Math.min(settings.maxProjects, HARD_MAX_PROJECTS)
-        );
-        state.projects = restored.projects;
-        if (typeof assignActiveProjectId === "function") {
-          assignActiveProjectId(restored.activeProjectId, { resetAgentControl: false });
-        } else {
-          Object.assign(state, { activeProjectId: restored.activeProjectId });
-        }
-        await invoke("native_project_reconcile", {
-          roots: state.projects.map(function (savedProject) { return savedProject.root; }),
-          document: (state.env || {}).main_document,
-        });
-        state.projects.forEach(function (savedProject) {
-          savedProject.nativeAuthorityReady = true;
-        });
-        project = activeProject();
-        await Promise.all(state.projects.map(function (savedProject) {
-          return refreshProjectWorktrees(savedProject);
-        }));
+    if (saved && saved.projects.length) {
+      var restored = await restoreSavedProjects(
+        saved.projects,
+        saved.activeProjectId,
+        Math.min(settings.maxProjects, HARD_MAX_PROJECTS)
+      );
+      state.projects = restored.projects;
+      if (typeof assignActiveProjectId === "function") {
+        assignActiveProjectId(restored.activeProjectId, { resetAgentControl: false });
       } else {
-        await invoke("native_project_reconcile", {
-          roots: [],
-          document: (state.env || {}).main_document,
-        });
+        Object.assign(state, { activeProjectId: restored.activeProjectId });
       }
-      var liveSessionIds = [];
-      if (!legacyWorkspaceMigration.projectsPreserved) {
-        try {
-          liveSessionIds = await invoke("native_session_list");
-        } catch (error) {
-          setStatus("native session discovery failed: " + String(error), "error");
-        }
-      }
-      if (saved) await restorePersistedSessions(saved, liveSessionIds);
-    } finally {
-      isRestoringWorkspace = false;
+      await invoke("native_project_reconcile", {
+        roots: state.projects.map(function (savedProject) { return savedProject.root; }),
+        document: (state.env || {}).main_document,
+      });
+      state.projects.forEach(function (savedProject) {
+        savedProject.nativeAuthorityReady = true;
+      });
+      project = activeProject();
+      await Promise.all(state.projects.map(function (savedProject) {
+        return refreshProjectWorktrees(savedProject);
+      }));
+    } else {
+      await invoke("native_project_reconcile", {
+        roots: [],
+        document: (state.env || {}).main_document,
+      });
     }
+    var liveSessionIds = [];
+    if (!legacyWorkspaceMigration.projectsPreserved) {
+      try {
+        liveSessionIds = await invoke("native_session_list");
+      } catch (error) {
+        setStatus("native session discovery failed: " + String(error), "error");
+      }
+    }
+    if (saved) await restorePersistedSessions(saved, liveSessionIds);
+    // Only a finished restore allows saving; see handleBootFailure.
+    setWorkspaceNotRestored(state.workspaceNotRestored === true);
     if (project) {
       var activeTab = currentBrowserTab(project);
       if (!state.env.acceptance_profile && activeTab && activeTab.created && activeTab.url && activeTab.url !== "about:blank") navigateBrowser(activeTab.url, { tabId: activeTab.id, preserveHistory: true });
@@ -17631,9 +17678,12 @@
     if (typeof refreshStatusController === "function") refreshStatusController();
   }
 
-  invoke("app_environment")
-    .then(boot)
-    .catch(function (err) {
-      showBootError("app_environment failed: " + err);
-    });
+  function handleBootFailure(error) {
+    // The next start can still restore the stored workspace if this page, which
+    // has none of its panes, does not save over it.
+    if (isRestoringWorkspace) setWorkspaceNotRestored(true);
+    showBootError("app_environment failed: " + error);
+  }
+
+  invoke("app_environment").then(boot).catch(handleBootFailure);
 })();
