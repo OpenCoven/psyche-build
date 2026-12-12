@@ -23,9 +23,10 @@ The retained manifest cross-checks against the candidate provenance and checksum
 ## Replacement candidate: what to observe again
 
 The replacement candidate is cut from `main` after the pull requests below
-land, and nothing else. The candidate itself is whatever exact commit the
-`Release candidate` workflow builds; this section fixes how far each row goes on
-it, not what it contains.
+land. Dependency updates, fixes to how the TUI runs commands, and changes to
+tests and documentation landed between them and are in it too. The candidate
+itself is whatever exact commit the `Release candidate` workflow builds; this
+section fixes how far each row goes on it, not what it contains.
 
 | Pull request | Change | In the candidate |
 |---|---|---|

@@ -14,8 +14,8 @@
 - Releases sign `update-manifest.json` when a current signing key is
   provisioned, and open the Homebrew Cask bump as a verified tap pull request
   instead of pushing to the tap (#527, #528).
-- A non-publishing release-candidate build exercises the release workflow on
-  any branch (#526).
+- A non-publishing workflow builds signed and notarized release-candidate DMGs
+  from one exact commit on `main` (#526).
 - Support bundles collect installed-provider, pane-lifecycle, and updater state
   (#467, #483), and have a production CLI with persistence (#462). The command
   lists what a bundle does not collect, and the support-bundle document gives
@@ -51,9 +51,10 @@
   instead of black (#536).
 - The CLI updater no longer consults a package registry the CLI is not
   published to (#502, #525).
-- Agent prompts are pasted through argv-free tmux send-keys; the pane shell
-  probe no longer blocks, and the prompt bootstrap dialect follows the pane's
-  shell (#511, #522, #523, #524).
+- `cline` and `crush` receive an initial prompt by paste, so it is in no
+  command line. Eight other agents still receive it as an argument; see Known
+  Limitations. The pane shell probe no longer blocks, and the prompt bootstrap
+  dialect follows the pane's shell (#511, #522, #523, #524).
 - An agent CLI that fails at launch inside a live shell is classified as
   failed (#484); an orphaned pane is reported once and a pane mid-creation is
   never adopted (#520).
@@ -97,8 +98,9 @@
   pane creation, pane restore, merge, hooks setup, and the tmux service, so a
   branch name, pane title, commit message, path, or typed text is passed as
   data and is not parsed as a command (#554).
-- The TUI checks for its tmux session from an argument vector instead of a
-  shell command built from the session name (#614).
+- The TUI starts its tmux session, hooks and file opener from argument vectors
+  instead of shell commands built from names and paths (#602, #614, #628, #637,
+  #638, #639).
 - The root lockfile resolves `cross-spawn`, a development-only dependency, to
   7.1.2, which closes one critical and two high advisories against 7.0.6
   (#627).
