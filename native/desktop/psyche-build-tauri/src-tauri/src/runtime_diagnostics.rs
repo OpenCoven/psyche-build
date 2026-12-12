@@ -255,16 +255,9 @@ trait ProcessMetricsSource {
     fn sample_process(&mut self, selection: ProcessSelection) -> Option<ProcessMetrics>;
 }
 
+#[derive(Default)]
 struct SysinfoProcessMetricsSource {
-    system: sysinfo::System,
-}
-
-impl Default for SysinfoProcessMetricsSource {
-    fn default() -> Self {
-        Self {
-            system: sysinfo::System::new(),
-        }
-    }
+    system: Option<sysinfo::System>,
 }
 
 impl SysinfoProcessMetricsSource {
@@ -276,12 +269,16 @@ impl SysinfoProcessMetricsSource {
 impl ProcessMetricsSource for SysinfoProcessMetricsSource {
     fn sample_process(&mut self, selection: ProcessSelection) -> Option<ProcessMetrics> {
         let refresh_targets = selection.refresh_targets();
-        self.system.refresh_processes_specifics(
+        let system = match self.system.as_mut() {
+            Some(system) => system,
+            None => self.system.insert(sysinfo::System::new().ok()?),
+        };
+        system.refresh_processes_specifics(
             ProcessesToUpdate::Some(&refresh_targets),
             true,
             Self::refresh_kind(),
         );
-        let process = self.system.process(selection.pid())?;
+        let process = system.process(selection.pid())?;
         ProcessMetrics::new(Some(process.cpu_usage()), Some(process.memory()))
     }
 }
