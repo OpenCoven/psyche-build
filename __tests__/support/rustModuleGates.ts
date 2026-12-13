@@ -208,7 +208,13 @@ function moduleImports(source: string, module: string): SuperImport[] {
   );
   for (const match of clean.matchAll(pattern)) {
     const gate = gateBefore(clean, match.index ?? 0, source);
-    const tail = match[1].trim();
+    let tail = match[1].trim();
+    // `use module::inner::{A};` names items of a submodule written inline in
+    // the same file, so the declarations are still the child file's.
+    for (let nested = /^([a-z_0-9]+)::(.*)$/su.exec(tail); nested && !tail.startsWith('{');
+      nested = /^([a-z_0-9]+)::(.*)$/su.exec(tail)) {
+      tail = nested[2].trim();
+    }
     const names = tail.startsWith('{') ? tail.slice(1, tail.lastIndexOf('}')).split(',') : [tail];
     for (const raw of names) {
       const item = raw.trim().split(/\s+as\s+/u)[0].trim();

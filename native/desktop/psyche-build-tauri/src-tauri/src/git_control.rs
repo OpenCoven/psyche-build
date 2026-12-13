@@ -3047,27 +3047,245 @@ fn parse_git_worktrees(raw: &str) -> Vec<GitWorktree> {
         .collect()
 }
 
-#[tauri::command]
 pub(crate) fn git_worktrees(root: String) -> Result<Vec<GitWorktree>, String> {
     let root = canonical_project_root(&root)?.to_string_lossy().to_string();
     let policy = Arc::new(GitInspectionPolicy::new(&root)?);
     let raw = run_git_metadata(&root, &["worktree", "list", "--porcelain"])?;
     let mut worktrees = parse_git_worktrees(&raw);
-    for worktree in &mut worktrees {
+    // Each check snapshots its own worktree into its own temporary directory,
+    // so the checks are independent; one at a time they took minutes on a
+    // repository with fifty worktrees.
+    let statuses = map_bounded(&worktrees, WORKTREE_STATUS_WORKERS, |worktree| {
         if worktree.prunable || worktree.bare {
-            continue;
+            return None;
         }
-        let status =
+        let _slot = WORKTREE_STATUS_SLOTS.acquire();
+        Some(
             GitInspection::with_policy(&worktree.path, Arc::clone(&policy), Some(&worktree.head))
                 .and_then(|inspection| {
                     inspection.execute(&["status", "--porcelain=v1", "--untracked-files=normal"])
-                });
+                }),
+        )
+    });
+    for (worktree, status) in worktrees.iter_mut().zip(statuses) {
         match status {
-            Ok(status) => worktree.dirty = !status.trim().is_empty(),
-            Err(_) => worktree.missing = true,
+            Some(None) => {}
+            Some(Some(Ok(status))) => worktree.dirty = !status.trim().is_empty(),
+            // An error, or (in a debug build) a check that panicked.
+            Some(Some(Err(_))) | None => worktree.missing = true,
         }
     }
     Ok(worktrees)
+}
+
+/// At most this many worktree status checks run at once across the whole app.
+/// Each copies its worktree's Git metadata into a temporary directory and runs
+/// its own `git` process, and a restore lists up to ten projects at the same
+/// time, so the cap is shared by every caller rather than given to each.
+const WORKTREE_STATUS_WORKERS: usize = 6;
+
+static WORKTREE_STATUS_SLOTS: Lazy<Slots> = Lazy::new(|| Slots::new(WORKTREE_STATUS_WORKERS));
+
+/// A counting semaphore: `acquire` waits until fewer than `limit` holders.
+struct Slots {
+    used: Mutex<usize>,
+    freed: Condvar,
+    limit: usize,
+}
+
+struct SlotGuard<'a>(&'a Slots);
+
+impl Slots {
+    fn new(limit: usize) -> Self {
+        Self {
+            used: Mutex::new(0),
+            freed: Condvar::new(),
+            limit: limit.max(1),
+        }
+    }
+
+    fn acquire(&self) -> SlotGuard<'_> {
+        let mut used = self.used.lock();
+        while *used >= self.limit {
+            self.freed.wait(&mut used);
+        }
+        *used += 1;
+        SlotGuard(self)
+    }
+}
+
+impl Drop for SlotGuard<'_> {
+    fn drop(&mut self) {
+        *self.0.used.lock() -= 1;
+        self.0.freed.notify_one();
+    }
+}
+
+/// Runs `inspect` over `items` on the calling thread plus up to `workers - 1`
+/// scoped threads, and returns the results in input order.
+///
+/// The calling thread always takes part, so the work finishes even if the OS
+/// refuses every extra thread. A result is `None` only if `inspect` panicked
+/// on that item, which a debug or test build survives; a release build aborts
+/// on any panic (`panic = "abort"`), so there it never happens.
+fn map_bounded<T: Sync, R: Send>(
+    items: &[T],
+    workers: usize,
+    inspect: impl Fn(&T) -> R + Sync,
+) -> Vec<Option<R>> {
+    struct WorkerOutput<R> {
+        done: Vec<(usize, Option<R>)>,
+        #[cfg(test)]
+        report: test_git_threads::Report,
+    }
+
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let work = || {
+        let mut done = Vec::new();
+        loop {
+            let index = next.fetch_add(1, Ordering::Relaxed);
+            let Some(item) = items.get(index) else { break };
+            let result =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| inspect(item))).ok();
+            done.push((index, result));
+        }
+        done
+    };
+    #[cfg(test)]
+    let context = test_git_threads::Context::capture();
+    let mut results: Vec<Option<R>> = std::iter::repeat_with(|| None).take(items.len()).collect();
+    std::thread::scope(|scope| {
+        let extra = workers.clamp(1, items.len().max(1)) - 1;
+        let handles: Vec<_> = (0..extra)
+            .filter_map(|_| {
+                std::thread::Builder::new()
+                    .name("git-worktree-status".into())
+                    .spawn_scoped(scope, || {
+                        #[cfg(test)]
+                        context.enter();
+                        WorkerOutput {
+                            done: work(),
+                            #[cfg(test)]
+                            report: test_git_threads::Report::take(),
+                        }
+                    })
+                    .ok()
+            })
+            .collect();
+        let mut finished = work();
+        for handle in handles {
+            if let Ok(output) = handle.join() {
+                #[cfg(test)]
+                output.report.merge();
+                finished.extend(output.done);
+            }
+        }
+        for (index, result) in finished {
+            results[index] = result;
+        }
+    });
+    results
+}
+
+/// Test builds route Git through thread-locals: environment overrides going in,
+/// and command counts and config queries coming out. A worker thread takes the
+/// caller's overrides and hands its counts back, so the parallel path runs
+/// under the same isolation and is counted like the sequential one.
+#[cfg(test)]
+mod test_git_threads {
+    use super::{
+        OsString, TEST_GIT_COMMAND_COUNT, TEST_GIT_ENV_OVERRIDES, TEST_GIT_FILTER_SCOPE_QUERIES,
+        TEST_GIT_METADATA_READ_LIMITS,
+    };
+
+    pub(super) struct Context {
+        overrides: Vec<(OsString, Option<OsString>)>,
+    }
+
+    impl Context {
+        pub(super) fn capture() -> Self {
+            Self {
+                overrides: TEST_GIT_ENV_OVERRIDES.with(|slot| slot.borrow().clone()),
+            }
+        }
+
+        pub(super) fn enter(&self) {
+            TEST_GIT_ENV_OVERRIDES.with(|slot| *slot.borrow_mut() = self.overrides.clone());
+        }
+    }
+
+    pub(super) struct Report {
+        commands: usize,
+        filter_scope_queries: Vec<String>,
+        metadata_read_limits: Vec<u64>,
+    }
+
+    impl Report {
+        pub(super) fn take() -> Self {
+            Self {
+                commands: TEST_GIT_COMMAND_COUNT
+                    .with(|count| std::mem::take(&mut *count.borrow_mut())),
+                filter_scope_queries: TEST_GIT_FILTER_SCOPE_QUERIES
+                    .with(|queries| std::mem::take(&mut *queries.borrow_mut())),
+                metadata_read_limits: TEST_GIT_METADATA_READ_LIMITS
+                    .with(|limits| std::mem::take(&mut *limits.borrow_mut())),
+            }
+        }
+
+        pub(super) fn merge(self) {
+            TEST_GIT_COMMAND_COUNT.with(|count| *count.borrow_mut() += self.commands);
+            TEST_GIT_FILTER_SCOPE_QUERIES
+                .with(|queries| queries.borrow_mut().extend(self.filter_scope_queries));
+            TEST_GIT_METADATA_READ_LIMITS
+                .with(|limits| limits.borrow_mut().extend(self.metadata_read_limits));
+        }
+    }
+}
+
+/// The Git commands the desktop registers. A synchronous Tauri command runs on
+/// the main thread, so while it works the window cannot draw or take input:
+/// `git_worktrees` checks every worktree in turn and held the window for
+/// minutes on a repository with fifty of them. These run the same blocking
+/// bodies above on a worker thread instead, and the tests call those bodies
+/// directly.
+pub(crate) mod commands {
+    use super::{GitCommit, GitDiffResult, GitStatus, GitWorktree};
+
+    async fn off_main_thread<T: Send + 'static>(
+        work: impl FnOnce() -> Result<T, String> + Send + 'static,
+    ) -> Result<T, String> {
+        tauri::async_runtime::spawn_blocking(work)
+            .await
+            .map_err(|error| format!("git command stopped: {error}"))?
+    }
+
+    #[tauri::command]
+    pub(crate) async fn git_worktrees(root: String) -> Result<Vec<GitWorktree>, String> {
+        off_main_thread(move || super::git_worktrees(root)).await
+    }
+
+    #[tauri::command]
+    pub(crate) async fn git_status(root: String) -> Result<GitStatus, String> {
+        off_main_thread(move || super::git_status(root)).await
+    }
+
+    #[tauri::command]
+    pub(crate) async fn git_diff(
+        root: String,
+        path: Option<String>,
+        staged: Option<bool>,
+        context: Option<u32>,
+    ) -> Result<GitDiffResult, String> {
+        off_main_thread(move || super::git_diff(root, path, staged, context)).await
+    }
+
+    #[tauri::command]
+    pub(crate) async fn git_log(
+        root: String,
+        limit: Option<u32>,
+    ) -> Result<Vec<GitCommit>, String> {
+        off_main_thread(move || super::git_log(root, limit)).await
+    }
 }
 
 /// git@github.com:owner/repo.git and https://github.com/owner/repo.git both
@@ -3111,7 +3329,6 @@ pub struct GitStatus {
     pub web_url: Option<String>,
 }
 
-#[tauri::command]
 pub(crate) fn git_status(root: String) -> Result<GitStatus, String> {
     let root = canonical_project_root(&root)?.to_string_lossy().to_string();
     let inside =
@@ -3262,7 +3479,6 @@ fn bounded_diff(text: String) -> GitDiffResult {
 /// Upper bound on `-U` context lines a caller may request.
 const MAX_DIFF_CONTEXT: u32 = 2000;
 
-#[tauri::command]
 pub(crate) fn git_diff(
     root: String,
     path: Option<String>,
@@ -3328,7 +3544,6 @@ pub struct GitCommit {
     pub relative: String,
 }
 
-#[tauri::command]
 pub(crate) fn git_log(root: String, limit: Option<u32>) -> Result<Vec<GitCommit>, String> {
     let root = canonical_project_root(&root)?.to_string_lossy().to_string();
     let n = limit.unwrap_or(30).clamp(1, 200).to_string();
@@ -3631,6 +3846,105 @@ mod tests {
                 "{scope} filter config must be snapshotted once for the complete worktree operation: {queries:?}"
             );
         }
+    }
+
+    #[test]
+    fn git_worktrees_checks_more_worktrees_than_workers_and_keeps_their_order() {
+        let tree = TempTree::new("git-worktree-parallel-status");
+        let repository = tree.root.join("repository");
+        std::fs::create_dir_all(&repository).unwrap();
+        run_test_git(&repository, &["init", "-q"]);
+        run_test_git(&repository, &["config", "user.name", "Psyche Tests"]);
+        run_test_git(
+            &repository,
+            &["config", "user.email", "psyche-tests@example.invalid"],
+        );
+        std::fs::write(repository.join("tracked.txt"), "baseline\n").unwrap();
+        run_test_git(&repository, &["add", "tracked.txt"]);
+        run_test_git(&repository, &["commit", "-qm", "baseline"]);
+        let linked_count = WORKTREE_STATUS_WORKERS * 2 + 1;
+        for index in 0..linked_count {
+            let path = tree.root.join(format!("linked-{index:02}"));
+            let branch = format!("linked-{index:02}");
+            run_test_git(
+                &repository,
+                &["worktree", "add", "-q", "-b", &branch, path_text(&path)],
+            );
+            if index % 3 == 0 {
+                std::fs::write(path.join("tracked.txt"), "changed\n").unwrap();
+            }
+        }
+        TEST_GIT_COMMAND_COUNT.with(|count| *count.borrow_mut() = 0);
+
+        let worktrees = git_worktrees(path_text(&repository).to_string()).unwrap();
+
+        assert_eq!(worktrees.len(), linked_count + 1);
+        assert!(worktrees[0].is_main && !worktrees[0].dirty && !worktrees[0].missing);
+        for (index, worktree) in worktrees[1..].iter().enumerate() {
+            assert!(
+                worktree.path.ends_with(&format!("linked-{index:02}")),
+                "worktree {index} out of order: {}",
+                worktree.path
+            );
+            assert_eq!(
+                worktree.dirty,
+                index % 3 == 0,
+                "dirty flag of {}",
+                worktree.path
+            );
+            assert!(!worktree.missing, "{} reported missing", worktree.path);
+        }
+        // Every status process ran on a worker and was still counted here.
+        let commands = TEST_GIT_COMMAND_COUNT.with(|count| *count.borrow());
+        assert!(
+            commands > linked_count,
+            "only {commands} git commands counted"
+        );
+    }
+
+    #[test]
+    fn map_bounded_keeps_input_order_and_reports_a_panicked_item_as_none() {
+        let items: Vec<usize> = (0..20).collect();
+        for workers in [0, 1, 3, 64] {
+            assert_eq!(
+                map_bounded(&items, workers, |item| item * 2),
+                items.iter().map(|item| Some(item * 2)).collect::<Vec<_>>(),
+                "{workers} workers"
+            );
+        }
+        assert!(map_bounded(&[] as &[usize], 3, |item| *item).is_empty());
+
+        // Only the item that panicked is lost, whichever thread ran it.
+        for workers in [1, 4] {
+            let results = map_bounded(&items, workers, |item| {
+                assert_ne!(*item, 5, "deliberate test panic");
+                *item
+            });
+            for (index, result) in results.into_iter().enumerate() {
+                assert_eq!(result, (index != 5).then_some(index), "{workers} workers");
+            }
+        }
+    }
+
+    #[test]
+    fn slots_never_admit_more_than_their_limit() {
+        let slots = Slots::new(2);
+        let held = std::sync::atomic::AtomicUsize::new(0);
+        let peak = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    let _slot = slots.acquire();
+                    let now = held.fetch_add(1, Ordering::SeqCst) + 1;
+                    peak.fetch_max(now, Ordering::SeqCst);
+                    std::thread::sleep(Duration::from_millis(10));
+                    held.fetch_sub(1, Ordering::SeqCst);
+                });
+            }
+        });
+        // Under load the threads may not overlap at all, so only the ceiling is exact.
+        assert!((1..=2).contains(&peak.load(Ordering::SeqCst)));
+        assert_eq!(*slots.used.lock(), 0);
     }
 
     #[test]

@@ -1422,6 +1422,11 @@
   var covenSessionMutationGeneration = 0;
   var covenDiscoveryFlight = null;
   var covenPollTimer = null;
+  // Git runs on a worker thread, so two refreshes of one project could answer
+  // out of order, and only the latest may change the project. Today no two
+  // refreshes of one project overlap (add and restore each refresh once), so
+  // this is a guard for the next caller rather than a fix for a current one.
+  var worktreeRefreshGenerations = new Map();
   var COVEN_POLL_MS = 5000;
   // The pinned Coven launch profile: prompt-backed provider launches are
   // accepted only by this daemon API version, with the composer prompt
@@ -2192,6 +2197,11 @@
   }
   function refreshProjectWorktrees(project) {
     if (!project) return Promise.resolve([]);
+    var generation = (worktreeRefreshGenerations.get(project.id) || 0) + 1;
+    worktreeRefreshGenerations.set(project.id, generation);
+    function superseded() {
+      return worktreeRefreshGenerations.get(project.id) !== generation;
+    }
     var previousWorkspaceRoot = activeWorkspaceRoot(project);
     function invalidateChangedDiffScope() {
       if (project.id === state.activeProjectId &&
@@ -2211,6 +2221,7 @@
       return Promise.resolve(project.worktrees);
     }
     return invoke("git_worktrees", { root: project.root }).then(function (worktrees) {
+      if (superseded()) return project.worktrees;
       project.worktrees = mergeWorktreePresentationState(project, worktrees);
       var selected = selectedWorktree(project);
       assignSelectedWorktreePath(project, selected ? selected.path : project.root);
@@ -2228,6 +2239,9 @@
             (project.worktrees || []).some(function (item) { return item && item.path !== project.root; }))) {
         state.workspaceNotRestored = true;
       }
+      // Pausing saves above is fail-closed, so even a stale failure may do it;
+      // only the newest refresh may replace the project's worktrees.
+      if (superseded()) return project.worktrees;
       project.worktrees = mergeWorktreePresentationState(project, [{
         path: project.root, branch: null, is_main: true, dirty: false, missing: false,
       }]);
