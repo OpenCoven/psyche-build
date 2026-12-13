@@ -3052,21 +3052,139 @@ pub(crate) fn git_worktrees(root: String) -> Result<Vec<GitWorktree>, String> {
     let policy = Arc::new(GitInspectionPolicy::new(&root)?);
     let raw = run_git_metadata(&root, &["worktree", "list", "--porcelain"])?;
     let mut worktrees = parse_git_worktrees(&raw);
-    for worktree in &mut worktrees {
+    // Each check snapshots its own worktree into its own temporary directory,
+    // so the checks are independent; one at a time they took minutes on a
+    // repository with fifty worktrees.
+    let statuses = map_bounded(&worktrees, WORKTREE_STATUS_WORKERS, |worktree| {
         if worktree.prunable || worktree.bare {
-            continue;
+            return None;
         }
-        let status =
+        Some(
             GitInspection::with_policy(&worktree.path, Arc::clone(&policy), Some(&worktree.head))
                 .and_then(|inspection| {
                     inspection.execute(&["status", "--porcelain=v1", "--untracked-files=normal"])
-                });
+                }),
+        )
+    });
+    for (worktree, status) in worktrees.iter_mut().zip(statuses) {
         match status {
-            Ok(status) => worktree.dirty = !status.trim().is_empty(),
-            Err(_) => worktree.missing = true,
+            Some(None) => {}
+            Some(Some(Ok(status))) => worktree.dirty = !status.trim().is_empty(),
+            // An error, or a worker that panicked, leaves nothing to show.
+            Some(Some(Err(_))) | None => worktree.missing = true,
         }
     }
     Ok(worktrees)
+}
+
+/// At most this many worktree status checks run at once. Each is its own `git`
+/// process, and a restore may be checking up to ten projects at the same time
+/// on the blocking pool, so the cap stays small.
+const WORKTREE_STATUS_WORKERS: usize = 6;
+
+/// Runs `inspect` over `items` on up to `workers` scoped threads and returns
+/// the results in input order. A result is `None` only if its worker panicked.
+fn map_bounded<T: Sync, R: Send>(
+    items: &[T],
+    workers: usize,
+    inspect: impl Fn(&T) -> R + Sync,
+) -> Vec<Option<R>> {
+    struct WorkerOutput<R> {
+        done: Vec<(usize, R)>,
+        #[cfg(test)]
+        report: test_git_threads::Report,
+    }
+
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    #[cfg(test)]
+    let context = test_git_threads::Context::capture();
+    let mut results: Vec<Option<R>> = std::iter::repeat_with(|| None).take(items.len()).collect();
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers.clamp(1, items.len().max(1)))
+            .map(|_| {
+                scope.spawn(|| {
+                    #[cfg(test)]
+                    context.enter();
+                    let mut done = Vec::new();
+                    loop {
+                        let index = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(item) = items.get(index) else { break };
+                        done.push((index, inspect(item)));
+                    }
+                    WorkerOutput {
+                        done,
+                        #[cfg(test)]
+                        report: test_git_threads::Report::take(),
+                    }
+                })
+            })
+            .collect();
+        for handle in handles {
+            if let Ok(output) = handle.join() {
+                #[cfg(test)]
+                output.report.merge();
+                for (index, result) in output.done {
+                    results[index] = Some(result);
+                }
+            }
+        }
+    });
+    results
+}
+
+/// Test builds route Git through thread-locals: environment overrides going in,
+/// and command counts and config queries coming out. A worker thread takes the
+/// caller's overrides and hands its counts back, so the parallel path runs
+/// under the same isolation and is counted like the sequential one.
+#[cfg(test)]
+mod test_git_threads {
+    use super::{
+        OsString, TEST_GIT_COMMAND_COUNT, TEST_GIT_ENV_OVERRIDES, TEST_GIT_FILTER_SCOPE_QUERIES,
+        TEST_GIT_METADATA_READ_LIMITS,
+    };
+
+    pub(super) struct Context {
+        overrides: Vec<(OsString, Option<OsString>)>,
+    }
+
+    impl Context {
+        pub(super) fn capture() -> Self {
+            Self {
+                overrides: TEST_GIT_ENV_OVERRIDES.with(|slot| slot.borrow().clone()),
+            }
+        }
+
+        pub(super) fn enter(&self) {
+            TEST_GIT_ENV_OVERRIDES.with(|slot| *slot.borrow_mut() = self.overrides.clone());
+        }
+    }
+
+    pub(super) struct Report {
+        commands: usize,
+        filter_scope_queries: Vec<String>,
+        metadata_read_limits: Vec<u64>,
+    }
+
+    impl Report {
+        pub(super) fn take() -> Self {
+            Self {
+                commands: TEST_GIT_COMMAND_COUNT
+                    .with(|count| std::mem::take(&mut *count.borrow_mut())),
+                filter_scope_queries: TEST_GIT_FILTER_SCOPE_QUERIES
+                    .with(|queries| std::mem::take(&mut *queries.borrow_mut())),
+                metadata_read_limits: TEST_GIT_METADATA_READ_LIMITS
+                    .with(|limits| std::mem::take(&mut *limits.borrow_mut())),
+            }
+        }
+
+        pub(super) fn merge(self) {
+            TEST_GIT_COMMAND_COUNT.with(|count| *count.borrow_mut() += self.commands);
+            TEST_GIT_FILTER_SCOPE_QUERIES
+                .with(|queries| queries.borrow_mut().extend(self.filter_scope_queries));
+            TEST_GIT_METADATA_READ_LIMITS
+                .with(|limits| limits.borrow_mut().extend(self.metadata_read_limits));
+        }
+    }
 }
 
 /// The Git commands the desktop registers. A synchronous Tauri command runs on
@@ -3673,6 +3791,87 @@ mod tests {
                 "{scope} filter config must be snapshotted once for the complete worktree operation: {queries:?}"
             );
         }
+    }
+
+    #[test]
+    fn git_worktrees_checks_more_worktrees_than_workers_and_keeps_their_order() {
+        let tree = TempTree::new("git-worktree-parallel-status");
+        let repository = tree.root.join("repository");
+        std::fs::create_dir_all(&repository).unwrap();
+        run_test_git(&repository, &["init", "-q"]);
+        run_test_git(&repository, &["config", "user.name", "Psyche Tests"]);
+        run_test_git(
+            &repository,
+            &["config", "user.email", "psyche-tests@example.invalid"],
+        );
+        std::fs::write(repository.join("tracked.txt"), "baseline\n").unwrap();
+        run_test_git(&repository, &["add", "tracked.txt"]);
+        run_test_git(&repository, &["commit", "-qm", "baseline"]);
+        let linked_count = WORKTREE_STATUS_WORKERS * 2 + 1;
+        for index in 0..linked_count {
+            let path = tree.root.join(format!("linked-{index:02}"));
+            let branch = format!("linked-{index:02}");
+            run_test_git(
+                &repository,
+                &["worktree", "add", "-q", "-b", &branch, path_text(&path)],
+            );
+            if index % 3 == 0 {
+                std::fs::write(path.join("tracked.txt"), "changed\n").unwrap();
+            }
+        }
+        TEST_GIT_COMMAND_COUNT.with(|count| *count.borrow_mut() = 0);
+
+        let worktrees = git_worktrees(path_text(&repository).to_string()).unwrap();
+
+        assert_eq!(worktrees.len(), linked_count + 1);
+        assert!(worktrees[0].is_main && !worktrees[0].dirty && !worktrees[0].missing);
+        for (index, worktree) in worktrees[1..].iter().enumerate() {
+            assert!(
+                worktree.path.ends_with(&format!("linked-{index:02}")),
+                "worktree {index} out of order: {}",
+                worktree.path
+            );
+            assert_eq!(
+                worktree.dirty,
+                index % 3 == 0,
+                "dirty flag of {}",
+                worktree.path
+            );
+            assert!(!worktree.missing, "{} reported missing", worktree.path);
+        }
+        // Every status process ran on a worker and was still counted here.
+        let commands = TEST_GIT_COMMAND_COUNT.with(|count| *count.borrow());
+        assert!(
+            commands > linked_count,
+            "only {commands} git commands counted"
+        );
+    }
+
+    #[test]
+    fn map_bounded_keeps_input_order_and_reports_a_panicked_worker_as_none() {
+        let items: Vec<usize> = (0..20).collect();
+        assert_eq!(
+            map_bounded(&items, 3, |item| item * 2),
+            items.iter().map(|item| Some(item * 2)).collect::<Vec<_>>()
+        );
+        assert!(map_bounded(&[] as &[usize], 3, |item| *item).is_empty());
+
+        // A worker that panics loses what it had done; every other result stays.
+        let results = map_bounded(&items, 1, |item| {
+            assert_ne!(*item, 5, "deliberate test panic");
+            *item
+        });
+        assert_eq!(results.len(), items.len());
+        assert!(results.iter().all(Option::is_none));
+        let results = map_bounded(&items, 4, |item| {
+            assert_ne!(*item, 5, "deliberate test panic");
+            *item
+        });
+        assert!(results[5].is_none());
+        assert!(results
+            .iter()
+            .enumerate()
+            .all(|(index, result)| result.is_none_or(|value| value == index)));
     }
 
     #[test]

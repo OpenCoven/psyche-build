@@ -50,4 +50,37 @@ describe('desktop worktree refresh ordering', () => {
     expect(project.worktrees).toEqual([{ path: '/repo', branch: 'new' }]);
     expect(refreshSidebar).toHaveBeenCalledOnce();
   });
+
+  it('lets a stale failure pause saving but not replace the newer worktrees', async () => {
+    const replies = [deferred<unknown[]>(), deferred<unknown[]>()];
+    const invoke = vi.fn(() => replies[invoke.mock.calls.length - 1]!.promise);
+    const state = { activeProjectId: 'p', env: {}, workspaceRestorePending: true, workspaceNotRestored: false };
+    const refresh = Function(
+      'state', 'invoke', 'activeWorkspaceRoot', 'suspendGitRequests', 'mergeWorktreePresentationState',
+      'selectedWorktree', 'assignSelectedWorktreePath', 'refreshSidebar', 'saveWorkspaceSoon',
+      'refreshStatusController', 'refreshCovenSessions',
+      `"use strict"; var worktreeRefreshGenerations = new Map(); ${functionSource('refreshProjectWorktrees')}; return refreshProjectWorktrees;`,
+    )(
+      state, invoke, () => '/repo/linked', vi.fn(),
+      (_project: unknown, discovered: unknown[]) => discovered,
+      (project: { worktrees: Array<{ path: string }> }) => project.worktrees[1],
+      vi.fn(), vi.fn(), vi.fn(), vi.fn(), vi.fn(),
+    ) as (project: Record<string, unknown>) => Promise<unknown>;
+
+    const linked = [{ path: '/repo' }, { path: '/repo/linked' }];
+    const project: Record<string, unknown> = {
+      id: 'p', root: '/repo', selectedWorktreePath: '/repo/linked', worktrees: linked,
+    };
+    const older = refresh(project);
+    const newer = refresh(project);
+    replies[1]!.resolve(linked);
+    await newer;
+    replies[0]!.reject(new Error('transient git failure'));
+    await older;
+
+    // Pausing saves is fail-closed, so the stale failure may still do it...
+    expect(state.workspaceNotRestored).toBe(true);
+    // ...but it must not reset the newer list to the bare project root.
+    expect(project.worktrees).toEqual(linked);
+  });
 });

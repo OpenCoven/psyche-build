@@ -1422,8 +1422,10 @@
   var covenSessionMutationGeneration = 0;
   var covenDiscoveryFlight = null;
   var covenPollTimer = null;
-  // Git runs on a worker thread, so two refreshes of one project can answer
-  // out of order; only the latest may change the project.
+  // Git runs on a worker thread, so two refreshes of one project could answer
+  // out of order, and only the latest may change the project. Today no two
+  // refreshes of one project overlap (add and restore each refresh once), so
+  // this is a guard for the next caller rather than a fix for a current one.
   var worktreeRefreshGenerations = new Map();
   var COVEN_POLL_MS = 5000;
   // The pinned Coven launch profile: prompt-backed provider launches are
