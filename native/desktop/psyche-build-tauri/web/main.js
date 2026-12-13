@@ -2615,7 +2615,7 @@
     isRestoringWorkspace = notRestored;
     workspaceSaveNoticeText.textContent = notRestored
       ? (missingProjects
-        ? "Some projects could not reopen. Changes are not being saved. Check the folders and project limit. "
+        ? "Some projects could not reopen. Changes are not being saved. Check the folders, duplicate paths and project limit. "
         : "The saved workspace was not restored, so changes are not being saved. ") +
         "Reopen the app to try again, or replace it with what is open now."
       : WORKSPACE_SAVE_NOTICE.text;
@@ -17632,6 +17632,16 @@
         Math.min(settings.maxProjects, HARD_MAX_PROJECTS)
       );
       state.projects = restored.projects;
+      // Canonical aliases share one project after restore. A pane belonging
+      // to the discarded ID cannot be silently dropped or reassigned.
+      var reopenedIds = new Set(state.projects.map(function (p) { return p.id; }));
+      function missingPaneProject(pane) {
+        return pane.projectId && !reopenedIds.has(pane.projectId);
+      }
+      if ((saved.sessions || []).some(missingPaneProject) ||
+          (saved.filesPanes || []).some(missingPaneProject)) {
+        restored.incomplete = true;
+      }
       if (restored.incomplete) state.workspaceNotRestored = true;
       if (typeof assignActiveProjectId === "function") {
         assignActiveProjectId(restored.activeProjectId, { resetAgentControl: false });

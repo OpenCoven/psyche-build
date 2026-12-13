@@ -1905,8 +1905,11 @@ describe('Tauri workspace persistence model', () => {
         workspaceModel: () => ({ sanitizeWorkspaceV3: (value: any) => (value?.invalid ? null : value) }),
         buildPersistedWorkspace: () => ({ projects: state.projects, sessions: state.threads }),
         sanitizeSavedProject: (project: object) => ({ ...project }),
-        canonicalProjectPath: async (root: string) => root === '/offline' ? null : root,
-        migrateProjectRoot: (project: object) => project,
+        canonicalProjectPath: async (root: string) => {
+          if (root === '/offline') return null;
+          return root === '/alias' ? '/repo' : root;
+        },
+        migrateProjectRoot: (project: object, _old: string, root: string) => ({ ...project, root }),
         mergeRestoredProject: noop,
         restorePersistedSessions: async (saved: any) => {
           answers.restorePersistedSessions?.();
@@ -1973,9 +1976,35 @@ describe('Tauri workspace persistence model', () => {
       expect(notice.hidden).toBe(true);
     });
 
+    test.each(['sessions', 'filesPanes'])('protects %s owned by a merged project alias', async (kind) => {
+      const { page, disk, notice, noticeText, settle, invoke } = bootRuntime();
+      const original = workspaceModel.sanitizeWorkspaceV3({
+        version: 3,
+        activeProjectId: 'alias',
+        projects: [{ id: 'project', root: '/repo' }, { id: 'alias', root: '/alias' }],
+        sessions: kind === 'sessions'
+          ? [{ id: 'panel', projectId: 'alias', worktreePath: '/alias', launchKind: 'shell' }]
+          : [],
+        filesPanes: kind === 'filesPanes'
+          ? [{ id: 'files', projectId: 'alias', workspaceRoot: '/alias' }]
+          : [],
+      });
+      expect(original[kind]).toHaveLength(1);
+      disk.document = original;
+      await page.boot({});
+      page.hide();
+      await settle();
+      expect(disk.document).toBe(original);
+      expect(notice.hidden).toBe(false);
+      expect(noticeText.textContent).toContain('duplicate paths');
+      expect(invoke).toHaveBeenCalledWith('native_project_reconcile', expect.objectContaining({ roots: ['/repo'] }));
+      expect(invoke.mock.calls.some(([name]) => name === 'workspace_save')).toBe(false);
+      await expect(page.saveWorkspaceNow()).rejects.toThrow('nothing was saved');
+    });
+
     test('merging a canonical alias alone still allows automatic saves', async () => {
       const { page, disk, notice } = bootRuntime();
-      disk.document = { ...savedWorkspace, projects: [...savedWorkspace.projects, { id: 'alias', root: '/repo' }] };
+      disk.document = { ...savedWorkspace, projects: [...savedWorkspace.projects, { id: 'alias', root: '/alias' }] };
       await page.boot({});
       expect(notice.hidden).toBe(true);
       expect(disk.document.projects).toHaveLength(1);
