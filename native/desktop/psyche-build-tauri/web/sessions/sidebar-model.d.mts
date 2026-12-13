@@ -16,6 +16,7 @@ export type SidebarFilter = typeof SIDEBAR_FILTERS[number];
 export const SIDEBAR_ACTIVE_WINDOW_MS: number;
 
 export type SidebarStatusKey =
+  | 'disconnected'
   | 'exited'
   | 'attention'
   | 'busy'
@@ -24,18 +25,21 @@ export type SidebarStatusKey =
 
 export interface SidebarStatusPresentation {
   key: SidebarStatusKey;
-  label: 'EXITED' | 'REPLY' | 'BUSY' | 'ACTIVE' | 'IDLE';
+  label: 'RETRY' | 'EXITED' | 'REPLY' | 'BUSY' | 'ACTIVE' | 'IDLE';
   icon: '×' | '!' | '↻' | '●' | '–';
   tooltip: string;
 }
 
 export interface SidebarLaunchSpec {
+  launchKind?: string | null;
+  recoveryRequired?: boolean;
   command?: string;
   args?: unknown[];
   cwd?: string;
 }
 
 export interface LocalSidebarSession extends LocalSession {
+  persistentLive?: boolean;
   kind?: string;
   cwd?: string;
   needsAttention?: boolean;

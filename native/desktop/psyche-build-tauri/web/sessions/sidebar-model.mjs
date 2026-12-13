@@ -12,6 +12,12 @@ export const SIDEBAR_FILTERS = Object.freeze([
 export const SIDEBAR_ACTIVE_WINDOW_MS = 8_000;
 
 const STATUS_PRESENTATION = Object.freeze({
+  disconnected: Object.freeze({
+    key: 'disconnected',
+    label: 'RETRY',
+    icon: '↻',
+    tooltip: 'Connection lost. Right-click the pane header and choose Retry to reconnect.',
+  }),
   exited: Object.freeze({
     key: 'exited',
     label: 'EXITED',
@@ -49,7 +55,8 @@ const SORT_ORDER = Object.freeze({
   busy: 1,
   active: 2,
   idle: 3,
-  exited: 4,
+  disconnected: 4,
+  exited: 5,
 });
 const NON_LIVE_LOCAL_STATUSES = new Set(['exited', 'failed']);
 
@@ -187,7 +194,7 @@ function normalizeLocalRow(project, worktree, ownedRow, thread, now) {
     type,
     title,
     baseTitle: title,
-    meta: command || (type === 'agents' ? kind : 'ready'),
+    meta: status.key === 'disconnected' ? 'disconnected' : command || (type === 'agents' ? kind : 'ready'),
     command,
     discriminator,
     status,
@@ -331,6 +338,12 @@ export function deriveLocalSidebarStatus(
   activeWindowMs = SIDEBAR_ACTIVE_WINDOW_MS,
 ) {
   const status = lower(thread?.status);
+  // A client exit does not establish that its tmux session ended. On a
+  // failed lookup even the session's liveness is uncertain until Retry.
+  if (status === 'failed' && thread.persistentLive === true &&
+      thread.launch?.launchKind !== 'coven-recovery' && !thread.launch?.recoveryRequired) {
+    return STATUS_PRESENTATION.disconnected;
+  }
   if (NON_LIVE_LOCAL_STATUSES.has(status)) return STATUS_PRESENTATION.exited;
   if (thread?.needsAttention) return STATUS_PRESENTATION.attention;
 
