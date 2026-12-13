@@ -1345,9 +1345,11 @@ function renderMoreMenuState({
     checkbox.dataset.metric = id;
     checkbox.dataset.moreAction = 'toggle-visible';
     checkbox.setAttribute('aria-label', `Show ${METRICS[id].label}`);
-    // The label stays either way to hold the row's column; a menu-only metric
-    // has no footer place to show or hide.
-    if (!MENU_ONLY_METRICS.has(id)) {
+    // A menu-only metric has no footer place to show, hide or reorder, so its
+    // row keeps only the button that opens its panel; the empty cells hold the
+    // columns in line with the other rows.
+    const menuOnly = MENU_ONLY_METRICS.has(id);
+    if (!menuOnly) {
       toggle.append(
         checkbox,
         appendTextCell(doc, 'status-more-toggle-label', 'Visible'),
@@ -1358,7 +1360,7 @@ function renderMoreMenuState({
     const badges = [];
     if (!availableMetrics.has(id)) badges.push('unavailable');
     if (overflowed.includes(id)) badges.push('hidden by width');
-    if (preferences.pinned.includes(id) && !MENU_ONLY_METRICS.has(id)) badges.push('pinned');
+    if (preferences.pinned.includes(id) && !menuOnly) badges.push('pinned');
 
     const controls = doc.createElement('div');
     controls.className = 'status-more-controls';
@@ -1384,7 +1386,7 @@ function renderMoreMenuState({
     later.setAttribute('aria-label', later.title);
     later.disabled = preferences.order.indexOf(id) >= preferences.order.length - 1;
 
-    controls.append(earlier, later);
+    if (!menuOnly) controls.append(earlier, later);
     row.append(open, toggle, controls);
     if (badges.length > 0) {
       const meta = doc.createElement('div');

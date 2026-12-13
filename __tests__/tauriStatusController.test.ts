@@ -1054,8 +1054,11 @@ describe('tauri status controller', () => {
       // Still readable and openable, with no switch for a place it cannot take.
       expect(elements.moreMenu.querySelector(`[data-focus-key="more-open:${id}"]`)).not.toBeNull();
       expect(elements.moreMenu.querySelector(`[data-focus-key="more-show:${id}"]`)).toBeNull();
+      expect(elements.moreMenu.querySelector(`[data-focus-key="more-earlier:${id}"]`)).toBeNull();
+      expect(elements.moreMenu.querySelector(`[data-focus-key="more-later:${id}"]`)).toBeNull();
     }
     expect(elements.moreMenu.querySelector('[data-focus-key="more-show:performance"]')).not.toBeNull();
+    expect(elements.moreMenu.querySelector('[data-focus-key="more-later:performance"]')).not.toBeNull();
 
     elements.moreMenu.querySelector('[data-focus-key="more-open:tasks"]')?.dispatch('click');
     expect(elements.detail.hidden).toBe(false);

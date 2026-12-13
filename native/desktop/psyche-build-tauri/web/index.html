@@ -14,17 +14,6 @@
   <body>
     <div class="app" id="app" data-sidebar="open">
       <header class="titlebar" data-tauri-drag-region>
-        <div class="titlebar-sidebar" data-tauri-drag-region>
-          <span class="traffic-gutter" aria-hidden="true"></span>
-          <div class="sidebar-switch" role="group" aria-label="Sidebar view">
-            <button class="sidebar-switch-item" type="button" data-sidebar-view="sessions" title="Sessions" aria-label="Sessions" aria-pressed="true">
-              <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M2.6 9.9 1.9 12l2.3-.6a4.6 4.6 0 1 0-1.6-1.5Z"/><path d="M12.1 6.2a3.9 3.9 0 0 1 1.5 5.9l.6 1.9-2.1-.5a3.9 3.9 0 0 1-4.9-1.2"/></svg>
-            </button>
-            <button class="sidebar-switch-item" type="button" data-sidebar-view="files" title="Project files" aria-label="Project files" aria-pressed="false">
-              <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M4.6 5 1.7 8l2.9 3M11.4 5l2.9 3-2.9 3M9.2 3.6 6.8 12.4"/></svg>
-            </button>
-          </div>
-        </div>
         <button
           id="sidebar-collapse"
           class="titlebar-sidebar-toggle"
@@ -38,6 +27,17 @@
             <line x1="5.5" y1="2.5" x2="5.5" y2="13.5" stroke="currentColor" stroke-width="1.3"/>
           </svg>
         </button>
+        <div class="titlebar-sidebar" data-tauri-drag-region>
+          <span class="traffic-gutter" aria-hidden="true"></span>
+          <div class="sidebar-switch" role="group" aria-label="Sidebar view">
+            <button class="sidebar-switch-item" type="button" data-sidebar-view="sessions" title="Sessions" aria-label="Sessions" aria-pressed="true">
+              <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M2.6 9.9 1.9 12l2.3-.6a4.6 4.6 0 1 0-1.6-1.5Z"/><path d="M12.1 6.2a3.9 3.9 0 0 1 1.5 5.9l.6 1.9-2.1-.5a3.9 3.9 0 0 1-4.9-1.2"/></svg>
+            </button>
+            <button class="sidebar-switch-item" type="button" data-sidebar-view="files" title="Project files" aria-label="Project files" aria-pressed="false">
+              <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M4.6 5 1.7 8l2.9 3M11.4 5l2.9 3-2.9 3M9.2 3.6 6.8 12.4"/></svg>
+            </button>
+          </div>
+        </div>
         <div class="titlebar-workspace" data-tauri-drag-region>
           <span class="titlebar-separator" aria-hidden="true"></span>
           <h1 class="titlebar-title" id="titlebar-title" data-tauri-drag-region>

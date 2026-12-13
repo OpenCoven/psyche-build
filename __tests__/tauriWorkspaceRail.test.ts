@@ -231,6 +231,36 @@ describe('Tauri project/worktree/pane rail', () => {
     );
   });
 
+  it('opens Files without taking focus when the caller keeps it', () => {
+    const open = (options?: { focus: boolean }) => {
+      const refresh = { hidden: false, focus: vi.fn() };
+      const document = {
+        activeElement: null as unknown,
+        getElementById: (id: string) => (id === 'files-refresh' ? refresh : null),
+      };
+      refresh.focus.mockImplementation(() => { document.activeElement = refresh; });
+      const setSidebarView = compileFunction<(name: string, options?: { focus: boolean }) => string>(
+        mainJs,
+        'setSidebarView',
+        {
+          sidebarView: 'sessions',
+          sidebarSessionControlsEl: { hidden: false },
+          sessionListEl: { hidden: false },
+          sidebarFilesEl: { hidden: true },
+          syncSidebarSwitch: vi.fn(),
+          closeNewPaneMenu: vi.fn(),
+          syncFilesPanelScope: vi.fn(),
+          requestAnimationFrame: (run: () => void) => run(),
+          document,
+        },
+      );
+      expect(setSidebarView('files', options)).toBe('files');
+      return refresh.focus;
+    };
+    expect(open()).toHaveBeenCalledOnce();
+    expect(open({ focus: false })).not.toHaveBeenCalled();
+  });
+
   it('switches the sidebar between sessions and project files from the title bar', async () => {
     const titlebar = titlebarHtml(indexHtml);
     expect(titlebar).toMatch(/role="group" aria-label="Sidebar view"/);
@@ -251,20 +281,22 @@ describe('Tauri project/worktree/pane rail', () => {
           ...calls,
           sidebarView,
           activeProject: () => project,
-          requestAnimationFrame: (run: () => void) => run(),
+          document: { activeElement: null },
         },
       )(view, { focus });
       return { ...calls, focus };
     };
 
     const files = await press('files', 'sessions', { id: 'p1' });
-    expect(files.showProjectFiles).toHaveBeenCalledWith('p1');
+    // The view is told not to take focus, so the switch keeps it without a
+    // second move that a screen reader would announce.
+    expect(files.showProjectFiles).toHaveBeenCalledWith('p1', { focus: false });
     expect(files.focus).toHaveBeenCalledOnce();
     // With no project open, Files still opens and shows its own empty state.
     const empty = await press('files', 'sessions', null);
-    expect(empty.setSidebarView).toHaveBeenCalledWith('files');
+    expect(empty.setSidebarView).toHaveBeenCalledWith('files', { focus: false });
     const sessions = await press('sessions', 'files', { id: 'p1' });
-    expect(sessions.showSessionsSidebar).toHaveBeenCalledOnce();
+    expect(sessions.showSessionsSidebar).toHaveBeenCalledWith({ focus: false });
     expect(sessions.focus).toHaveBeenCalledOnce();
     // Pressing the current view does nothing.
     const same = await press('files', 'files', { id: 'p1' });
@@ -546,7 +578,7 @@ describe('Tauri project/worktree/pane rail', () => {
     expect(mainJs).not.toContain('sessionSearchEl.select()');
     expect(mainJs).not.toMatch(/\bsidebarTab\b/);
     expect(mainJs).toContain('var sidebarView = "sessions";');
-    expect(mainJs).toContain('function setSidebarView(name)');
+    expect(mainJs).toContain('function setSidebarView(name, options)');
     expect(mainJs).toContain('var sessionTypeFilter = settings.sessionFilter;');
     expect(mainJs).toContain('function setSessionTypeFilter(value, options)');
     expect(mainJs).toContain('settings.sessionFilter = sessionTypeFilter;');

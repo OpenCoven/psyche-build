@@ -830,10 +830,12 @@ describe('agent control operator model', () => {
   it('announces new waiting requests once, since the composer hides their count', async () => {
     const main = await readFile('native/desktop/psyche-build-tauri/web/main.js', 'utf8');
     const toast = vi.fn();
+    const overlay = { hidden: true };
+    const document = { getElementById: (id: string) => (id === 'agent-control-overlay' ? overlay : null) };
     const announce = Function(
-      'toast', 'agentControlAnnouncedCounts',
+      'toast', 'agentControlAnnouncedCounts', 'document',
       `"use strict"; return (${extractFunction(main, 'announceAgentControlRequests')});`,
-    )(toast, new Map()) as (root: string, count: number) => void;
+    )(toast, new Map(), document) as (root: string, count: number) => void;
 
     announce('/a', 0);
     expect(toast).not.toHaveBeenCalled();
@@ -846,6 +848,14 @@ describe('agent control operator model', () => {
     expect(toast).toHaveBeenCalledOnce();
     announce('/a', 0);
     announce('/a', 2);
+    expect(toast).toHaveBeenCalledTimes(2);
+
+    // With the drawer open the request is already on screen: no toast, but
+    // the count is still recorded so closing the drawer doesn't replay it.
+    overlay.hidden = false;
+    announce('/a', 3);
+    overlay.hidden = true;
+    announce('/a', 3);
     expect(toast).toHaveBeenCalledTimes(2);
   });
 

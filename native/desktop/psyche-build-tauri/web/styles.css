@@ -990,8 +990,6 @@ kbd {
 .app[data-sidebar="collapsed"] .titlebar {
   grid-template-columns: 0 minmax(0, 1fr);
 }
-.app[data-sidebar="collapsed"] .titlebar-sidebar { display: none; }
-/* Collapsed, the window hides its traffic lights, so the header needs no room for them. */
 .titlebar-sidebar,
 .titlebar-workspace {
   min-width: 0;
@@ -1037,10 +1035,6 @@ kbd {
   color: var(--muted);
   transform: none;
   -webkit-app-region: no-drag;
-}
-.app[data-sidebar="collapsed"] .titlebar-sidebar-toggle {
-  left: auto;
-  transform: none;
 }
 .titlebar-sidebar-toggle:hover,
 .titlebar-sidebar-toggle:focus-visible {

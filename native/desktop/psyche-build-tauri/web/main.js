@@ -1555,6 +1555,9 @@
     var announced = agentControlAnnouncedCounts.get(projectRoot) || 0;
     agentControlAnnouncedCounts.set(projectRoot, pendingCount);
     if (pendingCount <= announced) return;
+    // An open drawer already lists the new request.
+    var overlay = document.getElementById("agent-control-overlay");
+    if (overlay && !overlay.hidden) return;
     toast(
       (pendingCount === 1 ? "1 agent request is" : pendingCount + " agent requests are") +
         " waiting — ⌘⇧K, then Agent control",
@@ -7630,7 +7633,8 @@
     var reopened = 0;
     for (var i = 0; i < state.threads.length; i++) {
       var thread = state.threads[i];
-      if (thread.projectId === projectId && thread.worktreePath === worktreePath && thread.hidden) {
+      if (thread.projectId === projectId && thread.worktreePath === worktreePath &&
+          thread.hidden && !thread.closing) {
         if (!reopenThread(thread.id)) break;
         reopened += 1;
       }
@@ -7639,15 +7643,27 @@
   }
 
   // Panes live on one branch's canvas at a time, so the project row's
-  // Show / Hide works on the branch the project shows. Hidden panes keep
-  // their sessions running; Show puts them back on the canvas.
-  function projectPaneCounts(project) {
+  // Show / Hide works on the branch the project shows: its terminal and tool
+  // panes, and its Files pane once one has been opened. Hidden panes keep
+  // their sessions running; Show puts them back on the canvas. The count and
+  // both actions read this one list, so the label matches what they do.
+  function projectBranchPanes(project) {
     var worktreePath = activeWorkspaceRoot(project);
+    var panes = state.threads.filter(function (thread) {
+      return thread.projectId === project.id && thread.worktreePath === worktreePath &&
+        !thread.closing;
+    });
+    var filesPane = typeof filesPanes !== "undefined"
+      ? filesPanes.get(filesPaneKey(project.id, worktreePath))
+      : null;
+    if (filesPane) panes.push(filesPane);
+    return { worktreePath: worktreePath, panes: panes };
+  }
+
+  function projectPaneCounts(project) {
     var counts = { hidden: 0, shown: 0 };
-    state.threads.forEach(function (thread) {
-      if (thread.projectId !== project.id || thread.worktreePath !== worktreePath ||
-          thread.closing) return;
-      if (thread.hidden) counts.hidden += 1;
+    projectBranchPanes(project).panes.forEach(function (pane) {
+      if (pane.hidden) counts.hidden += 1;
       else counts.shown += 1;
     });
     return counts;
@@ -7655,16 +7671,24 @@
 
   async function toggleProjectPanes(project) {
     var worktreePath = activeWorkspaceRoot(project);
-    if (projectPaneCounts(project).hidden > 0) {
-      return reopenThreadsForWorkspace(project, worktreePath);
+    // Both directions bring the project forward first: hiding panes on a
+    // project you can't see would change nothing visible, and the Git pane's
+    // shared surface belongs to whichever project is active.
+    if (!(await activateProjectWorktree(project, worktreePath))) return 0;
+    var panes = projectBranchPanes(project).panes;
+    var filesPane = panes.find(function (pane) { return pane.kind === "files"; });
+    var threads = panes.filter(function (pane) { return pane !== filesPane; });
+    if (panes.some(function (pane) { return pane.hidden; })) {
+      var reopened = reopenThreads(project.id, worktreePath);
+      if (filesPane && filesPane.hidden && reopenFilesPane(filesPane)) reopened += 1;
+      if (reopened && state.activeThreadId) await focusThread(state.activeThreadId);
+      return reopened;
     }
     var hidden = 0;
-    state.threads.filter(function (thread) {
-      return thread.projectId === project.id && thread.worktreePath === worktreePath &&
-        !thread.hidden && !thread.closing;
-    }).forEach(function (thread) {
+    threads.forEach(function (thread) {
       if (hideThread(thread.id)) hidden += 1;
     });
+    if (filesPane && hideFilesPane(filesPane)) hidden += 1;
     return hidden;
   }
 
@@ -8133,7 +8157,8 @@
 
   // The file tree renders lazily: switching to it is the only thing that has to
   // ask the filesystem, and the sessions rail should not pay for that.
-  function setSidebarView(name) {
+  function setSidebarView(name, options) {
+    var moveFocus = !options || options.focus !== false;
     var enteringFiles = sidebarView !== "files" && name === "files";
     sidebarView = name === "files" ? "files" : "sessions";
     var showingFiles = sidebarView === "files";
@@ -8153,7 +8178,7 @@
           }
           return false;
         };
-        if (!focusFilesControl() && typeof requestAnimationFrame === "function") {
+        if (moveFocus && !focusFilesControl() && typeof requestAnimationFrame === "function") {
           requestAnimationFrame(function () {
             focusFilesControl();
           });
@@ -8178,15 +8203,16 @@
   async function switchSidebarView(view, button) {
     if (view === sidebarView) return;
     var project = activeProject();
-    if (view !== "files") showSessionsSidebar();
-    else if (project) await showProjectFiles(project.id);
-    else setSidebarView("files");
-    // Both views move focus into themselves. Here the switch was pressed, so
-    // it keeps focus and can be pressed straight back.
-    requestAnimationFrame(function () { button.focus(); });
+    // Both views otherwise move focus into themselves. Here the switch was
+    // pressed, so it keeps focus and can be pressed straight back.
+    var keepFocus = { focus: false };
+    if (view !== "files") showSessionsSidebar(keepFocus);
+    else if (project) await showProjectFiles(project.id, keepFocus);
+    else setSidebarView("files", keepFocus);
+    if (button && document.activeElement !== button) button.focus();
   }
 
-  async function showProjectFiles(projectId) {
+  async function showProjectFiles(projectId, options) {
     var project = findProject(projectId);
     if (!project) return false;
     var refreshingCurrentScope = sidebarView === "files" &&
@@ -8194,15 +8220,16 @@
     if (!(await setActiveProject(projectId))) return false;
     project = findProject(projectId);
     if (!project || state.activeProjectId !== project.id) return false;
-    setSidebarView("files");
+    setSidebarView("files", options);
     if (refreshingCurrentScope) syncFilesPanelScope();
     return true;
   }
 
-  function showSessionsSidebar() {
+  function showSessionsSidebar(options) {
     invalidateFilesPanelRender();
     setSidebarView("sessions");
     renderSessionList({ preserveFocus: false });
+    if (options && options.focus === false) return true;
     requestAnimationFrame(function () {
       if (!restoreSessionTreeFocus("")) {
         var trigger = document.getElementById("rail-new-tab");
@@ -15774,7 +15801,7 @@
     ["Show or hide the composer", "⌘⇧K"],
     ["Clear the focused terminal", "⌘K"],
     ["Open the composer", "⌘F"],
-    ["Agent control", "⌘⇧K  /agent-control"],
+    ["Open Agent control from the composer", "/agent-control"],
     ["Toggle the sessions sidebar", "⌘B"],
     ["Focus a pane on the canvas", "⌃1–9"],
     ["Resize a pane split", "drag the divider"],

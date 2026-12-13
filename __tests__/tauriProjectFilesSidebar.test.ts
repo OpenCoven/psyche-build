@@ -740,7 +740,7 @@ describe('project Files sidebar navigation', () => {
 
     await expect(pending).resolves.toBe(true);
     expect(setSidebarView).toHaveBeenCalledOnce();
-    expect(setSidebarView).toHaveBeenCalledWith('files');
+    expect(setSidebarView).toHaveBeenCalledWith('files', undefined);
     expect(project.selectedWorktreePath).toBe('/repo/worktrees/feature');
   });
 

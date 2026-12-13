@@ -14,33 +14,80 @@ function functionSource(name: string): string {
   throw new Error(`unterminated function ${name}`);
 }
 
-type Thread = { id: string; projectId: string; worktreePath: string; hidden?: boolean; closing?: boolean };
+type Pane = {
+  id: string;
+  projectId: string;
+  worktreePath?: string;
+  workspaceRoot?: string;
+  kind?: string;
+  hidden?: boolean;
+  closing?: boolean;
+};
 
-function harness(threads: Thread[]) {
+function harness(threads: Pane[], options: { filesPane?: Pane; activate?: boolean } = {}) {
   const project = { id: 'p', root: '/repo', selectedWorktreePath: '/repo/feature' };
-  const hideThread = vi.fn((id: string) => {
-    const thread = threads.find((candidate) => candidate.id === id)!;
-    if (thread.hidden) return false;
-    thread.hidden = true;
+  const filesPanes = new Map<string, Pane>();
+  if (options.filesPane) filesPanes.set(`p:${options.filesPane.workspaceRoot}`, options.filesPane);
+  const calls: string[] = [];
+  const setHidden = (pane: Pane, hidden: boolean) => {
+    if (!!pane.hidden === hidden) return false;
+    pane.hidden = hidden;
     return true;
+  };
+  const activateProjectWorktree = vi.fn(async () => {
+    calls.push('activate');
+    return options.activate !== false;
   });
-  const reopenThreadsForWorkspace = vi.fn(async () => 2);
+  const hideThread = vi.fn((id: string) => {
+    calls.push(`hide ${id}`);
+    return setHidden(threads.find((thread) => thread.id === id)!, true);
+  });
+  const hideFilesPane = vi.fn((pane: Pane) => {
+    calls.push(`hide ${pane.id}`);
+    return setHidden(pane, true);
+  });
+  const reopenFilesPane = vi.fn((pane: Pane) => {
+    calls.push(`show ${pane.id}`);
+    return setHidden(pane, false);
+  });
+  // The real reopenThreads walks the branch's hidden, non-closing threads.
+  const reopenThreads = vi.fn((projectId: string, worktreePath: string) => {
+    let reopened = 0;
+    for (const thread of threads) {
+      if (thread.projectId === projectId && thread.worktreePath === worktreePath &&
+          thread.hidden && !thread.closing) {
+        calls.push(`show ${thread.id}`);
+        thread.hidden = false;
+        reopened += 1;
+      }
+    }
+    return reopened;
+  });
+  const state = { threads, activeThreadId: null as string | null };
   const api = Function(
-    'state', 'activeWorkspaceRoot', 'hideThread', 'reopenThreadsForWorkspace',
+    'state', 'filesPanes', 'filesPaneKey', 'activeWorkspaceRoot', 'activateProjectWorktree',
+    'hideThread', 'hideFilesPane', 'reopenThreads', 'reopenFilesPane', 'focusThread',
     `"use strict";
+    ${functionSource('projectBranchPanes')}
     ${functionSource('projectPaneCounts')}
     ${functionSource('toggleProjectPanes')}
     return { projectPaneCounts: projectPaneCounts, toggleProjectPanes: toggleProjectPanes };`,
   )(
-    { threads },
+    state,
+    filesPanes,
+    (projectId: string, root: string) => `${projectId}:${root}`,
     (candidate: typeof project) => candidate.selectedWorktreePath,
+    activateProjectWorktree,
     hideThread,
-    reopenThreadsForWorkspace,
+    hideFilesPane,
+    reopenThreads,
+    reopenFilesPane,
+    vi.fn(async () => true),
   ) as {
     projectPaneCounts: (project: unknown) => { hidden: number; shown: number };
     toggleProjectPanes: (project: unknown) => Promise<number>;
   };
-  return { api, project, hideThread, reopenThreadsForWorkspace };
+  return { api, project, calls, activateProjectWorktree, hideThread };
 }
 
 describe('project row Show / Hide panes', () => {
@@ -55,28 +102,55 @@ describe('project row Show / Hide panes', () => {
     expect(api.projectPaneCounts(project)).toEqual({ hidden: 1, shown: 1 });
   });
 
-  it('shows hidden panes through the branch-aware reopen path before hiding anything', async () => {
-    const { api, project, hideThread, reopenThreadsForWorkspace } = harness([
-      { id: 'a', projectId: 'p', worktreePath: '/repo/feature' },
-      { id: 'b', projectId: 'p', worktreePath: '/repo/feature', hidden: true },
-    ]);
-    await expect(api.toggleProjectPanes(project)).resolves.toBe(2);
-    expect(reopenThreadsForWorkspace).toHaveBeenCalledWith(project, '/repo/feature');
+  it('counts the branch Files pane once one has been opened, and no other branch\'s', () => {
+    const { api, project } = harness(
+      [{ id: 'a', projectId: 'p', worktreePath: '/repo/feature' }],
+      { filesPane: { id: 'files-1', kind: 'files', projectId: 'p', workspaceRoot: '/repo/feature', hidden: true } },
+    );
+    expect(api.projectPaneCounts(project)).toEqual({ hidden: 1, shown: 1 });
+    const other = harness([], {
+      filesPane: { id: 'files-2', kind: 'files', projectId: 'p', workspaceRoot: '/repo', hidden: true },
+    });
+    expect(other.api.projectPaneCounts(other.project)).toEqual({ hidden: 0, shown: 0 });
+  });
+
+  it('brings the project forward, then shows exactly the panes it counted', async () => {
+    const { api, project, calls, hideThread } = harness(
+      [
+        { id: 'a', projectId: 'p', worktreePath: '/repo/feature' },
+        { id: 'b', projectId: 'p', worktreePath: '/repo/feature', hidden: true },
+        { id: 'c', projectId: 'p', worktreePath: '/repo/feature', hidden: true, closing: true },
+      ],
+      { filesPane: { id: 'files-1', kind: 'files', projectId: 'p', workspaceRoot: '/repo/feature', hidden: true } },
+    );
+    const label = api.projectPaneCounts(project).hidden;
+    await expect(api.toggleProjectPanes(project)).resolves.toBe(label);
+    expect(calls).toEqual(['activate', 'show b', 'show files-1']);
     expect(hideThread).not.toHaveBeenCalled();
   });
 
-  it('hides every pane on the shown branch once none are hidden, and nothing else', async () => {
-    const threads: Thread[] = [
+  it('brings the project forward, then hides every pane on the shown branch and nothing else', async () => {
+    const threads: Pane[] = [
       { id: 'a', projectId: 'p', worktreePath: '/repo/feature' },
       { id: 'b', projectId: 'p', worktreePath: '/repo/feature' },
       { id: 'c', projectId: 'p', worktreePath: '/repo/feature', closing: true },
       { id: 'd', projectId: 'p', worktreePath: '/repo' },
       { id: 'e', projectId: 'other', worktreePath: '/repo/feature' },
     ];
-    const { api, project, hideThread, reopenThreadsForWorkspace } = harness(threads);
-    await expect(api.toggleProjectPanes(project)).resolves.toBe(2);
-    expect(hideThread.mock.calls.map(([id]) => id)).toEqual(['a', 'b']);
-    expect(reopenThreadsForWorkspace).not.toHaveBeenCalled();
-    expect(api.projectPaneCounts(project)).toEqual({ hidden: 2, shown: 0 });
+    const { api, project, calls } = harness(threads, {
+      filesPane: { id: 'files-1', kind: 'files', projectId: 'p', workspaceRoot: '/repo/feature' },
+    });
+    await expect(api.toggleProjectPanes(project)).resolves.toBe(3);
+    expect(calls).toEqual(['activate', 'hide a', 'hide b', 'hide files-1']);
+    expect(api.projectPaneCounts(project)).toEqual({ hidden: 3, shown: 0 });
+  });
+
+  it('changes nothing when the project cannot be brought forward', async () => {
+    const { api, project, calls } = harness(
+      [{ id: 'a', projectId: 'p', worktreePath: '/repo/feature' }],
+      { activate: false },
+    );
+    await expect(api.toggleProjectPanes(project)).resolves.toBe(0);
+    expect(calls).toEqual(['activate']);
   });
 });
