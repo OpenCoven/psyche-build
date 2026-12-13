@@ -1895,6 +1895,7 @@ describe('Tauri workspace persistence model', () => {
       const sources = [
         'queueWorkspaceSave', 'saveWorkspaceNow', 'readSavedWorkspace', 'boot',
         'handleVisibilityChange', 'retryWorkspaceSave', 'setWorkspaceNotRestored', 'handleBootFailure',
+        'restoreSavedProjects',
       ].map(functionSource).join('\n');
       const noop = () => undefined;
       const dependencies: Record<string, unknown> = {
@@ -1903,12 +1904,15 @@ describe('Tauri workspace persistence model', () => {
         workspaceSaveRetry: retryButton, showBootError: noop,
         workspaceModel: () => ({ sanitizeWorkspaceV3: (value: any) => (value?.invalid ? null : value) }),
         buildPersistedWorkspace: () => ({ projects: state.projects, sessions: state.threads }),
-        restoreSavedProjects: async (projects: unknown[], activeProjectId: string) => ({
-          projects: projects.map((project) => ({ ...(project as object) })), activeProjectId,
-        }),
+        sanitizeSavedProject: (project: object) => ({ ...project }),
+        canonicalProjectPath: async (root: string) => root === '/offline' ? null : root,
+        migrateProjectRoot: (project: object) => project,
+        mergeRestoredProject: noop,
         restorePersistedSessions: async (saved: any) => {
           answers.restorePersistedSessions?.();
-          state.threads = saved.sessions;
+          state.threads = saved.sessions.filter((session: { projectId?: string }) =>
+            !session.projectId || state.projects.some((project) => (project as { id: string }).id === session.projectId),
+          );
         },
         legacyWorkspaceMigration: { projectsPreserved: false },
         LEGACY_WORKSPACE_STATE_KEY: 'legacy', localStorage: { getItem: () => null },
@@ -1939,8 +1943,44 @@ describe('Tauri workspace persistence model', () => {
         hide: () => void;
       };
       const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
-      return { page, disk, notice, noticeText, retryButton, settle };
+      return { page, disk, notice, noticeText, retryButton, settle, invoke };
     }
+
+    test.each([
+      { roots: ['/offline'], available: [] },
+      { roots: ['/repo', '/offline'], available: ['/repo'] },
+      { roots: ['/a', '/b', '/c', '/d', '/e', '/f'], available: ['/a', '/b', '/c', '/d', '/e'] },
+    ])('protects the full document when only $available can reopen from $roots', async ({ roots, available }) => {
+      const { page, disk, notice, noticeText, retryButton, settle, invoke } = bootRuntime();
+      const original = {
+        ...savedWorkspace,
+        projects: roots.map((root, i) => ({ id: 'p' + i, root })),
+        sessions: [{ id: 'panel', projectId: 'p' + (roots.length - 1) }],
+      };
+      disk.document = original;
+      await page.boot({});
+      expect(invoke).toHaveBeenCalledWith('native_project_reconcile', expect.objectContaining({ roots: available }));
+      page.hide();
+      await settle();
+      expect(disk.document).toBe(original);
+      expect(notice.hidden).toBe(false);
+      expect(noticeText.textContent).toContain('project limit');
+      expect(retryButton.textContent).toBe('Replace saved workspace');
+      await expect(page.saveWorkspaceNow()).rejects.toThrow('nothing was saved');
+      await page.retryWorkspaceSave();
+      expect(disk.document.projects.map((p: { root: string }) => p.root)).toEqual(available);
+      expect(disk.document.sessions).toEqual([]);
+      expect(notice.hidden).toBe(true);
+    });
+
+    test('merging a canonical alias alone still allows automatic saves', async () => {
+      const { page, disk, notice } = bootRuntime();
+      disk.document = { ...savedWorkspace, projects: [...savedWorkspace.projects, { id: 'alias', root: '/repo' }] };
+      await page.boot({});
+      expect(notice.hidden).toBe(true);
+      expect(disk.document.projects).toHaveLength(1);
+      await expect(page.saveWorkspaceNow()).resolves.toBe(true);
+    });
 
     test('is not overwritten when the page goes away before it loads', async () => {
       const { page, disk, settle } = bootRuntime();

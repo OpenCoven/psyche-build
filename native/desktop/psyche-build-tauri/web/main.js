@@ -2610,11 +2610,13 @@
     text: workspaceSaveNoticeText.textContent,
     action: workspaceSaveRetry.textContent,
   };
-  function setWorkspaceNotRestored(notRestored) {
+  function setWorkspaceNotRestored(notRestored, missingProjects) {
     state.workspaceNotRestored = notRestored;
     isRestoringWorkspace = notRestored;
     workspaceSaveNoticeText.textContent = notRestored
-      ? "The saved workspace was not restored, so changes are not being saved. " +
+      ? (missingProjects
+        ? "Some projects could not reopen. Changes are not being saved. Check the folders and project limit. "
+        : "The saved workspace was not restored, so changes are not being saved. ") +
         "Reopen the app to try again, or replace it with what is open now."
       : WORKSPACE_SAVE_NOTICE.text;
     workspaceSaveRetry.textContent = notRestored
@@ -16695,11 +16697,14 @@
       projects.push(entry.project);
       if (isActiveSource) activeProjectId = entry.project.id;
     });
+    // An offline root or a lower project limit must not turn a partial
+    // restore into a deletion on the next save. Canonical aliases merge.
+    var incomplete = normalized.includes(null) || projects.length > limit;
     projects = projects.slice(0, limit);
     if (!projects.some(function (candidate) { return candidate.id === activeProjectId; })) {
       activeProjectId = projects[0] ? projects[0].id : null;
     }
-    return { projects: projects, activeProjectId: activeProjectId };
+    return { projects: projects, activeProjectId: activeProjectId, incomplete: incomplete };
   }
 
   function restoredSessionLaunch(descriptor, project) {
@@ -17627,6 +17632,7 @@
         Math.min(settings.maxProjects, HARD_MAX_PROJECTS)
       );
       state.projects = restored.projects;
+      if (restored.incomplete) state.workspaceNotRestored = true;
       if (typeof assignActiveProjectId === "function") {
         assignActiveProjectId(restored.activeProjectId, { resetAgentControl: false });
       } else {
@@ -17659,7 +17665,7 @@
     }
     if (saved) await restorePersistedSessions(saved, liveSessionIds);
     // Only a finished restore allows saving; see handleBootFailure.
-    setWorkspaceNotRestored(state.workspaceNotRestored === true);
+    setWorkspaceNotRestored(state.workspaceNotRestored === true, restored && restored.incomplete);
     if (project) {
       var activeTab = currentBrowserTab(project);
       if (!state.env.acceptance_profile && activeTab && activeTab.created && activeTab.url && activeTab.url !== "about:blank") navigateBrowser(activeTab.url, { tabId: activeTab.id, preserveHistory: true });
