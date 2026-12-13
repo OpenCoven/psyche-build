@@ -37,7 +37,7 @@
 - When the workspace cannot be saved, for example on a full or read-only state directory, the desktop app says the changes are unsaved and offers **Retry save**. Before, it showed nothing and came back with the earlier selection after a restart (#607).
 - Closing a terminal's view of a durable tmux session no longer types Enter and Ctrl-D into that session, which could end its shell (#620).
 - On reload the desktop checks access to previously authorized projects and reconnects their live terminals (#625, #636). If you close a pane or its shell exits during a delayed retry, the app cancels the retry. A failed close leaves the live session available for Retry.
-- The app pauses workspace saving if startup fails or it cannot reopen every project (#636). Check that project folders are available and the project limit is high enough. Let any support bundle finish, then quit and reopen the app. **Replace saved workspace** discards the earlier saved layout and saves only what is open now. Use it only if you intend to discard the missing entries.
+- The app pauses workspace saving if startup fails, a project cannot reopen or two paths now lead to one folder and a pane would be lost (#636). Check the project limit and make sure each path still points to its original folder. Let any support bundle finish, then quit and reopen the app. **Replace saved workspace** discards the earlier saved layout and saves only what is open now. Use it only if you intend to discard the missing entries.
 - The desktop sidebar lists only the Coven sessions Psyche Build launched, and no longer reports a load failure when it has launched none (#621).
 
 ### Security
