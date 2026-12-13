@@ -2217,6 +2217,13 @@
       refreshCovenSessions();
       return project.worktrees;
     }).catch(function () {
+      // A plain folder also fails discovery. Protect only a restore that
+      // would lose a saved linked selection or its sidebar presentation.
+      if (state.workspaceRestorePending &&
+          ((project.selectedWorktreePath && project.selectedWorktreePath !== project.root) ||
+            (project.worktrees || []).some(function (item) { return item && item.path !== project.root; }))) {
+        state.workspaceNotRestored = true;
+      }
       project.worktrees = mergeWorktreePresentationState(project, [{
         path: project.root, branch: null, is_main: true, dirty: false, missing: false,
       }]);
@@ -7315,7 +7322,10 @@
   }
 
   async function closeThread(id, options) {
-    if (state.workspaceReplacement) return false;
+    if (state.workspaceRestorePending || state.workspaceReplacement) {
+      setStatus("Wait for workspace recovery before closing a pane.", "warn");
+      return false;
+    }
     var thread = findThread(id);
     if (!thread || thread.closeStarted) return false;
     var protectCovenRecovery = !options || options.protectCovenRecovery !== false;

@@ -2089,6 +2089,32 @@ describe('Tauri workspace persistence model', () => {
       expect(disk.document.sessions).toEqual(savedWorkspace.sessions);
     });
 
+    test('a close during startup returns before stopping a restored session', async () => {
+      const findThread = vi.fn();
+      const setStatus = vi.fn();
+      const close = compileFunction<(id: string) => Promise<boolean>>(functionSource('closeThread'), {
+        state: { workspaceRestorePending: true }, findThread, setStatus,
+      });
+      await expect(close('one')).resolves.toBe(false);
+      expect(findThread).not.toHaveBeenCalled();
+      expect(setStatus).toHaveBeenCalledWith(expect.stringMatching(/recover/), 'warn');
+    });
+
+    test.each([true, false])('failed discovery protects saved linked worktree state (linked %s)', async (linked) => {
+      const state = { workspaceRestorePending: true, workspaceNotRestored: false };
+      const project = {
+        root: '/repo', selectedWorktreePath: linked ? '/linked' : '/repo',
+        worktrees: [{ path: '/repo' }, ...(linked ? [{ path: '/linked', collapsed: true }] : [])],
+      };
+      const refresh = compileFunction<(project: object) => Promise<unknown>>(functionSource('refreshProjectWorktrees'), {
+        state, activeWorkspaceRoot: () => '/repo', refreshSidebar: vi.fn(), refreshCovenSessions: vi.fn(),
+        invoke: async () => { throw new Error('transient git failure'); },
+        assignSelectedWorktreePath: vi.fn(), mergeWorktreePresentationState: compileFunction(functionSource('mergeWorktreePresentationState')),
+      });
+      await refresh(project);
+      expect(state.workspaceNotRestored).toBe(linked);
+    });
+
     test('replacement blocks destructive closes and records edits made during its write', async () => {
       let finish!: () => void;
       let writes = 0;
