@@ -477,6 +477,16 @@ function quarantinePendingStartBatch(
   }
 
   let quarantine = state.startQuarantine;
+  // An attach retry shares the pending start but gets a new, increasing
+  // native generation. Only its first sequence can supersede buffered output.
+  // Keep the same two-payload budget and wait for native confirmation to write.
+  const firstGeneration = quarantine?.batches[0]?.nativeGeneration;
+  if (nativeGeneration !== null && firstGeneration != null) {
+    if (nativeGeneration < firstGeneration) return false;
+    if (nativeGeneration > firstGeneration && batch.sequence === state.delivery.nextSequence) {
+      quarantine = null;
+    }
+  }
   if (!quarantine) {
     if (
       batch.sequence !== state.delivery.nextSequence ||
