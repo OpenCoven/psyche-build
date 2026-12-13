@@ -4,144 +4,75 @@
 
 ## [0.0.3] - 2026-11-16
 
+**macOS public beta for Apple silicon.** The heading retains the date of the November changelog update (#589). Intel qualification is deferred. Automatic update checks are disabled.
+
 ### Added
 
-- The desktop app can check a signed update manifest on launch and at most once
-  a day, verify its Ed25519 signature against the embedded key set, and show a
-  notify-only banner when a newer release exists. It never downloads or
-  installs anything (#529, #530). This release embeds no update signing key, so
-  the check is off; see Known Limitations.
-- Releases sign `update-manifest.json` when a current signing key is
-  provisioned, and open the Homebrew Cask bump as a verified tap pull request
-  instead of pushing to the tap (#527, #528).
-- A non-publishing release-candidate build exercises the release workflow on
-  any branch (#526).
-- Support bundles collect installed-provider, pane-lifecycle, and updater state
-  (#467, #483), and have a production CLI with persistence (#462). The command
-  lists what a bundle does not collect, and the support-bundle document gives
-  the reason for each (#584).
+- The desktop app can check a signed update manifest on launch and at most once a day, verify its Ed25519 signature against the embedded key set, and show a notify-only banner when a newer release exists. It never downloads or installs anything (#529, #530). This release embeds no update signing key, so the check is off. See Known Limitations.
+- Releases sign `update-manifest.json` when a current signing key is provisioned, and open the Homebrew Cask bump as a verified tap pull request instead of pushing to the tap (#527, #528).
+- The non-publishing candidate workflow runs from `main` and builds an exact commit on `main` without creating a tag or release (#526).
+- Support bundles collect installed-provider, pane-lifecycle, and updater state (#467, #483), and have a production CLI with persistence (#462). The command lists what a bundle does not collect, and the support-bundle document gives the reason for each (#584).
 - The persisted project config is versioned and its read path is gated (#464).
-- The desktop app can create a support bundle for the open project from
-  Settings, without a source checkout or an installed CLI (#585, #623). It needs Node.js; see Known
-  Limitations.
-
-- The desktop composer row is hidden until summoned with ⌘⇧K (or any path
-  that focuses it, such as ⌘F); Escape or ⌘⇧K again dismisses it. ⌘K clears
-  the scrollback of the focused terminal, as it does in Terminal and iTerm
-  (#535, #622).
+- The desktop app can create a support bundle for the open project from Settings, without a source checkout or an installed CLI (#585, #623). It needs Node.js. See Known Limitations.
+- Press ⌘⇧K to show the composer. Escape or ⌘⇧K dismisses it. ⌘K clears the scrollback of the focused terminal, as it does in Terminal and iTerm (#535, #622).
 
 ### Changed
 
-- The desktop app has one appearance, the Coven design: a dark canvas, the
-  workspace as an inset card beside the sidebar, and bundled Inter, EB Garamond
-  and JetBrains Mono. The theme, vibrancy and opacity controls are removed; a
-  saved choice of any of them resolves to the new appearance (#623).
-- Keyboard shortcuts and the support bundle are in one Settings dialog, opened
-  with ⌘, or from the foot of the sidebar. It replaces the Help overlay (#623).
-- The sidebar's session type filter is removed, so a saved filter can no longer
-  hide sessions with no way to reset it (#623).
-- Projects, branches, sessions and files are drawn as one branched tree whose
-  groups fold in place. The motion is off when the system asks for reduced
-  motion (#624).
+- Updated the locked desktop Rust dependencies env_logger, getrandom, serde, serde_json and sha2 (#641).
+- The desktop app has one appearance, the Coven design: a dark canvas, the workspace as an inset card beside the sidebar, and bundled Inter, EB Garamond and JetBrains Mono. The theme, vibrancy and opacity controls are removed; a saved choice of any of them resolves to the new appearance (#623).
+- Keyboard shortcuts and the support bundle are in one Settings dialog, opened with ⌘, or from the foot of the sidebar. It replaces the Help overlay (#623).
+- The sidebar's session type filter is removed, so a saved filter can no longer hide sessions with no way to reset it (#623).
+- Projects, branches, sessions and files are drawn as one branched tree whose groups fold in place. The motion is off when the system asks for reduced motion (#624).
 
 ### Fixed
 
-- Terminal apps that query the terminal background (OSC 11), such as Claude
-  Code's prompt and Codex's text shading, now receive the pane's visible colour
-  instead of black (#536).
-- The CLI updater no longer consults a package registry the CLI is not
-  published to (#502, #525).
-- Agent prompts are pasted through argv-free tmux send-keys; the pane shell
-  probe no longer blocks, and the prompt bootstrap dialect follows the pane's
-  shell (#511, #522, #523, #524).
-- An agent CLI that fails at launch inside a live shell is classified as
-  failed (#484); an orphaned pane is reported once and a pane mid-creation is
-  never adopted (#520).
-- A half-removed worktree enters `recovery_required` (#512); full state storage
-  keeps the prior state whole (#513); unreadable recovery files are
-  quarantined instead of throwing (#460).
-- Bridge v2 `subscribePane` and `sendInput` are scoped to published panes
-  (#507).
-- iOS keeps a lost consequential-action outcome explicitly unknown and
-  separates an undispatched control request from an in-flight one (#466,
-  #469).
-- A project lease request is no longer refused because the project's canonical
-  root is longer than 128 bytes (#565, #578).
-- The desktop app finds installed agents when it is opened from Finder, and a
-  Coven session it launches no longer inherits another session's variables
-  (#607).
-- When the workspace cannot be saved, for example on a full or read-only state
-  directory, the desktop app says the changes are unsaved and offers **Retry
-  save**. Before, it showed nothing and came back with the earlier selection
-  after a restart (#607).
-- Closing a terminal's view of a durable tmux session no longer types Enter
-  and Ctrl-D into that session, which could end its shell (#620).
-- Reloading the desktop window restores the workspace and re-attaches its
-  terminal sessions. Before, the reloaded window failed to start (#625).
-- The desktop sidebar lists only the Coven sessions Psyche Build launched, and
-  no longer reports a load failure when it has launched none (#621).
+- Terminal apps that query the terminal background (OSC 11), such as Claude Code's prompt and Codex's text shading, now receive the pane's visible colour instead of black (#536).
+- The CLI updater no longer consults a package registry the CLI is not published to (#502, #525).
+- The launcher pastes prompts for `cline` and `crush`, sends them on standard input to `amp`, and starts `coven-code` without a prompt. Eight other agents receive prompts on their command line. See Known Limitations before entering sensitive information. The pane shell probe no longer blocks and the launcher uses the pane's shell syntax (#511, #522, #523, #524).
+- An agent CLI that fails at launch inside a live shell is classified as failed (#484). An orphaned pane is reported once and a pane mid-creation is never adopted (#520).
+- A half-removed worktree enters `recovery_required` (#512). Full state storage keeps the prior state whole (#513). Unreadable recovery files are quarantined instead of throwing (#460).
+- Bridge v2 `subscribePane` and `sendInput` are scoped to published panes (#507).
+- iOS keeps a lost consequential-action outcome explicitly unknown and separates an undispatched control request from an in-flight one (#466, #469).
+- A project lease request is no longer refused because the project's canonical root is longer than 128 bytes (#565, #578).
+- The desktop app finds installed agents when it is opened from Finder, and a Coven session it launches no longer inherits another session's variables (#607).
+- When the workspace cannot be saved, for example on a full or read-only state directory, the desktop app says the changes are unsaved and offers **Retry save**. Before, it showed nothing and came back with the earlier selection after a restart (#607).
+- Closing a terminal's view of a durable tmux session no longer types Enter and Ctrl-D into that session, which could end its shell (#620).
+- On reload the desktop checks access to previously authorized projects and reconnects their live terminals (#625, #636). If you close a pane or its shell exits during a delayed retry, the app cancels the retry. A failed close leaves the live session available for Retry.
+- The app pauses workspace saving if startup fails, a project cannot reopen, a pane’s folder now points elsewhere or a saved pane cannot be restored safely (#636). Check the project limit and make sure each path still points to its original folder. Let any support bundle finish, then quit and reopen the app. **Replace saved workspace** discards the earlier saved layout and saves only what is open now. Use it only if you intend to discard the missing entries.
+- The desktop sidebar lists only the Coven sessions Psyche Build launched, and no longer reports a load failure when it has launched none (#621).
 
 ### Security
 
-- Added Dependabot, CodeQL, and dependency review (#481), and CI now fails any
-  change whose release versions disagree (#482).
-- The LAN bridge limits connections that have not authenticated: each must
-  authenticate within five minutes, at most 32 are held at once and 4 from one
-  address, and a frame sent before authentication may be at most 4 KiB.
-  Authenticated sessions are not counted or closed by these limits. See
-  [Bridge security](docs/BRIDGE-SECURITY.md) for what the limits do not cover
-  (#556, #558, #562).
-- Fixed four code-scanning findings in control-plane logging and hooks-guide
-  generation (#559).
-- Git and tmux now run from argument vectors and never through a shell in
-  pane creation, pane restore, merge, hooks setup, and the tmux service, so a
-  branch name, pane title, commit message, path, or typed text is passed as
-  data and is not parsed as a command (#554).
-- The TUI checks for its tmux session from an argument vector instead of a
-  shell command built from the session name (#614).
-- The root lockfile resolves `cross-spawn`, a development-only dependency, to
-  7.1.2, which closes one critical and two high advisories against 7.0.6
-  (#627).
+- Added Dependabot, CodeQL, and dependency review (#481), and CI now fails any change whose release versions disagree (#482).
+- The LAN bridge allows five minutes for authentication. It limits pending connections to 32 total and four per address. A frame sent before authentication may be at most 4 KiB. Authenticated sessions are not counted or closed by these limits. See [Bridge security](docs/BRIDGE-SECURITY.md) for what the limits do not cover (#556, #558, #562).
+- Fixed four code-scanning findings in control-plane logging and hooks-guide generation (#559).
+- Git and tmux now run from argument vectors and never through a shell in pane creation, pane restore, merge, hooks setup, and the tmux service, so a branch name, pane title, commit message, path, or typed text is passed as data and is not parsed as a command (#554).
+- The TUI passes separate arguments when it checks, starts and attaches to tmux sessions. Hook invocation and opening files in Windows Explorer also avoid constructing shell commands from names and paths (#602, #614, #628, #637, #638, #639).
+- The root lockfile resolves `cross-spawn`, a development-only dependency, to 7.1.2, which closes one critical and two high advisories against 7.0.6 (#627).
 
 ### Documentation
 
-- The bridge security and agent-surface documents now state what production
-  enforces and refuses (#547, #568).
-- Added the acceptance manifest contract and runbook for the beta candidate
-  pass, [Beta acceptance](docs/BETA-ACCEPTANCE.md) (#582).
-- Planning moved from Beads to GitHub Issues and the Psyche Build Project
-  (#473). `docs/TRACKER.md` is the new tracker contract; the Beads archive is
-  recorded in `docs/working-records/beads-retirement-2026-10.md`.
-- Reconciled the roadmap, execution contract, release acceptance, and support
-  matrix to 2026-10-01 live state: #196 and #199 closed with their scope moved
-  to #474–#476, #239 superseded by #474, #246 not planned, the Cask on `0.0.2`,
-  and the `v0.1.0 — macOS production` target. No support claim changed.
-- Reconciled the roadmap, post-release execution contract, support matrix, and
-  release-acceptance snapshots to the 2026-09-02 delivery state: Stage 0
-  governance/tracker closure, delivered community and support-bundle outcomes,
-  merged iOS readiness, invite-authentication, ritual-publication, Coven
-  launch-adapter, and Vim contract slices, and the stale scheduled Beads mirror
-  sync. No support claim changed.
+- The bridge security and agent-surface documents now state what production enforces and refuses (#547, #568).
+- Added the acceptance manifest contract and runbook for the beta candidate pass, [Beta acceptance](docs/BETA-ACCEPTANCE.md) (#582).
+- Planning moved from Beads to GitHub Issues and the Psyche Build Project (#473). `docs/TRACKER.md` is the new tracker contract. The Beads archive is recorded in `docs/working-records/beads-retirement-2026-10.md`.
+
+### Upgrade and rollback
+
+- Back up work and workspace state before upgrading from `v0.0.2`. The app retains earlier appearance and session filter preferences for rollback. To return to `v0.0.2`, verify the older installer against its published checksums, replace only the app, then check project access, live panes, pending edits and saved preferences. If recovery is required, keep both state copies.
+
+### Separate iOS testing
+
+The following internal test plan applies only to iOS. This macOS beta does not provide TestFlight access.
 
 ### TestFlight: What to Test
 
-- Pair with a desktop host and send a pane action; confirm a lost connection
-  shows the outcome as unknown rather than failed or succeeded.
-- Queue a control request while offline and confirm it is shown as not yet
-  sent, distinct from one in flight.
+- Pair with a desktop host and send a pane action; confirm a lost connection shows the outcome as unknown rather than failed or succeeded.
+- Queue a control request while offline and confirm it is shown as not yet sent, distinct from one in flight.
 
 ### Known Limitations
 
-- For `claude`, `opencode`, `codex`, `gemini`, `qwen`, `pi`, `cursor`, and
-  `copilot`, the initial prompt is part of the agent's command line while the
-  agent runs, so any process of the same macOS user can read it. Do not put a
-  secret in an initial prompt for these agents. See
-  [Agent prompt transport](docs/AGENT-PROMPT-TRANSPORT.md#known-limitation-in-the-macos-public-beta)
-  (#523).
-- The macOS app does not check for updates. It is built with no update signing
-  key, so it makes no update request and shows no update notice. Update with
-  `brew upgrade --cask psyche-build`, or download the new DMG and check it
-  against the release's `SHA256SUMS` (#477).
+- For `claude`, `opencode`, `codex`, `gemini`, `qwen`, `pi`, `cursor`, and `copilot`, the initial prompt is part of the agent's command line while the agent runs, so any process of the same macOS user can read it. Do not put a secret in an initial prompt for these agents. See [Agent prompt transport](docs/AGENT-PROMPT-TRANSPORT.md#known-limitation-in-the-macos-public-beta) (#523).
+- The macOS app does not check for updates. It is built with no update signing key, so it makes no update request and shows no update notice. Update with `brew upgrade --cask psyche-build`, or download the new DMG and check it against the release's `SHA256SUMS` (#477).
 - In current source builds, creating a support bundle from Settings requires the supported Node.js prerequisite. Missing Node produces visible guidance. Terminal content and authoritative receipt data are omitted, and snapshots remain unverified. This source capability does not change previously released artifacts (#476).
 
 ## [0.0.2] - 2026-08-28

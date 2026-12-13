@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 const repoRoot = process.cwd();
 const mainJs = readFileSync(
@@ -1784,6 +1784,18 @@ describe('Tauri agent picker', () => {
     expect(statuses.at(-1)?.[0]).toContain('inspect Coven sessions before retrying');
   });
 
+  it('refuses a launch before creating a reservation while workspace restoration is pending', async () => {
+    const createThread = vi.fn(async () => ({ id: 'transient' }));
+    const saveWorkspaceNow = vi.fn(async () => true);
+    const reserve = compileFunction<(options: object) => Promise<unknown>>(
+      functionSource('reserveCovenLaunchThread'),
+      { isRestoringWorkspace: true, createThread, saveWorkspaceNow },
+    );
+    await expect(reserve({})).rejects.toThrow('workspace');
+    expect(createThread).not.toHaveBeenCalled();
+    expect(saveWorkspaceNow).not.toHaveBeenCalled();
+  });
+
   it('persists the recovery reservation before a launch can be submitted', async () => {
     const events: string[] = [];
     const reservation = { id: 'reserved-thread' };
@@ -1792,6 +1804,7 @@ describe('Tauri agent picker', () => {
     ) => Promise<Record<string, unknown> | null>>(
       functionSource('reserveCovenLaunchThread'),
       {
+        isRestoringWorkspace: false,
         createThread: async () => {
           events.push('reserve');
           return reservation;
@@ -1948,6 +1961,7 @@ describe('Tauri agent picker', () => {
     ) => Promise<Record<string, unknown> | null>>(
       functionSource('reserveCovenLaunchThread'),
       {
+        isRestoringWorkspace: false,
         createThread: async () => {
           const reservation = {
             id: `reserved-${state.threads.length + 1}`,
