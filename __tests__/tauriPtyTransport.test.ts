@@ -857,6 +857,7 @@ describe('typed frontend PTY batch consumer', () => {
     expect(send(41, 1, 10)).toBe(true);
     expect(send(41, 2, 11)).toBe(true);
     expect(send(42, 1, 20)).toBe(true);
+    expect(client.markPtyExited(41)).toBe(false);
     expect(send(41, 1, 10)).toBe(false);
     expect(send(41, 2, 11)).toBe(false);
     expect(send(42, 2, 21)).toBe(true);

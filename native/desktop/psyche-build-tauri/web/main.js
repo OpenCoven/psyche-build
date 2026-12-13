@@ -1388,6 +1388,9 @@
     /** The stored workspace could not be read, or boot failed before restoring
      *  it. Nothing is saved over it until the user asks, from the save notice. */
     workspaceNotRestored: false,
+    workspaceRestorePending: true,
+    workspaceReplacement: null,
+    workspaceChangedDuringReplacement: false,
     projects: [],
     threads: [],
     activeProjectId: null,
@@ -2611,6 +2614,7 @@
     action: workspaceSaveRetry.textContent,
   };
   function setWorkspaceNotRestored(notRestored, missingProjects) {
+    state.workspaceRestorePending = false;
     state.workspaceNotRestored = notRestored;
     isRestoringWorkspace = notRestored;
     workspaceSaveNoticeText.textContent = notRestored
@@ -2625,12 +2629,33 @@
     if (notRestored) workspaceSaveNotice.hidden = false;
   }
   async function retryWorkspaceSave() {
+    // A second click can retry a failed write, but cannot run alongside it.
+    while (state.workspaceReplacement) {
+      await state.workspaceReplacement.catch(function () {});
+      if (!state.workspaceNotRestored) return true;
+    }
     if (!state.workspaceNotRestored) return saveWorkspaceNow();
-    // The protection stays on until this one save has replaced the stored
-    // workspace, so nothing else can write, close or remove in between.
-    await queueWorkspaceSave({ replace: true });
-    setWorkspaceNotRestored(false);
-    return true;
+    if (state.workspaceRestorePending || state.threads.some(function (t) { return t.closeStarted; })) {
+      setStatus("Wait for the workspace to settle before replacing it.", "warn");
+      return false;
+    }
+    // Ordinary edits can still arrive while the native write is in flight.
+    // Keep protection and the notice until the last snapshot is durable.
+    state.workspaceReplacement = (async function () {
+      do {
+        state.workspaceChangedDuringReplacement = false;
+        await queueWorkspaceSave({ replace: true });
+      } while (state.workspaceChangedDuringReplacement);
+      setWorkspaceNotRestored(false);
+      workspaceSaveNotice.hidden = true;
+      toast("Workspace saved.");
+      return true;
+    })();
+    try {
+      return await state.workspaceReplacement;
+    } finally {
+      state.workspaceReplacement = null;
+    }
   }
   workspaceSaveRetry.addEventListener("click", function () {
     retryWorkspaceSave().catch(function () {});
@@ -2641,7 +2666,9 @@
     if (state.workspaceNotRestored && !replace) {
       return Promise.reject(new Error("the saved workspace was not restored; nothing was saved"));
     }
-    if (isRestoringWorkspace && !replace) return workspaceSaveQueue;
+    if (isRestoringWorkspace && !replace) {
+      return Promise.reject(new Error("workspace restore is in progress, nothing was saved"));
+    }
     workspaceSaveQueue = workspaceSaveQueue.catch(function () {});
     var requestedVersion;
     var save = workspaceSaveQueue.then(function () {
@@ -2652,7 +2679,7 @@
       if (!workspace) throw new Error("workspace state is invalid");
       return invoke("workspace_save", { workspace: workspace });
     }).then(function () {
-      if (!workspaceSaveNotice.hidden && workspaceSaveQueue === save && !saveWorkspaceTimer &&
+      if (!replace && !workspaceSaveNotice.hidden && workspaceSaveQueue === save && !saveWorkspaceTimer &&
           (!workspaceSaveCriticalSection ||
             workspaceSaveCriticalSection.requestVersion === requestedVersion)) {
         workspaceSaveNotice.hidden = true;
@@ -2675,6 +2702,7 @@
     return queueWorkspaceSave();
   }
   function saveWorkspaceSoon() {
+    if (state.workspaceReplacement) state.workspaceChangedDuringReplacement = true;
     if (isRestoringWorkspace) return workspaceSaveQueue;
     if (workspaceSaveCriticalSection) {
       workspaceSaveCriticalSection.requestVersion += 1;
@@ -2750,7 +2778,20 @@
       var saved = await invoke("workspace_load");
       if (saved) {
         var sanitized = model.sanitizeWorkspaceV3(saved);
-        state.workspaceNotRestored = !sanitized;
+        // Ambiguous identities cannot safely bind even a well-formed pane.
+        var projectIds = new Set();
+        if (sanitized && sanitized.projects.some(function (project) {
+          if (!project || !project.id) return false;
+          if (projectIds.has(project.id)) return true;
+          projectIds.add(project.id);
+          return false;
+        })) sanitized = null;
+        // Restore valid records, but keep the original if validation discarded
+        // any pane, including a launch that might still need recovery.
+        state.workspaceNotRestored = !sanitized || ["sessions", "filesPanes"].some(function (key) {
+          return saved[key] != null && (!Array.isArray(saved[key]) ||
+            saved[key].length !== (sanitized[key] || []).length);
+        });
         if (!sanitized) setStatus("workspace restore failed: invalid workspace v3", "error");
         return sanitized;
       }
@@ -3319,7 +3360,7 @@
   async function handlePtyExit(payload) {
     payload = payload || {};
     var thread = findThread(payload.thread_id);
-    if (!thread || thread.closing || thread.closeStarted) return false;
+    if (!thread) return false;
     var hasNativeGeneration = payload.generation !== undefined;
     var knownNativeGeneration = Number.isSafeInteger(thread.ptyGeneration) &&
       thread.ptyGeneration > 0 ? thread.ptyGeneration : null;
@@ -3334,6 +3375,13 @@
     if (hasNativeGeneration && Number.isSafeInteger(payload.generation) &&
         payload.generation > 0 && knownNativeGeneration !== null &&
         payload.generation !== knownNativeGeneration) return false;
+    if (thread.closing || thread.closeStarted) {
+      // A successful close discards the pane. If stop fails we still owe
+      // the retained pane its current client's exit and session lookup.
+      if (thread.ptyStarted && knownNativeGeneration !== null &&
+          payload.generation === knownNativeGeneration) thread.exitDuringClose = payload;
+      return false;
+    }
     var stoppedByUser = thread.stopRequested;
     var exitAccepted = true;
     if (thread.terminalController &&
@@ -3871,6 +3919,10 @@
   }
 
   async function createThread(opts) {
+    if (state.workspaceRestorePending || state.workspaceReplacement) {
+      setStatus("Wait for workspace recovery before opening a new pane.", "warn");
+      return null;
+    }
     var project = opts.project || activeProject();
     if (project && project.closing) {
       setStatus(project.name + " is closing; no new pane can be created", "warn");
@@ -7263,6 +7315,7 @@
   }
 
   async function closeThread(id, options) {
+    if (state.workspaceReplacement) return false;
     var thread = findThread(id);
     if (!thread || thread.closeStarted) return false;
     var protectCovenRecovery = !options || options.protectCovenRecovery !== false;
@@ -7281,6 +7334,7 @@
       thread = findThread(id);
       if (!thread || thread.closeStarted) return false;
     }
+    if (state.workspaceReplacement) return false;
     var wasActive = state.activeThreadId === id;
     if (thread.kind === "git") {
       suspendGitRequests();
@@ -7313,6 +7367,11 @@
       } catch (error) {
         thread.closeStarted = false;
         thread.closing = false;
+        if (thread.exitDuringClose) {
+          var pendingExit = thread.exitDuringClose;
+          thread.exitDuringClose = null;
+          await handlePtyExit(pendingExit);
+        }
         settlePaneAfterFailedClose(thread);
         setStatus("failed to stop " + thread.name + ": " + String(error), "error");
         return false;
@@ -7326,6 +7385,11 @@
         thread.closeStarted = false;
         thread.closing = false;
         if (!thread.startInFlight) thread.stopRequested = false;
+        if (thread.exitDuringClose) {
+          var pendingExit = thread.exitDuringClose;
+          thread.exitDuringClose = null;
+          await handlePtyExit(pendingExit);
+        }
         settlePaneAfterFailedClose(thread);
         setStatus("failed to confirm terminal shutdown for " + thread.name, "error");
         return false;
@@ -10731,7 +10795,7 @@
   async function removeProject(id) {
     var project = findProject(id);
     if (!project || project.closing) return false;
-    if (state.workspaceNotRestored) {
+    if (state.workspaceRestorePending || state.workspaceNotRestored) {
       // Removal stops the project's sessions, then has to record that.
       setStatus(
         project.name + " cannot be closed until the saved workspace is replaced or restored",
@@ -11983,11 +12047,12 @@
   async function handleWindowCloseRequested(event) {
     if (destroyingWindow) return;
     event.preventDefault();
-    if (closeRequestInFlight || fileDecisionInFlight || fileNavigationInFlight) return;
+    if (state.workspaceReplacement || closeRequestInFlight || fileDecisionInFlight || fileNavigationInFlight) return;
     closeRequestInFlight = true;
     fileNavigationInFlight = true;
     try {
       if (!(await guardDirtyFiles(state.openFiles.slice()))) return;
+      if (state.workspaceReplacement) return;
       destroyingWindow = true;
       if (!state.workspaceNotRestored) await saveWorkspaceNow();
       await currentWindow.destroy();
@@ -16664,13 +16729,16 @@
     return target;
   }
 
-  async function restoreSavedProjects(savedProjects, savedActiveProjectId, limit) {
+  async function restoreSavedProjects(savedProjects, savedActiveProjectId, limit, paneOwners) {
     var normalized = await Promise.all(savedProjects.map(async function (savedProject) {
       var project = sanitizeSavedProject(savedProject);
       if (!project) return null;
       var previousRoot = project.root;
       var canonicalRoot = await canonicalProjectPath(previousRoot);
       if (!canonicalRoot) return null;
+      // Even the first ID in an alias merge can now point at another
+      // repository. Never grant that root the old project's live panes.
+      if (canonicalRoot !== previousRoot && paneOwners && paneOwners.has(project.id)) return null;
       project = migrateProjectRoot(project, previousRoot, canonicalRoot);
       return {
         project: project,
@@ -17615,6 +17683,7 @@
   }
 
   async function boot(env) {
+    state.workspaceRestorePending = true;
     // env.main_document numbers this page load. Requests whose result belongs
     // to one page (reconcile, the folder picker, terminal attach) send it, so
     // the native side refuses them if they land after a reload replaced it.
@@ -17626,10 +17695,14 @@
     var project = null;
     isRestoringWorkspace = true;
     if (saved && saved.projects.length) {
+      var paneOwners = new Set((saved.sessions || []).concat(saved.filesPanes || []).map(function (pane) {
+        return pane.projectId;
+      }));
       var restored = await restoreSavedProjects(
         saved.projects,
         saved.activeProjectId,
-        Math.min(settings.maxProjects, HARD_MAX_PROJECTS)
+        Math.min(settings.maxProjects, HARD_MAX_PROJECTS),
+        paneOwners
       );
       state.projects = restored.projects;
       // Canonical aliases share one project after restore. A pane belonging

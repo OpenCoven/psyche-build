@@ -1765,6 +1765,34 @@ describe('Tauri workspace persistence model', () => {
     }
   });
 
+  test.each([true, false])('a failed close reconciles a matching exit (session live %s)', async (live) => {
+    const thread = {
+      id: 'panel', launch: { launchKind: 'shell' }, status: 'running', ptyStarted: true, ptyGeneration: 41,
+    };
+    const stop = Promise.withResolvers<void>();
+    const noop = () => undefined;
+    const shared = {
+      state: { threads: [thread] }, findThread: () => thread, setStatus: noop,
+      invoke: (command: string) => command === 'native_session_stop' ? stop.promise : (live ? ['panel'] : []),
+      isPersistentThread: compileFunction(functionSource('isPersistentThread')),
+      clearThreadAttention: noop, refreshSidebar: noop, refreshTabs: noop,
+      syncThreadPaneMetadata: noop, saveWorkspaceSoon: noop,
+    };
+    const exit = compileFunction<(payload: object) => Promise<boolean>>(functionSource('handlePtyExit'), shared);
+    const close = compileFunction<(id: string) => Promise<boolean>>(functionSource('closeThread'), {
+      ...shared, handlePtyExit: exit,
+      settlePaneAfterFailedClose: compileFunction(functionSource('settlePaneAfterFailedClose'), shared),
+    });
+    const closing = close(thread.id);
+    await exit({ thread_id: thread.id, generation: 41, code: 0 });
+    await exit({ thread_id: thread.id, generation: 40, code: 1 });
+    stop.reject(new Error('stop failed'));
+    await expect(closing).resolves.toBe(false);
+    expect(thread).toMatchObject({
+      status: live ? 'failed' : 'exited', persistentLive: live, ptyStarted: false, ptyGeneration: null, exitCode: 0,
+    });
+  });
+
   test.each(['refused', 'attached'])(
     'a close that fails during an attach leaves the pane retryable (attach %s)',
     async (outcome) => {
@@ -1876,7 +1904,7 @@ describe('Tauri workspace persistence model', () => {
 
     // Runs the shipped boot, load, save and page-hide code against one stored
     // document, so a lost pane shows up as a changed document.
-    function bootRuntime(answers: Record<string, () => unknown> = {}) {
+    function bootRuntime(answers: Record<string, () => unknown> = {}, realModel = false) {
       const disk = { document: savedWorkspace as Record<string, any> };
       const notice = { hidden: true };
       const noticeText = { textContent: 'unsaved' };
@@ -1902,8 +1930,12 @@ describe('Tauri workspace persistence model', () => {
         invoke, state, workspaceSaveNotice: notice, workspaceSaveNoticeText: noticeText,
         WORKSPACE_SAVE_NOTICE: { text: 'unsaved', action: 'Retry save' },
         workspaceSaveRetry: retryButton, showBootError: noop,
-        workspaceModel: () => ({ sanitizeWorkspaceV3: (value: any) => (value?.invalid ? null : value) }),
-        buildPersistedWorkspace: () => ({ projects: state.projects, sessions: state.threads }),
+        workspaceModel: () => realModel ? workspaceModel : ({ sanitizeWorkspaceV3: (value: any) => (value?.invalid ? null : value) }),
+        makeProjectId: () => 'replacement',
+        buildPersistedWorkspace: () => ({
+          ...(realModel ? { version: 3, paneLayouts: [] } : {}),
+          projects: state.projects, sessions: state.threads,
+        }),
         sanitizeSavedProject: (project: object) => ({ ...project }),
         canonicalProjectPath: async (root: string) => {
           if (root === '/offline') return null;
@@ -1946,7 +1978,7 @@ describe('Tauri workspace persistence model', () => {
         hide: () => void;
       };
       const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
-      return { page, disk, notice, noticeText, retryButton, settle, invoke };
+      return { page, disk, notice, noticeText, retryButton, settle, invoke, state };
     }
 
     test.each([
@@ -2000,6 +2032,94 @@ describe('Tauri workspace persistence model', () => {
       expect(invoke).toHaveBeenCalledWith('native_project_reconcile', expect.objectContaining({ roots: ['/repo'] }));
       expect(invoke.mock.calls.some(([name]) => name === 'workspace_save')).toBe(false);
       await expect(page.saveWorkspaceNow()).rejects.toThrow('nothing was saved');
+    });
+
+    test.each(['session', 'files', 'duplicate projects'])('holds a lossy restore of %s', async (damage) => {
+      const { page, disk, notice, invoke, state } = bootRuntime({}, true);
+      const original = {
+        version: 3,
+        projects: [{ id: 'a', root: '/repo' }, { id: damage === 'duplicate projects' ? 'a' : 'b', root: '/second' }],
+        sessions: [
+          { id: 'one', projectId: 'a', worktreePath: damage === 'duplicate projects' ? '/second' : '/repo', launchKind: 'shell' },
+          ...(damage === 'session' ? [{ id: 'lost', projectId: 'b', worktreePath: '/second', launchKind: 'coven-attach', recoveryRequired: true }] : []),
+        ],
+        filesPanes: damage === 'files' ? [{ id: 'invalid', projectId: 'b' }] : [],
+        paneLayouts: [],
+      };
+      disk.document = original;
+      await page.boot({});
+      expect(disk.document).toBe(original);
+      expect(notice.hidden).toBe(false);
+      expect(invoke.mock.calls.some(([name]) => name === 'workspace_save')).toBe(false);
+      if (damage === 'duplicate projects') expect(state.threads).toEqual([]);
+    });
+
+    test('a remapped first root cannot claim panes on a later canonical root', async () => {
+      const { page, disk, notice, state } = bootRuntime({}, true);
+      const original = {
+        version: 3, projects: [{ id: 'a', root: '/alias' }, { id: 'b', root: '/repo' }],
+        sessions: [{ id: 'one', projectId: 'a', worktreePath: '/alias', launchKind: 'shell' }],
+        filesPanes: [{ id: 'two', projectId: 'a', workspaceRoot: '/alias' }], paneLayouts: [],
+      };
+      disk.document = original;
+      await page.boot({});
+      expect(state.threads).toEqual([]);
+      expect(notice.hidden).toBe(false);
+      expect(disk.document).toBe(original);
+    });
+
+    test('a pending session list cannot authorize a new pane or satisfy a durable save', async () => {
+      let resume!: (ids: string[]) => void;
+      const { page, state, settle, disk, invoke } = bootRuntime({
+        native_session_list: () => new Promise<string[]>((resolve) => { resume = resolve; }),
+      });
+      const boot = page.boot({});
+      await settle();
+      expect(invoke.mock.calls.at(-1)?.[0]).toBe('native_session_list');
+      const makeThreadId = vi.fn();
+      const create = compileFunction<(opts: object) => Promise<unknown>>(functionSource('createThread'), {
+        state, makeThreadId, setStatus: vi.fn(), activeProject: () => state.projects[0],
+      });
+      await expect(create({})).resolves.toBeNull();
+      expect(makeThreadId).not.toHaveBeenCalled();
+      await expect(page.saveWorkspaceNow()).rejects.toThrow(/restor/);
+      resume([]);
+      await boot;
+      expect(disk.document.sessions).toEqual(savedWorkspace.sessions);
+    });
+
+    test('replacement blocks destructive closes and records edits made during its write', async () => {
+      let finish!: () => void;
+      let writes = 0;
+      const { page, state, settle, notice } = bootRuntime({
+        workspace_load: () => { throw new Error('invalid'); },
+        workspace_save: () => ++writes === 1 ? new Promise<void>((resolve) => { finish = resolve; }) : true,
+      });
+      await page.boot({});
+      const saving = page.retryWorkspaceSave();
+      await settle();
+      const destroy = vi.fn();
+      const findThread = vi.fn();
+      const deps = {
+        state, findThread, setStatus: vi.fn(), destroyingWindow: false,
+        fileDecisionInFlight: null, fileNavigationInFlight: false, closeRequestInFlight: false,
+        currentWindow: { destroy }, guardDirtyFiles: async () => true, restoreFileEditorFocus: vi.fn(),
+      };
+      const closePane = compileFunction<(id: string) => Promise<boolean>>(functionSource('closeThread'), deps);
+      const closeWindow = compileFunction<(event: object) => Promise<void>>(functionSource('handleWindowCloseRequested'), deps);
+      await expect(closePane('one')).resolves.toBe(false);
+      expect(findThread).not.toHaveBeenCalled();
+      await closeWindow({ preventDefault: vi.fn() });
+      expect(destroy).not.toHaveBeenCalled();
+      const saveSoon = compileFunction<() => void>(functionSource('saveWorkspaceSoon'), {
+        state, isRestoringWorkspace: true, workspaceSaveQueue: Promise.resolve(),
+      });
+      state.projects.push({ id: 'edited', root: '/new' });
+      saveSoon();
+      finish();
+      await saving;
+      expect(writes).toBe(2);
+      expect(notice.hidden).toBe(true);
     });
 
     test('merging a canonical alias alone still allows automatic saves', async () => {

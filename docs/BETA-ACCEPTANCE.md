@@ -14,7 +14,7 @@ The retained manifest cross-checks against the candidate provenance and checksum
 
 ## Replacement candidate: what to observe again
 
-The [owner’s original selection](https://github.com/OpenCoven/psyche-build/issues/553#issuecomment-7660158905) ended with #629 at `b91fb91c01ce0533307dc14c2d2c005ca0e97dc4`. That revision can save an empty workspace over the original during a failed reload. Hold that build. This procedure targets a revised cut with #636 and corrected notes, excluding #641. Use it only after independent review, owner selection and final checks on the new `main` commit. Match its exact SHA to the workflow provenance and start a fresh manifest. The table highlights changes affecting acceptance. The source also includes dependency, TUI, test and documentation changes.
+The [owner’s original selection](https://github.com/OpenCoven/psyche-build/issues/553#issuecomment-7660158905) ended with #629 at `b91fb91c01ce0533307dc14c2d2c005ca0e97dc4`. That revision can save an empty workspace over the original during a failed reload. Hold that build. The owner selected #641 for the revised cut with #636, subject to qualification and independent review. Confirm the release date in the changelog with the owner before integration. Use the replacement only after final checks on the new `main` commit. Match its exact SHA to the workflow provenance and start a fresh manifest. The table highlights changes affecting acceptance. The source also includes dependency, TUI, test and documentation changes.
 
 | Pull request | Change | In the revised scope |
 |---|---|---|
@@ -22,6 +22,7 @@ The [owner’s original selection](https://github.com/OpenCoven/psyche-build/iss
 | #620 | Closing an attach client never types into its tmux session | Yes |
 | #625 | A window reload reconciles project authority and re-attaches sessions | Yes |
 | #636 | Protect the saved workspace after incomplete restore and cancel stale attach retries | Yes |
+| #641 | Updates to env_logger, getrandom, serde, serde_json and sha2 in the desktop lockfile | Yes, subject to qualification and review |
 | #621 | The sidebar lists only the Coven sessions the app launched | Yes |
 | #627 | `cross-spawn` 7.1.2 in the root lockfile | Yes |
 | #622 | ⌘⇧K toggles the composer; ⌘K clears the terminal | Yes (owner decision, 9 December) |
