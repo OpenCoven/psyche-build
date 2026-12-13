@@ -1737,6 +1737,10 @@
     return paneLayoutKey(projectId, workspaceRoot);
   }
   function ensureFilesPane(project, workspaceRoot) {
+    if (state.workspaceRestorePending) {
+      setStatus("Wait for workspace restoration before opening files", "warn");
+      return null;
+    }
     if (!project || project.closing) return null;
     var key = filesPaneKey(project.id, workspaceRoot);
     var existing = filesPanes.get(key);
@@ -2621,7 +2625,6 @@
     action: workspaceSaveRetry.textContent,
   };
   function setWorkspaceNotRestored(notRestored, missingProjects) {
-    state.workspaceRestorePending = false;
     state.workspaceNotRestored = notRestored;
     isRestoringWorkspace = notRestored;
     workspaceSaveNoticeText.textContent = notRestored
@@ -4053,6 +4056,10 @@
   }
 
   async function reserveCovenLaunchThread(opts) {
+    // Discovery can replace the thread list even after project access is ready.
+    if (isRestoringWorkspace) {
+      throw new Error("Restore the workspace before starting an agent.");
+    }
     var thread = await createThread({
       project: opts.project,
       worktreePath: opts.worktreePath,
@@ -4308,6 +4315,10 @@
   }
 
   async function createBrowserPane(project) {
+    if (state.workspaceRestorePending) {
+      setStatus("Wait for workspace restoration before opening a browser", "warn");
+      return null;
+    }
     var options = arguments[1] || {};
     project = project || activeProject();
     if (!project || project.closing) return null;
@@ -5271,6 +5282,10 @@
    * Open Git as a pane, or focus the existing pane for this scope.
    */
   async function openOrFocusGitPane() {
+    if (state.workspaceRestorePending) {
+      setStatus("Wait for workspace restoration before opening Git", "warn");
+      return null;
+    }
     var project = activeProject();
     if (!project) { setStatus("No project open", "warn"); return null; }
     if (!(await showTerminalView())) return null;
@@ -17010,6 +17025,10 @@
   }
 
   async function openProjectPicker() {
+    if (state.workspaceRestorePending) {
+      setStatus("Wait for workspace restoration before opening a project", "warn");
+      return;
+    }
     var selected = null;
     var admission = {
       nativeAuthorityReady: true,
@@ -17757,6 +17776,7 @@
       }
     }
     if (saved) await restorePersistedSessions(saved, liveSessionIds);
+    state.workspaceRestorePending = false;
     // Only a finished restore allows saving; see handleBootFailure.
     setWorkspaceNotRestored(state.workspaceNotRestored === true, restored && restored.incomplete);
     if (project) {
@@ -17778,6 +17798,7 @@
   }
 
   function handleBootFailure(error) {
+    state.workspaceRestorePending = false;
     // The next start can still restore the stored workspace if this page, which
     // has none of its panes, does not save over it.
     if (isRestoringWorkspace) setWorkspaceNotRestored(true);

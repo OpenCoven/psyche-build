@@ -2089,6 +2089,24 @@ describe('Tauri workspace persistence model', () => {
       expect(disk.document.sessions).toEqual(savedWorkspace.sessions);
     });
 
+    test.each([
+      ['ensureFilesPane', null],
+      ['createBrowserPane', null],
+      ['openOrFocusGitPane', null],
+      ['openProjectPicker', undefined],
+    ] as const)('refuses %s before changing a workspace still being restored', async (name, refusal) => {
+      const setStatus = vi.fn();
+      const invoke = vi.fn();
+      const project = { id: 'project', root: '/repo', nativeAuthorityReady: true };
+      const action = compileFunction<(...args: unknown[]) => unknown>(functionSource(name), {
+        state: { workspaceRestorePending: true }, setStatus, invoke,
+        activeProject: () => project, findProject: () => project,
+      });
+      expect(await action({ project }, '/repo')).toBe(refusal);
+      expect(invoke).not.toHaveBeenCalled();
+      expect(setStatus).toHaveBeenCalledWith(expect.stringContaining('restor'), 'warn');
+    });
+
     test('a close during startup returns before stopping a restored session', async () => {
       const findThread = vi.fn();
       const setStatus = vi.fn();
