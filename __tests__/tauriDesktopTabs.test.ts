@@ -142,7 +142,11 @@ function browserShortcutListenerBlock(name: string) {
 describe('Tauri desktop tab shortcuts', () => {
   it('routes Command+T to terminal panes globally', () => {
     expect(mainJs).toMatch(/async function createTerminalPane\(\)/);
-    expect(mainJs).toMatch(
+    // Limit the ordered checks to this function. Later worktree and project
+    // guards in the rest of main.js cause excessive regex backtracking.
+    const creation = mainJs.match(/^  async function createTerminalPane\(\)\s*\{[\s\S]*?^  \}/m);
+    expect(creation).not.toBeNull();
+    expect(creation?.[0]).toMatch(
       /async function createTerminalPane\(\)\s*\{[\s\S]*var project = activeProject\(\);[\s\S]*if \(!project \|\| !project\.root\)\s*\{[\s\S]*setStatus\("Open a project before starting a terminal", "warn"\);[\s\S]*return null;[\s\S]*\}[\s\S]*if \(project\.closing\)\s*\{[\s\S]*setStatus\(project\.name \+ " is closing; wait before starting a terminal", "warn"\);[\s\S]*return null;[\s\S]*\}[\s\S]*var worktree = selectedWorktree\(project\);[\s\S]*if \(!worktree \|\| !worktree\.path\)\s*\{[\s\S]*setStatus\("Select an available worktree before starting a terminal", "warn"\);[\s\S]*return null;[\s\S]*\}[\s\S]*await showTerminalView\(\)[\s\S]*return spawnShellThread\(project\);[\s\S]*\}/
     );
     expect(mainJs).toMatch(
@@ -509,14 +513,17 @@ describe('Tauri desktop tab shortcuts', () => {
       /pending_start\.install\(\s*PtySession\s*\{[\s\S]*?terminator:[\s\S]*?\}\s*\)/
     );
     expect(ptyStartSurface).toMatch(
-      /pump\.start_worker[\s\S]*?app_for_output[\s\S]*?\.emit\("pty:data-batch",\s*payload\)/
+      /pump\.start_worker\(move \|payload\| app_for_output\.output\(payload\)\)/
+    );
+    expect(ptyStartSurface).toMatch(
+      /impl PtyEventSink for AppHandle\s*\{\s*fn output\b[^}]*self\.emit\("pty:data-batch", payload\)[^}]*\}\s*fn exit\b[^}]*self\.emit\("pty:exit", payload\)/
     );
     expect(ptyStartSurface).not.toMatch(/\.emit\(\s*"pty:data"/);
     expect(ptyStartSurface).toMatch(
       /let\s+\(reader_done_tx,\s*reader_done_rx\)\s*=\s*std::sync::mpsc::sync_channel\(1\);[\s\S]*?reader_done_tx\.send\(reader_result\)/
     );
     expect(ptyStartSurface).toMatch(
-      /let\s+outcome\s*=\s*coordinate_exit_shutdown\(\s*&mut shutdown,\s*EXIT_DRAIN_TIMEOUT\s*\);[\s\S]*?app_for_exit\.emit\(\s*"pty:exit"/
+      /let\s+outcome\s*=\s*coordinate_exit_shutdown\(\s*&mut shutdown,\s*EXIT_DRAIN_TIMEOUT\s*\);[\s\S]*?app_for_exit\.exit\(PtyExitEvent/
     );
     expect(ptyStartSurface).not.toMatch(/data_thread\.join\(\)/);
     expect(ptyStartSurface).toMatch(
@@ -529,7 +536,7 @@ describe('Tauri desktop tab shortcuts', () => {
       /fn\s+pty_write_blocking[\s\S]*?let\s+mut\s+writer\s*=\s*writer\.lock\(\);[\s\S]*?writer\.write_all\(&bytes\)[\s\S]*?writer\.flush\(\)/
     );
     expect(ptyStartSurface).toMatch(
-      /app_for_exit\.emit\([\s\S]*?"pty:exit"[\s\S]*?generation:\s*exit_token\.generation[\s\S]*?PTY_LIFECYCLES\.lock\(\)\.finish_exit\(&exit_token\)/
+      /app_for_exit\.exit\(PtyExitEvent[\s\S]*?generation:\s*exit_token\.generation[\s\S]*?PTY_LIFECYCLES\.lock\(\)\.finish_exit\(&exit_token\)/
     );
     expect(ptyStartSurface).toMatch(/fn\s+agent_skill_source_rank\(source:\s*&str\)\s*->\s*u8/);
     expect(ptyStartSurface).toMatch(/"project"\s*=>\s*0,[\s\S]*?"user"\s*=>\s*1,[\s\S]*?"plugin"\s*=>\s*2/);

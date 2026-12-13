@@ -74,6 +74,7 @@ function createWorkspaceSaveRuntime(options: {
     'cancelAnimationFrame',
     `"use strict";
     var isRestoringWorkspace = false;
+    var state = {};
     var saveWorkspaceTimer = 0;
     var workspaceSaveQueue = Promise.resolve();
     var workspaceSaveCriticalSection = null;
@@ -1717,32 +1718,652 @@ describe('Tauri workspace persistence model', () => {
     expect(attach).not.toContain('nativeSessionId');
   });
 
+  test.each([false, true])('preserves the exit observed during attach backoff (session live: %s)', async (live) => {
+    vi.useFakeTimers();
+    try {
+      const thread = { id: 'panel', launch: { launchKind: 'shell' }, term: { write: vi.fn() } };
+      const invoke = vi.fn(async (command: string) => {
+        if (command === 'native_session_list') return live ? [thread.id] : [];
+        throw new Error("thread 'panel' already running");
+      });
+      const noop = () => undefined;
+      const shared = {
+        invoke, state: { threads: [thread] }, syncThreadPaneMetadata: noop,
+        refreshSidebar: noop, refreshTabs: noop, saveWorkspaceSoon: noop,
+      };
+      const attach = compileFunction<(pane: typeof thread) => Promise<boolean>>(
+        functionSource('attachThreadClient'), {
+          ...shared, isLiveThread: compileFunction(functionSource('isLiveThread'), shared),
+          ensureThreadPtyController: noop, attentionTracker: { forget: noop },
+          syncThreadAttentionChrome: noop,
+          attachPtyAfterReload: compileFunction(functionSource('attachPtyAfterReload'), {
+            invoke, PTY_ATTACH_RETRY_DELAYS_MS: [120],
+          }),
+        },
+      );
+      const exit = compileFunction<(payload: object) => Promise<boolean>>(
+        functionSource('handlePtyExit'), {
+          ...shared, findThread: () => thread, clearThreadAttention: noop,
+          isPersistentThread: compileFunction(functionSource('isPersistentThread')),
+        },
+      );
+
+      const starting = attach(thread);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(vi.getTimerCount()).toBe(1);
+      await expect(exit({ thread_id: thread.id, generation: 7, code: 0 })).resolves.toBe(true);
+      await vi.runAllTimersAsync();
+      await expect(starting).resolves.toBe(false);
+      expect(invoke.mock.calls.map(([name]) => name)).toEqual(['pty_attach', 'native_session_list']);
+      expect(thread).toMatchObject({
+        startInFlight: false, exitDuringStart: false, ptyStarted: false,
+        status: live ? 'failed' : 'exited', exitCode: 0, persistentLive: live,
+      });
+      expect(thread.term.write).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test.each([true, false])('a failed close reconciles a matching exit (session live %s)', async (live) => {
+    const thread = {
+      id: 'panel', launch: { launchKind: 'shell' }, status: 'running', ptyStarted: true, ptyGeneration: 41,
+    };
+    let failStop!: (error: Error) => void;
+    const stop = new Promise<void>((_resolve, reject) => { failStop = reject; });
+    const noop = () => undefined;
+    const shared = {
+      state: { threads: [thread] }, findThread: () => thread, setStatus: noop,
+      invoke: (command: string) => command === 'native_session_stop' ? stop : (live ? ['panel'] : []),
+      isPersistentThread: compileFunction(functionSource('isPersistentThread')),
+      clearThreadAttention: noop, refreshSidebar: noop, refreshTabs: noop,
+      syncThreadPaneMetadata: noop, saveWorkspaceSoon: noop,
+    };
+    const exit = compileFunction<(payload: object) => Promise<boolean>>(functionSource('handlePtyExit'), shared);
+    const close = compileFunction<(id: string) => Promise<boolean>>(functionSource('closeThread'), {
+      ...shared, handlePtyExit: exit,
+      settlePaneAfterFailedClose: compileFunction(functionSource('settlePaneAfterFailedClose'), shared),
+    });
+    const closing = close(thread.id);
+    await exit({ thread_id: thread.id, generation: 41, code: 0 });
+    await exit({ thread_id: thread.id, generation: 40, code: 1 });
+    failStop(new Error('stop failed'));
+    await expect(closing).resolves.toBe(false);
+    expect(thread).toMatchObject({
+      status: live ? 'failed' : 'exited', persistentLive: live, ptyStarted: false, ptyGeneration: null, exitCode: 0,
+    });
+  });
+
+  test.each(['refused', 'attached'])(
+    'a close that fails during an attach leaves the pane retryable (attach %s)',
+    async (outcome) => {
+      vi.useFakeTimers();
+      try {
+        const thread: Record<string, any> = {
+          id: 'panel', name: 'panel', launch: { launchKind: 'shell' },
+        };
+        let settleAttach: (value?: unknown) => void = () => undefined;
+        let failClose: (error: unknown) => void = () => undefined;
+        let attaches = 0;
+        const invoke = vi.fn((command: string) => {
+          if (command === 'pty_attach') {
+            attaches += 1;
+            if (attaches > 1) return Promise.resolve({ generation: 9 });
+            if (outcome === 'refused') return Promise.reject("thread 'panel' already running");
+            return new Promise((resolve) => { settleAttach = resolve; });
+          }
+          if (command === 'native_session_stop') {
+            return new Promise((_resolve, reject) => { failClose = reject; });
+          }
+          return Promise.resolve(true);
+        });
+        const noop = () => undefined;
+        const shared = {
+          invoke, state: { threads: [thread] }, syncThreadPaneMetadata: noop,
+          refreshSidebar: noop, refreshTabs: noop, saveWorkspaceSoon: noop, setStatus: noop,
+          findThread: () => thread, findProject: () => null, setProjectStatus: noop,
+          noteStatusActivity: noop,
+        };
+        const isLiveThread = compileFunction(functionSource('isLiveThread'), shared);
+        const isPersistentThread = compileFunction(functionSource('isPersistentThread'));
+        const attach = compileFunction<(pane: typeof thread) => Promise<boolean>>(
+          functionSource('attachThreadClient'), {
+            ...shared, isLiveThread,
+            ensureThreadPtyController: noop, attentionTracker: { forget: noop },
+            syncThreadAttentionChrome: noop,
+            stopThreadPty: compileFunction(functionSource('stopThreadPty'), shared),
+            attachPtyAfterReload: compileFunction(functionSource('attachPtyAfterReload'), {
+              invoke, PTY_ATTACH_RETRY_DELAYS_MS: [120],
+            }),
+          },
+        );
+        const close = compileFunction<(id: string) => Promise<boolean>>(
+          functionSource('closeThread'), {
+            ...shared, isPersistentThread,
+            settlePaneAfterFailedClose: compileFunction(
+              functionSource('settlePaneAfterFailedClose'), { ...shared, isPersistentThread },
+            ),
+          },
+        );
+        const retry = compileFunction<(id: string) => Promise<boolean>>(
+          functionSource('retryThread'), {
+            ...shared, isLiveThread, isPersistentThread,
+            attachThreadClientAndResolveRecovery: attach,
+          },
+        );
+
+        const starting = attach(thread);
+        await vi.advanceTimersByTimeAsync(0);
+        const closing = close(thread.id);
+        await vi.advanceTimersByTimeAsync(0);
+        settleAttach({ generation: 4 });
+        await vi.runAllTimersAsync();
+        await expect(starting).resolves.toBe(false);
+        expect(attaches).toBe(1);
+        failClose('failed to run tmux');
+        await expect(closing).resolves.toBe(false);
+
+        expect(thread).toMatchObject({
+          closeStarted: false, startInFlight: false, spawning: false, stopRequested: false,
+          status: 'failed', persistentLive: true,
+        });
+        await expect(retry(thread.id)).resolves.toBe(true);
+        expect(thread).toMatchObject({ status: 'running', ptyGeneration: 9 });
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  test('a close that fails while the attach is still waiting does not disturb it', async () => {
+    const thread: Record<string, any> = {
+      id: 'panel', status: 'starting', spawning: true, startInFlight: true, ptyStarted: false,
+      launch: { launchKind: 'shell' },
+    };
+    const settle = compileFunction<(pane: typeof thread) => void>(
+      functionSource('settlePaneAfterFailedClose'), {
+        isPersistentThread: () => true, syncThreadPaneMetadata: () => undefined,
+        refreshSidebar: () => undefined, refreshTabs: () => undefined,
+      },
+    );
+    settle(thread);
+    expect(thread).toMatchObject({ status: 'starting', spawning: true, startInFlight: true });
+    Object.assign(thread, { status: 'running', startInFlight: false, ptyStarted: true });
+    settle(thread);
+    expect(thread.status).toBe('running');
+    // Restored, and closed before its first attach began: Retry must work.
+    thread.ptyStarted = false;
+    settle(thread);
+    expect(thread).toMatchObject({ status: 'failed', persistentLive: true });
+  });
+
+  describe('a workspace that was not restored', () => {
+    const savedWorkspace = {
+      projects: [{ id: 'project', root: '/repo' }], sessions: [{ id: 'panel' }],
+      activeProjectId: 'project',
+    };
+
+    // Runs the shipped boot, load, save and page-hide code against one stored
+    // document, so a lost pane shows up as a changed document.
+    function bootRuntime(answers: Record<string, () => unknown> = {}, realModel = false) {
+      const disk = { document: savedWorkspace as Record<string, any> };
+      const notice = { hidden: true };
+      const noticeText = { textContent: 'unsaved' };
+      const retryButton = { textContent: 'Retry save' };
+      const invoke = vi.fn(async (command: string, args?: Record<string, any>) => {
+        if (answers[command]) return answers[command]();
+        if (command === 'workspace_load') return disk.document;
+        if (command === 'workspace_save') disk.document = args?.workspace;
+        if (command === 'native_session_list') return ['panel'];
+        return true;
+      });
+      const state = {
+        env: {}, projects: [] as unknown[], threads: [] as unknown[], activeProjectId: null,
+      };
+      const declared = mainSource.match(/^ {2}var isRestoringWorkspace = [^;]+;$/gm);
+      const sources = [
+        'queueWorkspaceSave', 'saveWorkspaceNow', 'readSavedWorkspace', 'boot',
+        'handleVisibilityChange', 'retryWorkspaceSave', 'setWorkspaceNotRestored', 'handleBootFailure',
+        'restoreSavedProjects',
+      ].map(functionSource).join('\n');
+      const noop = () => undefined;
+      const dependencies: Record<string, unknown> = {
+        invoke, state, workspaceSaveNotice: notice, workspaceSaveNoticeText: noticeText,
+        WORKSPACE_SAVE_NOTICE: { text: 'unsaved', action: 'Retry save' },
+        workspaceSaveRetry: retryButton, showBootError: noop,
+        workspaceModel: () => realModel ? workspaceModel : ({ sanitizeWorkspaceV3: (value: any) => (value?.invalid ? null : value) }),
+        makeProjectId: () => 'replacement',
+        buildPersistedWorkspace: () => ({
+          ...(realModel ? { version: 3, paneLayouts: [] } : {}),
+          projects: state.projects, sessions: state.threads,
+        }),
+        sanitizeSavedProject: (project: object) => ({ ...project }),
+        canonicalProjectPath: async (root: string) => {
+          if (root === '/offline') return null;
+          return root === '/alias' ? '/repo' : root;
+        },
+        migrateProjectRoot: (project: object, _old: string, root: string) => ({ ...project, root }),
+        mergeRestoredProject: noop,
+        restorePersistedSessions: async (saved: any) => {
+          answers.restorePersistedSessions?.();
+          state.threads = saved.sessions.filter((session: { projectId?: string }) =>
+            !session.projectId || state.projects.some((project) => (project as { id: string }).id === session.projectId),
+          );
+        },
+        legacyWorkspaceMigration: { projectsPreserved: false },
+        LEGACY_WORKSPACE_STATE_KEY: 'legacy', localStorage: { getItem: () => null },
+        settings: { maxProjects: 5 }, HARD_MAX_PROJECTS: 10, document: { hidden: true },
+        statusController: null, refreshStatusController: null, setStatus: noop, toast: noop,
+        installTerminalImageDrop: async () => undefined, flushDeferredStatusMessages: noop,
+        activeProject: () => null, refreshProjectWorktrees: async () => undefined,
+        currentBrowserTab: () => null, navigateBrowser: noop, renderPaneWorkspace: noop,
+        refreshSidebar: noop, refreshTabs: noop, renderBrowserTabs: noop, syncProjectBrowser: noop,
+        loadAgentSkills: noop, startCovenPolling: noop, stopCovenPolling: noop,
+        installAgentControlUi: noop, setInterval: () => 1, clearInterval: noop,
+        refreshVisiblePaneMetrics: noop, syncPaneMetricsVisibility: noop, syncAllPtyVisibility: noop,
+      };
+      const page = Function(...Object.keys(dependencies), `"use strict";
+        ${(declared ?? []).join('\n')}
+        var saveWorkspaceTimer = 0, workspaceSaveCriticalSection = null, paneMetricsPollTimer = 0;
+        var workspaceSaveQueue = Promise.resolve();
+        ${sources}
+        return {
+          start: (env) => boot(env).catch(handleBootFailure),
+          boot, saveWorkspaceNow, retryWorkspaceSave, hide: handleVisibilityChange,
+        };`,
+      )(...Object.values(dependencies)) as {
+        boot: (env: object) => Promise<void>;
+        start: (env: object) => Promise<void>;
+        saveWorkspaceNow: () => Promise<unknown>;
+        retryWorkspaceSave: () => Promise<unknown>;
+        hide: () => void;
+      };
+      const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+      return { page, disk, notice, noticeText, retryButton, settle, invoke, state };
+    }
+
+    test.each([
+      { roots: ['/offline'], available: [] },
+      { roots: ['/repo', '/offline'], available: ['/repo'] },
+      { roots: ['/a', '/b', '/c', '/d', '/e', '/f'], available: ['/a', '/b', '/c', '/d', '/e'] },
+    ])('protects the full document when only $available can reopen from $roots', async ({ roots, available }) => {
+      const { page, disk, notice, noticeText, retryButton, settle, invoke } = bootRuntime();
+      const original = {
+        ...savedWorkspace,
+        projects: roots.map((root, i) => ({ id: 'p' + i, root })),
+        sessions: [{ id: 'panel', projectId: 'p' + (roots.length - 1) }],
+      };
+      disk.document = original;
+      await page.boot({});
+      expect(invoke).toHaveBeenCalledWith('native_project_reconcile', expect.objectContaining({ roots: available }));
+      page.hide();
+      await settle();
+      expect(disk.document).toBe(original);
+      expect(notice.hidden).toBe(false);
+      expect(noticeText.textContent).toContain('project limit');
+      expect(retryButton.textContent).toBe('Replace saved workspace');
+      await expect(page.saveWorkspaceNow()).rejects.toThrow('nothing was saved');
+      await page.retryWorkspaceSave();
+      expect(disk.document.projects.map((p: { root: string }) => p.root)).toEqual(available);
+      expect(disk.document.sessions).toEqual([]);
+      expect(notice.hidden).toBe(true);
+    });
+
+    test.each(['sessions', 'filesPanes'])('protects %s owned by a merged project alias', async (kind) => {
+      const { page, disk, notice, noticeText, settle, invoke } = bootRuntime();
+      const original = workspaceModel.sanitizeWorkspaceV3({
+        version: 3,
+        activeProjectId: 'alias',
+        projects: [{ id: 'project', root: '/repo' }, { id: 'alias', root: '/alias' }],
+        sessions: kind === 'sessions'
+          ? [{ id: 'panel', projectId: 'alias', worktreePath: '/alias', launchKind: 'shell' }]
+          : [],
+        filesPanes: kind === 'filesPanes'
+          ? [{ id: 'files', projectId: 'alias', workspaceRoot: '/alias' }]
+          : [],
+      });
+      expect(original[kind]).toHaveLength(1);
+      disk.document = original;
+      await page.boot({});
+      page.hide();
+      await settle();
+      expect(disk.document).toBe(original);
+      expect(notice.hidden).toBe(false);
+      expect(noticeText.textContent).toContain('duplicate paths');
+      expect(invoke).toHaveBeenCalledWith('native_project_reconcile', expect.objectContaining({ roots: ['/repo'] }));
+      expect(invoke.mock.calls.some(([name]) => name === 'workspace_save')).toBe(false);
+      await expect(page.saveWorkspaceNow()).rejects.toThrow('nothing was saved');
+    });
+
+    test.each(['session', 'files', 'duplicate projects'])('holds a lossy restore of %s', async (damage) => {
+      const { page, disk, notice, invoke, state } = bootRuntime({}, true);
+      const original = {
+        version: 3,
+        projects: [{ id: 'a', root: '/repo' }, { id: damage === 'duplicate projects' ? 'a' : 'b', root: '/second' }],
+        sessions: [
+          { id: 'one', projectId: 'a', worktreePath: damage === 'duplicate projects' ? '/second' : '/repo', launchKind: 'shell' },
+          ...(damage === 'session' ? [{ id: 'lost', projectId: 'b', worktreePath: '/second', launchKind: 'coven-attach', recoveryRequired: true }] : []),
+        ],
+        filesPanes: damage === 'files' ? [{ id: 'invalid', projectId: 'b' }] : [],
+        paneLayouts: [],
+      };
+      disk.document = original;
+      await page.boot({});
+      expect(disk.document).toBe(original);
+      expect(notice.hidden).toBe(false);
+      expect(invoke.mock.calls.some(([name]) => name === 'workspace_save')).toBe(false);
+      if (damage === 'duplicate projects') expect(state.threads).toEqual([]);
+    });
+
+    test('a remapped first root cannot claim panes on a later canonical root', async () => {
+      const { page, disk, notice, state } = bootRuntime({}, true);
+      const original = {
+        version: 3, projects: [{ id: 'a', root: '/alias' }, { id: 'b', root: '/repo' }],
+        sessions: [{ id: 'one', projectId: 'a', worktreePath: '/alias', launchKind: 'shell' }],
+        filesPanes: [{ id: 'two', projectId: 'a', workspaceRoot: '/alias' }], paneLayouts: [],
+      };
+      disk.document = original;
+      await page.boot({});
+      expect(state.threads).toEqual([]);
+      expect(notice.hidden).toBe(false);
+      expect(disk.document).toBe(original);
+    });
+
+    test('a pending session list cannot authorize a new pane or satisfy a durable save', async () => {
+      let resume!: (ids: string[]) => void;
+      const { page, state, settle, disk, invoke } = bootRuntime({
+        native_session_list: () => new Promise<string[]>((resolve) => { resume = resolve; }),
+      });
+      const boot = page.boot({});
+      await settle();
+      expect(invoke.mock.calls.at(-1)?.[0]).toBe('native_session_list');
+      const makeThreadId = vi.fn();
+      const create = compileFunction<(opts: object) => Promise<unknown>>(functionSource('createThread'), {
+        state, makeThreadId, setStatus: vi.fn(), activeProject: () => state.projects[0],
+      });
+      await expect(create({})).resolves.toBeNull();
+      expect(makeThreadId).not.toHaveBeenCalled();
+      await expect(page.saveWorkspaceNow()).rejects.toThrow(/restor/);
+      resume([]);
+      await boot;
+      expect(disk.document.sessions).toEqual(savedWorkspace.sessions);
+    });
+
+    test.each([
+      ['ensureFilesPane', null],
+      ['createBrowserPane', null],
+      ['openOrFocusGitPane', null],
+      ['openProjectPicker', undefined],
+    ] as const)('refuses %s before changing a workspace still being restored', async (name, refusal) => {
+      const setStatus = vi.fn();
+      const invoke = vi.fn();
+      const project = { id: 'project', root: '/repo', nativeAuthorityReady: true };
+      const action = compileFunction<(...args: unknown[]) => unknown>(functionSource(name), {
+        state: { workspaceRestorePending: true }, setStatus, invoke,
+        activeProject: () => project, findProject: () => project,
+      });
+      expect(await action({ project }, '/repo')).toBe(refusal);
+      expect(invoke).not.toHaveBeenCalled();
+      expect(setStatus).toHaveBeenCalledWith(expect.stringContaining('restor'), 'warn');
+    });
+
+    test('a close during startup returns before stopping a restored session', async () => {
+      const findThread = vi.fn();
+      const setStatus = vi.fn();
+      const close = compileFunction<(id: string) => Promise<boolean>>(functionSource('closeThread'), {
+        state: { workspaceRestorePending: true }, findThread, setStatus,
+      });
+      await expect(close('one')).resolves.toBe(false);
+      expect(findThread).not.toHaveBeenCalled();
+      expect(setStatus).toHaveBeenCalledWith(expect.stringMatching(/recover/), 'warn');
+    });
+
+    test.each([true, false])('failed discovery protects saved linked worktree state (linked %s)', async (linked) => {
+      const state = { workspaceRestorePending: true, workspaceNotRestored: false };
+      const project = {
+        root: '/repo', selectedWorktreePath: linked ? '/linked' : '/repo',
+        worktrees: [{ path: '/repo' }, ...(linked ? [{ path: '/linked', collapsed: true }] : [])],
+      };
+      const refresh = compileFunction<(project: object) => Promise<unknown>>(functionSource('refreshProjectWorktrees'), {
+        state, activeWorkspaceRoot: () => '/repo', refreshSidebar: vi.fn(), refreshCovenSessions: vi.fn(),
+        invoke: async () => { throw new Error('transient git failure'); },
+        assignSelectedWorktreePath: vi.fn(), mergeWorktreePresentationState: compileFunction(functionSource('mergeWorktreePresentationState')),
+      });
+      await refresh(project);
+      expect(state.workspaceNotRestored).toBe(linked);
+    });
+
+    test('replacement blocks destructive closes and records edits made during its write', async () => {
+      let finish!: () => void;
+      let writes = 0;
+      const { page, state, settle, notice } = bootRuntime({
+        workspace_load: () => { throw new Error('invalid'); },
+        workspace_save: () => ++writes === 1 ? new Promise<void>((resolve) => { finish = resolve; }) : true,
+      });
+      await page.boot({});
+      const saving = page.retryWorkspaceSave();
+      await settle();
+      const destroy = vi.fn();
+      const findThread = vi.fn();
+      const deps = {
+        state, findThread, setStatus: vi.fn(), destroyingWindow: false,
+        fileDecisionInFlight: null, fileNavigationInFlight: false, closeRequestInFlight: false,
+        currentWindow: { destroy }, guardDirtyFiles: async () => true, restoreFileEditorFocus: vi.fn(),
+      };
+      const closePane = compileFunction<(id: string) => Promise<boolean>>(functionSource('closeThread'), deps);
+      const closeWindow = compileFunction<(event: object) => Promise<void>>(functionSource('handleWindowCloseRequested'), deps);
+      await expect(closePane('one')).resolves.toBe(false);
+      expect(findThread).not.toHaveBeenCalled();
+      await closeWindow({ preventDefault: vi.fn() });
+      expect(destroy).not.toHaveBeenCalled();
+      const saveSoon = compileFunction<() => void>(functionSource('saveWorkspaceSoon'), {
+        state, isRestoringWorkspace: true, workspaceSaveQueue: Promise.resolve(),
+      });
+      state.projects.push({ id: 'edited', root: '/new' });
+      saveSoon();
+      finish();
+      await saving;
+      expect(writes).toBe(2);
+      expect(notice.hidden).toBe(true);
+    });
+
+    test('merging a canonical alias alone still allows automatic saves', async () => {
+      const { page, disk, notice } = bootRuntime();
+      disk.document = { ...savedWorkspace, projects: [...savedWorkspace.projects, { id: 'alias', root: '/alias' }] };
+      await page.boot({});
+      expect(notice.hidden).toBe(true);
+      expect(disk.document.projects).toHaveLength(1);
+      await expect(page.saveWorkspaceNow()).resolves.toBe(true);
+    });
+
+    test('is not overwritten when the page goes away before it loads', async () => {
+      const { page, disk, settle } = bootRuntime();
+      page.hide();
+      await settle();
+      expect(disk.document).toBe(savedWorkspace);
+
+      await page.boot({});
+      expect(disk.document.sessions).toEqual(savedWorkspace.sessions);
+    });
+
+    test.each(['native_project_reconcile', 'restorePersistedSessions'])(
+      'is not overwritten, and says so, when boot fails in %s',
+      async (step) => {
+        const fail = () => { throw new Error('boot step failed'); };
+        const { page, disk, notice, noticeText, retryButton, settle } = bootRuntime(
+          { [step]: fail },
+        );
+        await page.start({});
+        expect(notice.hidden).toBe(false);
+        expect(noticeText.textContent).toContain('was not restored');
+        expect(retryButton.textContent).toBe('Replace saved workspace');
+        await expect(page.saveWorkspaceNow()).rejects.toThrow('nothing was saved');
+        page.hide();
+        await settle();
+        expect(disk.document).toBe(savedWorkspace);
+      },
+    );
+
+    test('stays protected when replacing it fails', async () => {
+      let full = true;
+      const { page, notice, noticeText, retryButton } = bootRuntime({
+        workspace_load: () => { throw new Error('parse workspace'); },
+        workspace_save: () => { if (full) throw new Error('no space left'); return true; },
+      });
+      await page.start({});
+      await expect(page.retryWorkspaceSave()).rejects.toThrow('no space left');
+      expect(retryButton.textContent).toBe('Replace saved workspace');
+      await expect(page.saveWorkspaceNow()).rejects.toThrow('nothing was saved');
+      full = false;
+      await page.retryWorkspaceSave();
+      expect(notice.hidden).toBe(true);
+      expect(retryButton.textContent).toBe('Retry save');
+      expect(noticeText.textContent).toBe('unsaved');
+      await expect(page.saveWorkspaceNow()).resolves.toBe(true);
+    });
+
+    test('stays protected while it is being replaced', async () => {
+      const writes: Array<{ resolve: (value: unknown) => void; reject: (error: Error) => void }> = [];
+      const { page, notice } = bootRuntime({
+        workspace_load: () => { throw new Error('parse workspace'); },
+        workspace_save: () => new Promise((resolve, reject) => { writes.push({ resolve, reject }); }),
+      });
+      const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+      await page.start({});
+      const first = page.retryWorkspaceSave();
+      await tick();
+      // A second click, an edit and a pane close, while the first is on its way.
+      const second = page.retryWorkspaceSave();
+      await expect(page.saveWorkspaceNow()).rejects.toThrow('nothing was saved');
+      expect(writes).toHaveLength(1);
+      writes[0].reject(new Error('no space left'));
+      await expect(first).rejects.toThrow('no space left');
+      await tick();
+      expect(writes).toHaveLength(2);
+      await expect(page.saveWorkspaceNow()).rejects.toThrow('nothing was saved');
+      writes[1].resolve(true);
+      await expect(second).resolves.toBe(true);
+      expect(notice.hidden).toBe(true);
+      const later = page.saveWorkspaceNow();
+      await tick();
+      writes[2].resolve(true);
+      await expect(later).resolves.toBe(true);
+    });
+
+    test('is offered for replacement by the button in the notice', () => {
+      const wiring = mainSource.slice(mainSource.indexOf('workspaceSaveRetry.addEventListener("click"'));
+      expect(wiring.slice(0, wiring.indexOf('});'))).toContain('retryWorkspaceSave()');
+      expect(mainSource).toContain('invoke("app_environment").then(boot).catch(handleBootFailure);');
+    });
+
+    test('still lets a pane close', async () => {
+      const thread = { id: 'panel', kind: 'terminal', projectId: 'project', metricsGeneration: 0, startInFlight: true };
+      const noop = () => undefined;
+      const state = { threads: [thread], activeThreadId: null, workspaceNotRestored: true };
+      const close = compileFunction<(id: string) => Promise<boolean>>(functionSource('closeThread'), {
+        state, findThread: () => thread, isPersistentThread: () => false, noteStatusActivity: noop,
+        detachThreadPane: noop, forgetThreadInSets: noop, resolvePaneFocusSuccessor: noop, paneLayoutForThread: noop,
+        renderPaneWorkspace: noop, refreshSidebar: noop, refreshTabs: noop, attentionTracker: { forget: noop },
+        saveWorkspaceNow: async () => { throw new Error('nothing was saved'); },
+      });
+      await expect(close(thread.id)).resolves.toBe(true);
+      expect(state.threads).toEqual([]);
+    });
+
+    test('does not let a project be removed, before any session is stopped', async () => {
+      const setStatus = vi.fn();
+      // Every other dependency is missing on purpose: the refusal comes first.
+      const remove = compileFunction<(id: string) => Promise<boolean>>(functionSource('removeProject'), {
+        findProject: () => ({ name: 'project' }), state: { workspaceNotRestored: true }, setStatus,
+      });
+      await expect(remove('project')).resolves.toBe(false);
+      expect(setStatus).toHaveBeenCalledWith(expect.stringContaining('cannot be closed'), 'error');
+    });
+
+    test.each([
+      ['cannot be read', () => { throw new Error('parse workspace'); }],
+      ['is refused by the page', () => ({ invalid: true })],
+    ])('is replaced only when the user asks, if it %s', async (_name, load) => {
+      const { page, disk, notice, noticeText, settle } = bootRuntime({ workspace_load: load });
+      await page.boot({});
+      // A caller that needs a durable record learns that there is none.
+      await expect(page.saveWorkspaceNow()).rejects.toThrow('nothing was saved');
+      page.hide();
+      await settle();
+      expect(disk.document).toBe(savedWorkspace);
+      expect(notice.hidden).toBe(false);
+      expect(noticeText.textContent).toContain('was not restored');
+
+      await page.retryWorkspaceSave();
+      expect(disk.document).toEqual({ projects: [], sessions: [] });
+      expect(notice.hidden).toBe(true);
+    });
+
+    test.each([[true, 0], [false, 1]])(
+      'does not keep the window from closing (not restored: %s)',
+      async (workspaceNotRestored, saves) => {
+        const saveWorkspaceNow = vi.fn(async () => true);
+        const destroy = vi.fn(async () => undefined);
+        const close = compileFunction<(event: object) => Promise<void>>(
+          functionSource('handleWindowCloseRequested'), {
+            destroyingWindow: false, saveWorkspaceNow,
+            closeRequestInFlight: false, fileDecisionInFlight: null, fileNavigationInFlight: false,
+            guardDirtyFiles: async () => true, currentWindow: { destroy },
+            state: { openFiles: [], workspaceNotRestored },
+            setStatus: () => undefined, restoreFileEditorFocus: () => undefined,
+          },
+        );
+        await close({ preventDefault: () => undefined });
+        expect(saveWorkspaceNow).toHaveBeenCalledTimes(saves);
+        expect(destroy).toHaveBeenCalledTimes(1);
+      },
+    );
+  });
+
   test('retries an attach only while a reloaded page waits for the old client to go', async () => {
     vi.useFakeTimers();
     try {
       const compile = (invoke: (...args: unknown[]) => Promise<unknown>) => Function(
         'invoke', 'PTY_ATTACH_RETRY_DELAYS_MS',
         `"use strict"; return (${functionSource('attachPtyAfterReload')});`,
-      )(invoke, [10, 20]) as (request: unknown) => Promise<unknown>;
+      )(invoke, [10, 20]) as (request: unknown, canRetry: () => boolean) => Promise<unknown>;
 
+      const request = { options: { threadId: 'p' } };
       const transient = vi.fn()
         .mockRejectedValueOnce("thread 'p' cleanup in progress")
         .mockRejectedValueOnce("thread 'p' already running")
         .mockResolvedValueOnce({ generation: 3 });
-      const settled = compile(transient)({ options: { threadId: 'p' } });
+      const settled = compile(transient)(request, () => true);
       await vi.runAllTimersAsync();
       await expect(settled).resolves.toEqual({ generation: 3 });
       expect(transient).toHaveBeenCalledTimes(3);
 
+      let paneOpen = true;
+      const closed = vi.fn().mockRejectedValue("thread 'p' already running");
+      const cancelled = compile(closed)(request, () => paneOpen).catch((error: unknown) => error);
+      await Promise.resolve();
+      paneOpen = false;
+      await vi.runAllTimersAsync();
+      expect(await cancelled).toBe("thread 'p' already running");
+      expect(closed).toHaveBeenCalledTimes(1);
+
       const fatal = vi.fn().mockRejectedValue('tmux is unavailable');
-      await expect(compile(fatal)({})).rejects.toBe('tmux is unavailable');
+      await expect(compile(fatal)(request, () => true)).rejects.toBe('tmux is unavailable');
       expect(fatal).toHaveBeenCalledTimes(1);
 
       const stuck = vi.fn().mockRejectedValue("thread 'p' already running");
-      const bounded = compile(stuck)({}).catch((error: unknown) => error);
+      const bounded = compile(stuck)(request, () => true).catch((error: unknown) => error);
       await vi.runAllTimersAsync();
       await expect(bounded).resolves.toBe("thread 'p' already running");
       expect(stuck).toHaveBeenCalledTimes(3);
+
+      for (const message of ["thread 'other' already running", 'service cleanup in progress']) {
+        const unrelated = vi.fn().mockRejectedValue(message);
+        const refused = compile(unrelated)(request, () => true).catch((error: unknown) => error);
+        await vi.runAllTimersAsync();
+        expect(await refused).toBe(message);
+        expect(unrelated).toHaveBeenCalledTimes(1);
+      }
     } finally {
       vi.useRealTimers();
     }

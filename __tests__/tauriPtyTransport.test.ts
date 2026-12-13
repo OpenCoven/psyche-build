@@ -838,6 +838,59 @@ describe('typed frontend PTY batch consumer', () => {
     expect(routePtyBatch(batch(threadId, 2, [4], { generation: 42 }))).toBe(true);
   });
 
+  test('explicit delivery stop discards buffered output even before the start response', async () => {
+    const threadId = 'stopped-during-start';
+    runtimeThreadIds.add(threadId);
+    const invoke = vi.fn(async (_command: string, _args: Record<string, unknown>) => undefined);
+    const write = vi.fn((_bytes: Uint8Array, done: () => void) => done());
+    const client = createPtyClient({ threadId, invoke, write });
+    const attempt = client.prepareForPtyStart();
+    expect(routePtyBatch(batch(threadId, 1, [20], { generation: 42 }))).toBe(true);
+    expect(client.markPtyExited(41)).toBe(false);
+    expect(client.markPtyExited()).toBe(false);
+    client.stopPtyDelivery();
+    await expect(client.markPtyStarted(attempt, 42)).resolves.toBe(false);
+    await flushAsyncWork();
+    expect(write).not.toHaveBeenCalled();
+    expect(invoke).not.toHaveBeenCalledWith('pty_ack', expect.anything());
+  });
+
+  test('a replaced attach cannot consume the retry’s first output or its acknowledgements', async () => {
+    const threadId = 'thread-retried-attach';
+    runtimeThreadIds.add(threadId);
+    const writes: number[] = [];
+    const invoke = vi.fn(async (_command: string, _args: Record<string, unknown>) => undefined);
+    const client = createPtyClient({
+      threadId, invoke,
+      write(bytes, done) {
+        writes.push(...bytes);
+        done();
+      },
+    });
+    const attempt = client.prepareForPtyStart();
+    const send = (generation: number, sequence: number, byte: number) =>
+      routePtyBatch(batch(threadId, sequence, [byte], { generation }));
+
+    expect(send(41, 1, 10)).toBe(true);
+    expect(send(41, 2, 11)).toBe(true);
+    expect(send(42, 1, 20)).toBe(true);
+    expect(client.markPtyExited(41)).toBe(false);
+    expect(send(41, 1, 10)).toBe(false);
+    expect(send(41, 2, 11)).toBe(false);
+    expect(send(42, 2, 21)).toBe(true);
+    expect(send(42, 3, 22)).toBe(false);
+    expect(writes).toEqual([]);
+    expect(invoke).not.toHaveBeenCalledWith('pty_ack', expect.anything());
+    await expect(client.markPtyStarted(attempt, 42)).resolves.toBe(true);
+    await flushAsyncWork();
+    expect(send(42, 3, 22)).toBe(true);
+    await flushAsyncWork();
+    expect(writes).toEqual([20, 21, 22]);
+    expect(invoke.mock.calls.filter(([cmd]) => cmd === 'pty_ack').map(([, args]) =>
+      [args.generation, args.sequence],
+    )).toEqual([[42, 1], [42, 2], [42, 3]]);
+  });
+
   test('bounds provisional native output to the exact announced generation', async () => {
     const writes: Array<{ bytes: Uint8Array; callback: () => void }> = [];
     const invoke = vi.fn(

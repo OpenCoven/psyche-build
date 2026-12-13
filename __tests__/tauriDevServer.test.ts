@@ -16,7 +16,9 @@ describe('Tauri development web server', () => {
       stdio: 'pipe',
     });
 
-    const server = spawn(packageManager, ['run', 'serve:web'], {
+    // Keep the desktop's fixed port free for running apps and other checkouts.
+    // Vite reports the loopback port it selected when asked for port zero.
+    const server = spawn(packageManager, ['run', 'serve:web', '--port', '0'], {
       cwd: desktop,
       stdio: ['ignore', 'pipe', 'pipe'],
       detached: process.platform !== 'win32',
@@ -42,27 +44,30 @@ describe('Tauri development web server', () => {
         reject(new Error(`serve:web exited before readiness (${code ?? signal})\n${output.join('')}`));
       });
     });
-    const ready = new Promise<void>((resolve, reject) => {
+    const ready = new Promise<string>((resolve, reject) => {
       readinessTimeout = setTimeout(() => {
         clearReadiness();
         reject(new Error(`serve:web did not become ready\n${output.join('')}`));
       }, 10_000);
       readinessTimer = setInterval(() => {
-        if (output.join('').replace(ansiEscape, '').includes('Local:')) {
+        const local = output.join('').replace(ansiEscape, '').match(
+          /Local:\s+(http:\/\/127\.0\.0\.1:[1-9]\d{0,4})\//,
+        );
+        if (local) {
           clearReadiness();
-          resolve();
+          resolve(local[1]);
         }
       }, 25);
     });
 
     try {
-      await Promise.race([
+      const origin = await Promise.race([
         ready,
         exited,
       ]);
-      const shell = await fetch('http://127.0.0.1:1420/');
-      const debug = await fetch('http://127.0.0.1:1420/runtime-debug.bundle.js');
-      const asset = await fetch('http://127.0.0.1:1420/assets/psyche-mark.png');
+      const shell = await fetch(`${origin}/`);
+      const debug = await fetch(`${origin}/runtime-debug.bundle.js`);
+      const asset = await fetch(`${origin}/assets/psyche-mark.png`);
 
       expect(shell.status).toBe(200);
       expect(await shell.text()).toContain('./runtime-debug.bundle.js');

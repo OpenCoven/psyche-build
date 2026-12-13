@@ -477,6 +477,16 @@ function quarantinePendingStartBatch(
   }
 
   let quarantine = state.startQuarantine;
+  // An attach retry shares the pending start but gets a new, increasing
+  // native generation. Only its first sequence can supersede buffered output.
+  // Keep the same two-payload budget and wait for native confirmation to write.
+  const firstGeneration = quarantine?.batches[0]?.nativeGeneration;
+  if (nativeGeneration !== null && firstGeneration != null) {
+    if (nativeGeneration < firstGeneration) return false;
+    if (nativeGeneration > firstGeneration && batch.sequence === state.delivery.nextSequence) {
+      quarantine = null;
+    }
+  }
   if (!quarantine) {
     if (
       batch.sequence !== state.delivery.nextSequence ||
@@ -849,6 +859,11 @@ function createClientState(options: PtyClientOptions): PtyClientState {
     },
     markPtyExited(nativeGeneration) {
       if (state.disposed) return false;
+      // New output can arrive before the attach response identifies its client.
+      // An older exit must not discard that output or cancel the newer attach.
+      const bufferedGeneration = state.startQuarantine?.batches[0]?.nativeGeneration;
+      if (bufferedGeneration != null &&
+          (nativeGeneration === undefined || nativeGeneration < bufferedGeneration)) return false;
       return markPtyExitedState(state, nativeGeneration);
     },
     stopPtyDelivery() {

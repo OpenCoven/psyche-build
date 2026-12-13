@@ -1385,6 +1385,12 @@
    */
   var state = {
     env: null,
+    /** The stored workspace could not be read, or boot failed before restoring
+     *  it. Nothing is saved over it until the user asks, from the save notice. */
+    workspaceNotRestored: false,
+    workspaceRestorePending: true,
+    workspaceReplacement: null,
+    workspaceChangedDuringReplacement: false,
     projects: [],
     threads: [],
     activeProjectId: null,
@@ -1731,6 +1737,10 @@
     return paneLayoutKey(projectId, workspaceRoot);
   }
   function ensureFilesPane(project, workspaceRoot) {
+    if (state.workspaceRestorePending) {
+      setStatus("Wait for workspace restoration before opening files", "warn");
+      return null;
+    }
     if (!project || project.closing) return null;
     var key = filesPaneKey(project.id, workspaceRoot);
     var existing = filesPanes.get(key);
@@ -2211,6 +2221,13 @@
       refreshCovenSessions();
       return project.worktrees;
     }).catch(function () {
+      // A plain folder also fails discovery. Protect only a restore that
+      // would lose a saved linked selection or its sidebar presentation.
+      if (state.workspaceRestorePending &&
+          ((project.selectedWorktreePath && project.selectedWorktreePath !== project.root) ||
+            (project.worktrees || []).some(function (item) { return item && item.path !== project.root; }))) {
+        state.workspaceNotRestored = true;
+      }
       project.worktrees = mergeWorktreePresentationState(project, [{
         path: project.root, branch: null, is_main: true, dirty: false, missing: false,
       }]);
@@ -2340,7 +2357,9 @@
   var LEGACY_WORKSPACE_STATE_KEY = "psyche.tauri.workspace.v1";
   var settings = loadSettings();
   var projectAppearances = loadProjectAppearances();
-  var isRestoringWorkspace = false;
+  // True until boot has restored the stored workspace. A save before then would
+  // replace the stored panes with a page that has none.
+  var isRestoringWorkspace = true;
   var legacyWorkspaceMigration = { projectsPreserved: false };
   var saveWorkspaceTimer = 0;
 
@@ -2599,11 +2618,67 @@
   var workspaceSaveQueue = Promise.resolve();
   var workspaceSaveCriticalSection = null;
   var workspaceSaveNotice = document.getElementById("workspace-save-notice");
-  document.getElementById("workspace-save-retry").addEventListener("click", function () {
-    saveWorkspaceNow().catch(function () {});
+  var workspaceSaveNoticeText = workspaceSaveNotice.querySelector("[role=alert]");
+  var workspaceSaveRetry = document.getElementById("workspace-save-retry");
+  var WORKSPACE_SAVE_NOTICE = {
+    text: workspaceSaveNoticeText.textContent,
+    action: workspaceSaveRetry.textContent,
+  };
+  function setWorkspaceNotRestored(notRestored, missingProjects) {
+    state.workspaceNotRestored = notRestored;
+    isRestoringWorkspace = notRestored;
+    workspaceSaveNoticeText.textContent = notRestored
+      ? (missingProjects
+        ? "Some projects could not reopen. Changes are not being saved. Check the folders, duplicate paths and project limit. "
+        : "The saved workspace was not restored, so changes are not being saved. ") +
+        "Reopen the app to try again, or replace it with what is open now."
+      : WORKSPACE_SAVE_NOTICE.text;
+    workspaceSaveRetry.textContent = notRestored
+      ? "Replace saved workspace"
+      : WORKSPACE_SAVE_NOTICE.action;
+    if (notRestored) workspaceSaveNotice.hidden = false;
+  }
+  async function retryWorkspaceSave() {
+    // A second click can retry a failed write, but cannot run alongside it.
+    while (state.workspaceReplacement) {
+      await state.workspaceReplacement.catch(function () {});
+      if (!state.workspaceNotRestored) return true;
+    }
+    if (!state.workspaceNotRestored) return saveWorkspaceNow();
+    if (state.workspaceRestorePending || state.threads.some(function (t) { return t.closeStarted; })) {
+      setStatus("Wait for the workspace to settle before replacing it.", "warn");
+      return false;
+    }
+    // Ordinary edits can still arrive while the native write is in flight.
+    // Keep protection and the notice until the last snapshot is durable.
+    state.workspaceReplacement = (async function () {
+      do {
+        state.workspaceChangedDuringReplacement = false;
+        await queueWorkspaceSave({ replace: true });
+      } while (state.workspaceChangedDuringReplacement);
+      setWorkspaceNotRestored(false);
+      workspaceSaveNotice.hidden = true;
+      toast("Workspace saved.");
+      return true;
+    })();
+    try {
+      return await state.workspaceReplacement;
+    } finally {
+      state.workspaceReplacement = null;
+    }
+  }
+  workspaceSaveRetry.addEventListener("click", function () {
+    retryWorkspaceSave().catch(function () {});
   });
-  function queueWorkspaceSave() {
-    if (isRestoringWorkspace) return workspaceSaveQueue;
+  function queueWorkspaceSave(options) {
+    var replace = !!(options && options.replace);
+    // Callers that need a durable record must see that there is none.
+    if (state.workspaceNotRestored && !replace) {
+      return Promise.reject(new Error("the saved workspace was not restored; nothing was saved"));
+    }
+    if (isRestoringWorkspace && !replace) {
+      return Promise.reject(new Error("workspace restore is in progress, nothing was saved"));
+    }
     workspaceSaveQueue = workspaceSaveQueue.catch(function () {});
     var requestedVersion;
     var save = workspaceSaveQueue.then(function () {
@@ -2614,7 +2689,7 @@
       if (!workspace) throw new Error("workspace state is invalid");
       return invoke("workspace_save", { workspace: workspace });
     }).then(function () {
-      if (!workspaceSaveNotice.hidden && workspaceSaveQueue === save && !saveWorkspaceTimer &&
+      if (!replace && !workspaceSaveNotice.hidden && workspaceSaveQueue === save && !saveWorkspaceTimer &&
           (!workspaceSaveCriticalSection ||
             workspaceSaveCriticalSection.requestVersion === requestedVersion)) {
         workspaceSaveNotice.hidden = true;
@@ -2629,7 +2704,7 @@
     return workspaceSaveQueue;
   }
   function saveWorkspaceNow() {
-    if (isRestoringWorkspace) return workspaceSaveQueue;
+    if (isRestoringWorkspace) return queueWorkspaceSave();
     if (workspaceSaveCriticalSection) {
       workspaceSaveCriticalSection.requestVersion += 1;
       return workspaceSaveCriticalSection.promise;
@@ -2637,6 +2712,7 @@
     return queueWorkspaceSave();
   }
   function saveWorkspaceSoon() {
+    if (state.workspaceReplacement) state.workspaceChangedDuringReplacement = true;
     if (isRestoringWorkspace) return workspaceSaveQueue;
     if (workspaceSaveCriticalSection) {
       workspaceSaveCriticalSection.requestVersion += 1;
@@ -2712,10 +2788,25 @@
       var saved = await invoke("workspace_load");
       if (saved) {
         var sanitized = model.sanitizeWorkspaceV3(saved);
+        // Ambiguous identities cannot safely bind even a well-formed pane.
+        var projectIds = new Set();
+        if (sanitized && sanitized.projects.some(function (project) {
+          if (!project || !project.id) return false;
+          if (projectIds.has(project.id)) return true;
+          projectIds.add(project.id);
+          return false;
+        })) sanitized = null;
+        // Restore valid records, but keep the original if validation discarded
+        // any pane, including a launch that might still need recovery.
+        state.workspaceNotRestored = !sanitized || ["sessions", "filesPanes"].some(function (key) {
+          return saved[key] != null && (!Array.isArray(saved[key]) ||
+            saved[key].length !== (sanitized[key] || []).length);
+        });
         if (!sanitized) setStatus("workspace restore failed: invalid workspace v3", "error");
         return sanitized;
       }
     } catch (error) {
+      state.workspaceNotRestored = true;
       setStatus("workspace restore failed: " + String(error), "error");
       return null;
     }
@@ -3279,7 +3370,7 @@
   async function handlePtyExit(payload) {
     payload = payload || {};
     var thread = findThread(payload.thread_id);
-    if (!thread || thread.closing || thread.closeStarted) return false;
+    if (!thread) return false;
     var hasNativeGeneration = payload.generation !== undefined;
     var knownNativeGeneration = Number.isSafeInteger(thread.ptyGeneration) &&
       thread.ptyGeneration > 0 ? thread.ptyGeneration : null;
@@ -3294,6 +3385,13 @@
     if (hasNativeGeneration && Number.isSafeInteger(payload.generation) &&
         payload.generation > 0 && knownNativeGeneration !== null &&
         payload.generation !== knownNativeGeneration) return false;
+    if (thread.closing || thread.closeStarted) {
+      // A successful close discards the pane. If stop fails we still owe
+      // the retained pane its current client's exit and session lookup.
+      if (thread.ptyStarted && knownNativeGeneration !== null &&
+          payload.generation === knownNativeGeneration) thread.exitDuringClose = payload;
+      return false;
+    }
     var stoppedByUser = thread.stopRequested;
     var exitAccepted = true;
     if (thread.terminalController &&
@@ -3831,6 +3929,10 @@
   }
 
   async function createThread(opts) {
+    if (state.workspaceRestorePending || state.workspaceReplacement) {
+      setStatus("Wait for workspace recovery before opening a new pane.", "warn");
+      return null;
+    }
     var project = opts.project || activeProject();
     if (project && project.closing) {
       setStatus(project.name + " is closing; no new pane can be created", "warn");
@@ -3954,6 +4056,10 @@
   }
 
   async function reserveCovenLaunchThread(opts) {
+    // Discovery can replace the thread list even after project access is ready.
+    if (isRestoringWorkspace) {
+      throw new Error("Restore the workspace before starting an agent.");
+    }
     var thread = await createThread({
       project: opts.project,
       worktreePath: opts.worktreePath,
@@ -4209,6 +4315,10 @@
   }
 
   async function createBrowserPane(project) {
+    if (state.workspaceRestorePending) {
+      setStatus("Wait for workspace restoration before opening a browser", "warn");
+      return null;
+    }
     var options = arguments[1] || {};
     project = project || activeProject();
     if (!project || project.closing) return null;
@@ -4543,17 +4653,23 @@
   // restores its panes. Retry only those two transient refusals, briefly and a
   // bounded number of times; any other error is reported at once.
   var PTY_ATTACH_RETRY_DELAYS_MS = [120, 240, 480, 800, 1200];
-  function attachPtyAfterReload(request) {
+  function attachPtyAfterReload(request, canRetry) {
     var attempt = 0;
     function tryAttach() {
       return invoke("pty_attach", request).catch(function (error) {
-        var message = String(error);
-        var transient = message.indexOf("cleanup in progress") !== -1 ||
-          message.indexOf("already running") !== -1;
+        // Match the lifecycle refusals returned by PendingPtyStart::reserve
+        // for this pane only. Other errors can contain the same words.
+        var message = error instanceof Error ? error.message : String(error);
+        var prefix = "thread '" + request.options.threadId + "' ";
+        var transient = message === prefix + "cleanup in progress" ||
+          message === prefix + "already running";
         if (!transient || attempt >= PTY_ATTACH_RETRY_DELAYS_MS.length) throw error;
         var delay = PTY_ATTACH_RETRY_DELAYS_MS[attempt];
         attempt += 1;
-        return new Promise(function (resolve) { setTimeout(resolve, delay); }).then(tryAttach);
+        return new Promise(function (resolve) { setTimeout(resolve, delay); }).then(function () {
+          if (!canRetry()) throw error;
+          return tryAttach();
+        });
       });
     }
     return tryAttach();
@@ -4598,6 +4714,8 @@
         rows: thread.term ? thread.term.rows : 40,
         document: (state.env || {}).main_document,
       },
+    }, function () {
+      return isLiveThread(thread) && !thread.closeStarted && thread.ptyLifecycleToken === ptyLifecycleToken;
     }).then(function (ptyStartResult) {
       thread.startInFlight = false;
       thread.ptyGeneration = ptyStartResult && Number.isSafeInteger(ptyStartResult.generation) &&
@@ -4634,6 +4752,12 @@
       if (terminalController &&
           typeof terminalController.restoreAfterFailedPtyStart === "function") {
         terminalController.restoreAfterFailedPtyStart(ptyStartAttempt);
+      }
+      // An accepted exit during backoff owns the status and exit code.
+      // The earlier attach refusal must not overwrite that observation.
+      if (thread.exitDuringStart) {
+        thread.exitDuringStart = false;
+        return false;
       }
       if (!isLiveThread(thread)) return false;
       thread.ptyStarted = false;
@@ -5158,6 +5282,10 @@
    * Open Git as a pane, or focus the existing pane for this scope.
    */
   async function openOrFocusGitPane() {
+    if (state.workspaceRestorePending) {
+      setStatus("Wait for workspace restoration before opening Git", "warn");
+      return null;
+    }
     var project = activeProject();
     if (!project) { setStatus("No project open", "warn"); return null; }
     if (!(await showTerminalView())) return null;
@@ -7189,7 +7317,30 @@
     return true;
   }
 
+  // An attach that settles while its pane is closing leaves the pane's status
+  // alone, because the pane is expected to go. When the close fails the pane
+  // stays, so give it the state that offers Retry.
+  function settlePaneAfterFailedClose(thread) {
+    if (thread.startInFlight || thread.ptyStarted) return;
+    // A restored pane reads "running" until its first attach begins.
+    if (thread.status !== "starting" && thread.status !== "running") return;
+    thread.status = "failed";
+    thread.spawning = false;
+    thread.stopRequested = false;
+    thread.finishedAt = Date.now();
+    // The session was not confirmed stopped, so Retry must attach to it rather
+    // than create a second one. A missing session is found out on that attach.
+    if (isPersistentThread(thread)) thread.persistentLive = true;
+    syncThreadPaneMetadata(thread);
+    refreshSidebar();
+    refreshTabs();
+  }
+
   async function closeThread(id, options) {
+    if (state.workspaceRestorePending || state.workspaceReplacement) {
+      setStatus("Wait for workspace recovery before closing a pane.", "warn");
+      return false;
+    }
     var thread = findThread(id);
     if (!thread || thread.closeStarted) return false;
     var protectCovenRecovery = !options || options.protectCovenRecovery !== false;
@@ -7208,6 +7359,7 @@
       thread = findThread(id);
       if (!thread || thread.closeStarted) return false;
     }
+    if (state.workspaceReplacement) return false;
     var wasActive = state.activeThreadId === id;
     if (thread.kind === "git") {
       suspendGitRequests();
@@ -7240,6 +7392,12 @@
       } catch (error) {
         thread.closeStarted = false;
         thread.closing = false;
+        if (thread.exitDuringClose) {
+          var pendingExit = thread.exitDuringClose;
+          thread.exitDuringClose = null;
+          await handlePtyExit(pendingExit);
+        }
+        settlePaneAfterFailedClose(thread);
         setStatus("failed to stop " + thread.name + ": " + String(error), "error");
         return false;
       }
@@ -7252,6 +7410,12 @@
         thread.closeStarted = false;
         thread.closing = false;
         if (!thread.startInFlight) thread.stopRequested = false;
+        if (thread.exitDuringClose) {
+          var pendingExit = thread.exitDuringClose;
+          thread.exitDuringClose = null;
+          await handlePtyExit(pendingExit);
+        }
+        settlePaneAfterFailedClose(thread);
         setStatus("failed to confirm terminal shutdown for " + thread.name, "error");
         return false;
       }
@@ -7320,7 +7484,8 @@
     }
     refreshSidebar();
     refreshTabs();
-    if (!options || options.persist !== false) await saveWorkspaceNow();
+    // With the stored workspace not restored, the pane was never recorded there.
+    if ((!options || options.persist !== false) && !state.workspaceNotRestored) await saveWorkspaceNow();
     return true;
   }
 
@@ -10655,6 +10820,14 @@
   async function removeProject(id) {
     var project = findProject(id);
     if (!project || project.closing) return false;
+    if (state.workspaceRestorePending || state.workspaceNotRestored) {
+      // Removal stops the project's sessions, then has to record that.
+      setStatus(
+        project.name + " cannot be closed until the saved workspace is replaced or restored",
+        "error"
+      );
+      return false;
+    }
     function hasUnresolvedCovenLaunch() {
       return state.threads.some(function (thread) {
         return thread.projectId === id
@@ -11899,13 +12072,14 @@
   async function handleWindowCloseRequested(event) {
     if (destroyingWindow) return;
     event.preventDefault();
-    if (closeRequestInFlight || fileDecisionInFlight || fileNavigationInFlight) return;
+    if (state.workspaceReplacement || closeRequestInFlight || fileDecisionInFlight || fileNavigationInFlight) return;
     closeRequestInFlight = true;
     fileNavigationInFlight = true;
     try {
       if (!(await guardDirtyFiles(state.openFiles.slice()))) return;
+      if (state.workspaceReplacement) return;
       destroyingWindow = true;
-      await saveWorkspaceNow();
+      if (!state.workspaceNotRestored) await saveWorkspaceNow();
       await currentWindow.destroy();
     } catch (error) {
       destroyingWindow = false;
@@ -16580,13 +16754,16 @@
     return target;
   }
 
-  async function restoreSavedProjects(savedProjects, savedActiveProjectId, limit) {
+  async function restoreSavedProjects(savedProjects, savedActiveProjectId, limit, paneOwners) {
     var normalized = await Promise.all(savedProjects.map(async function (savedProject) {
       var project = sanitizeSavedProject(savedProject);
       if (!project) return null;
       var previousRoot = project.root;
       var canonicalRoot = await canonicalProjectPath(previousRoot);
       if (!canonicalRoot) return null;
+      // Even the first ID in an alias merge can now point at another
+      // repository. Never grant that root the old project's live panes.
+      if (canonicalRoot !== previousRoot && paneOwners && paneOwners.has(project.id)) return null;
       project = migrateProjectRoot(project, previousRoot, canonicalRoot);
       return {
         project: project,
@@ -16613,11 +16790,14 @@
       projects.push(entry.project);
       if (isActiveSource) activeProjectId = entry.project.id;
     });
+    // An offline root or a lower project limit must not turn a partial
+    // restore into a deletion on the next save. Canonical aliases merge.
+    var incomplete = normalized.includes(null) || projects.length > limit;
     projects = projects.slice(0, limit);
     if (!projects.some(function (candidate) { return candidate.id === activeProjectId; })) {
       activeProjectId = projects[0] ? projects[0].id : null;
     }
-    return { projects: projects, activeProjectId: activeProjectId };
+    return { projects: projects, activeProjectId: activeProjectId, incomplete: incomplete };
   }
 
   function restoredSessionLaunch(descriptor, project) {
@@ -16845,6 +17025,10 @@
   }
 
   async function openProjectPicker() {
+    if (state.workspaceRestorePending) {
+      setStatus("Wait for workspace restoration before opening a project", "warn");
+      return;
+    }
     var selected = null;
     var admission = {
       nativeAuthorityReady: true,
@@ -17528,6 +17712,7 @@
   }
 
   async function boot(env) {
+    state.workspaceRestorePending = true;
     // env.main_document numbers this page load. Requests whose result belongs
     // to one page (reconcile, the folder picker, terminal attach) send it, so
     // the native side refuses them if they land after a reload replaced it.
@@ -17538,48 +17723,62 @@
     var saved = await readSavedWorkspace();
     var project = null;
     isRestoringWorkspace = true;
-    try {
-      if (saved && saved.projects.length) {
-        var restored = await restoreSavedProjects(
-          saved.projects,
-          saved.activeProjectId,
-          Math.min(settings.maxProjects, HARD_MAX_PROJECTS)
-        );
-        state.projects = restored.projects;
-        if (typeof assignActiveProjectId === "function") {
-          assignActiveProjectId(restored.activeProjectId, { resetAgentControl: false });
-        } else {
-          Object.assign(state, { activeProjectId: restored.activeProjectId });
-        }
-        await invoke("native_project_reconcile", {
-          roots: state.projects.map(function (savedProject) { return savedProject.root; }),
-          document: (state.env || {}).main_document,
-        });
-        state.projects.forEach(function (savedProject) {
-          savedProject.nativeAuthorityReady = true;
-        });
-        project = activeProject();
-        await Promise.all(state.projects.map(function (savedProject) {
-          return refreshProjectWorktrees(savedProject);
-        }));
+    if (saved && saved.projects.length) {
+      var paneOwners = new Set((saved.sessions || []).concat(saved.filesPanes || []).map(function (pane) {
+        return pane.projectId;
+      }));
+      var restored = await restoreSavedProjects(
+        saved.projects,
+        saved.activeProjectId,
+        Math.min(settings.maxProjects, HARD_MAX_PROJECTS),
+        paneOwners
+      );
+      state.projects = restored.projects;
+      // Canonical aliases share one project after restore. A pane belonging
+      // to the discarded ID cannot be silently dropped or reassigned.
+      var reopenedIds = new Set(state.projects.map(function (p) { return p.id; }));
+      function missingPaneProject(pane) {
+        return pane.projectId && !reopenedIds.has(pane.projectId);
+      }
+      if ((saved.sessions || []).some(missingPaneProject) ||
+          (saved.filesPanes || []).some(missingPaneProject)) {
+        restored.incomplete = true;
+      }
+      if (restored.incomplete) state.workspaceNotRestored = true;
+      if (typeof assignActiveProjectId === "function") {
+        assignActiveProjectId(restored.activeProjectId, { resetAgentControl: false });
       } else {
-        await invoke("native_project_reconcile", {
-          roots: [],
-          document: (state.env || {}).main_document,
-        });
+        Object.assign(state, { activeProjectId: restored.activeProjectId });
       }
-      var liveSessionIds = [];
-      if (!legacyWorkspaceMigration.projectsPreserved) {
-        try {
-          liveSessionIds = await invoke("native_session_list");
-        } catch (error) {
-          setStatus("native session discovery failed: " + String(error), "error");
-        }
-      }
-      if (saved) await restorePersistedSessions(saved, liveSessionIds);
-    } finally {
-      isRestoringWorkspace = false;
+      await invoke("native_project_reconcile", {
+        roots: state.projects.map(function (savedProject) { return savedProject.root; }),
+        document: (state.env || {}).main_document,
+      });
+      state.projects.forEach(function (savedProject) {
+        savedProject.nativeAuthorityReady = true;
+      });
+      project = activeProject();
+      await Promise.all(state.projects.map(function (savedProject) {
+        return refreshProjectWorktrees(savedProject);
+      }));
+    } else {
+      await invoke("native_project_reconcile", {
+        roots: [],
+        document: (state.env || {}).main_document,
+      });
     }
+    var liveSessionIds = [];
+    if (!legacyWorkspaceMigration.projectsPreserved) {
+      try {
+        liveSessionIds = await invoke("native_session_list");
+      } catch (error) {
+        setStatus("native session discovery failed: " + String(error), "error");
+      }
+    }
+    if (saved) await restorePersistedSessions(saved, liveSessionIds);
+    state.workspaceRestorePending = false;
+    // Only a finished restore allows saving; see handleBootFailure.
+    setWorkspaceNotRestored(state.workspaceNotRestored === true, restored && restored.incomplete);
     if (project) {
       var activeTab = currentBrowserTab(project);
       if (!state.env.acceptance_profile && activeTab && activeTab.created && activeTab.url && activeTab.url !== "about:blank") navigateBrowser(activeTab.url, { tabId: activeTab.id, preserveHistory: true });
@@ -17598,9 +17797,13 @@
     if (typeof refreshStatusController === "function") refreshStatusController();
   }
 
-  invoke("app_environment")
-    .then(boot)
-    .catch(function (err) {
-      showBootError("app_environment failed: " + err);
-    });
+  function handleBootFailure(error) {
+    state.workspaceRestorePending = false;
+    // The next start can still restore the stored workspace if this page, which
+    // has none of its panes, does not save over it.
+    if (isRestoringWorkspace) setWorkspaceNotRestored(true);
+    showBootError("app_environment failed: " + error);
+  }
+
+  invoke("app_environment").then(boot).catch(handleBootFailure);
 })();
