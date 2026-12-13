@@ -42,6 +42,7 @@
     "allow-browser-script",
     "allow-browser-snapshot",
     "allow-app-environment",
+    "allow-window-controls-set-visible",
     "allow-coven-sessions",
     "allow-coven-launch-session",
     "allow-coven-launch-capabilities",

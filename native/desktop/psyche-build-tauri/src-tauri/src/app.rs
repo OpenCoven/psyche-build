@@ -87,6 +87,12 @@ pub fn run() {
         // restored workspace. Child browser webviews never reach this.
         .on_page_load(|webview, payload| {
             if webview.label() == "main" && matches!(payload.event(), PageLoadEvent::Started) {
+                // Every document starts with the sidebar open, and the window
+                // controls show whenever it is. Undo a collapse left by the
+                // previous document, even if this page never finishes loading.
+                if let Err(error) = platform::set_window_controls_visible(&webview.window(), true) {
+                    log::warn!("window controls unavailable: {error}");
+                }
                 let document = webview
                     .app_handle()
                     .state::<NativeProjectAuthority>()
@@ -171,6 +177,7 @@ pub fn run() {
                 control_state,
                 runtime_diagnostics,
                 runtime_process_metrics,
+                window_controls_set_visible,
                 support_bundle_start,
                 support_bundle_status,
                 support_bundle_cancel,

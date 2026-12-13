@@ -269,9 +269,8 @@ describe('Tauri footer status bar shell', () => {
     expect(indexHtml).toMatch(
       /data-metric="connection"[\s\S]*class="status-metric-value" data-connection-state="connecting"[\s\S]*class="status-connection-indicator"[\s\S]*class="status-connection-text">Connecting<\/span>/
     );
-    expect(indexHtml).toMatch(
-      /data-metric="tasks"[\s\S]*class="status-metric-value">0 Run\s{2}0 Wait<\/span>/
-    );
+    // The sidebar lists these already; the footer leaves them to the More menu.
+    expect(indexHtml).not.toMatch(/data-metric="(agents|shells|tasks)"/);
   });
 
   it('defines the exact 26px footer rail CSS contract', () => {
@@ -336,15 +335,13 @@ describe('Tauri footer status bar shell', () => {
   it('adds narrow CSS fallback hiding only healthy low-priority metrics', () => {
     const section = footerSection(stylesCss);
 
-    for (const metric of ['performance', 'fps', 'activity', 'shells', 'tasks', 'agents']) {
+    for (const metric of ['performance', 'fps', 'activity']) {
       expect(section).toContain(
         `.status-metric[data-metric="${metric}"]:not([data-severity="warn"]):not([data-severity="danger"])`
       );
     }
 
     expect(section).toMatch(/@media \(max-width:\s*700px\)\s*\{[\s\S]*display:\s*none;/s);
-    expect(section).toMatch(/@media \(max-width:\s*620px\)\s*\{[\s\S]*display:\s*none;/s);
-    expect(section).toMatch(/@media \(max-width:\s*540px\)\s*\{[\s\S]*display:\s*none;/s);
     expect(section).not.toContain(
       '.status-metric[data-metric="connection"]:not([data-severity="warn"]):not([data-severity="danger"])'
     );
@@ -366,9 +363,6 @@ describe('Tauri footer status bar shell', () => {
 
     for (const metric of [
       'connection',
-      'agents',
-      'shells',
-      'tasks',
       'performance',
       'fps',
       'activity',
@@ -397,8 +391,10 @@ describe('Tauri footer status bar shell', () => {
     expect(section).toContain('.status-metric-value[data-connection-state="connecting"]');
     expect(section).toContain('.status-metric-value[data-connection-state="degraded"]');
     expect(section).toContain('.status-metric-value[data-connection-state="disconnected"]');
-    expect(section).toMatch(/\.status-metric\[data-metric="connection"\]\s*\{[^}]*116px;/s);
-    expect(section).toMatch(/\.status-metric\[data-metric="tasks"\]\s*\{[^}]*128px;/s);
+    // Wide enough for the longest reading of each, so no value is clipped.
+    for (const [metric, width] of [['connection', 140], ['performance', 108], ['fps', 64], ['activity', 112]]) {
+      expect(section).toMatch(new RegExp(`\\.status-metric\\[data-metric="${metric}"\\]\\s*\\{[^}]*flex: 0 0 ${width}px;[^}]*min-width: ${width}px;`, 's'));
+    }
     expect(section).toContain('.status-more-open-value');
   });
 

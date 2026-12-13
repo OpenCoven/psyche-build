@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { readDesktopCommandSurface } from './support/desktopCompositionRoot.js';
 import { desktopSourceDefining } from './support/desktopRustSurface.js';
@@ -8,10 +8,6 @@ const root = process.cwd();
 const indexHtml = readFileSync(join(root, 'native/desktop/psyche-build-tauri/web/index.html'), 'utf8');
 const mainJs = readFileSync(join(root, 'native/desktop/psyche-build-tauri/web/main.js'), 'utf8');
 const styles = readFileSync(join(root, 'native/desktop/psyche-build-tauri/web/styles.css'), 'utf8');
-const packagedTitlebarMark = readFileSync(
-  join(root, 'native/desktop/psyche-build-tauri/web/assets/opencoven-mark.svg'),
-  'utf8',
-);
 // Git control moved to `git_control` in #197 slice 4 while the handler
 // registration stayed in the composition root, so this reads both. The module
 // is resolved by a function it defines rather than by a path.
@@ -117,7 +113,6 @@ describe('Tauri project/worktree/pane rail', () => {
     const titlebar = titlebarHtml(indexHtml);
     const sidebarHead = sidebarHeadHtml(indexHtml);
     const railNewSessionButton = buttonHtml(sidebarHead, 'rail-new-tab');
-    const filesBackButton = buttonHtml(indexHtml, 'files-back');
 
     expect(indexHtml).toContain('class="sidebar-controls" id="sidebar-session-controls"');
     expect(indexHtml).not.toContain('id="sidebar-settings"');
@@ -127,11 +122,9 @@ describe('Tauri project/worktree/pane rail', () => {
     );
     expect(titlebar).toContain('class="titlebar-sidebar"');
     expect(titlebar).toContain('class="titlebar-workspace"');
-    expect(titlebar).toContain('src="./assets/opencoven-mark.svg"');
-    expect(titlebar).toContain('class="titlebar-brand-fallback">O</span>');
-    expect(titlebar).toContain('id="titlebar-brand-mark"');
-    expect(titlebar).toMatch(/id="titlebar-brand-mark"[^>]*alt=""/);
-    expect(titlebar).toContain('class="titlebar-brand-name">Psyche</span>');
+    // No logo or name: the lights, the toggle and the view switch say enough.
+    expect(titlebar).not.toContain('<img');
+    expect(titlebar).not.toMatch(/titlebar-brand|>Psyche</);
     expect(titlebar).toContain('id="sidebar-collapse"');
     expect(indexHtml).not.toMatch(/\sonerror=/);
     for (const removedId of [
@@ -163,8 +156,10 @@ describe('Tauri project/worktree/pane rail', () => {
     expect(railNewSessionButton).toContain('aria-controls="new-pane-menu"');
     expect(railNewSessionButton).toContain('New Session');
     expect(railNewSessionButton).not.toContain('<svg');
-    expect(filesBackButton).toContain('aria-label="Back to Sessions"');
-    expect(filesBackButton).toContain('‹ Sessions');
+    // The title bar's switch replaced the Files view's own way back.
+    expect(indexHtml).not.toContain('files-back');
+    expect(titlebar).not.toContain('agent-control-toggle');
+    expect(titlebar).not.toContain('gpu-diagnostics');
 
     // The sidebar is a single list: no session type filter toolbar.
     expect(indexHtml).not.toContain('session-filter-row');
@@ -183,81 +178,7 @@ describe('Tauri project/worktree/pane rail', () => {
     expect(renderSessionList).toContain('sessionListEl.setAttribute("aria-multiselectable", "true")');
     expect(renderSessionList).toContain('sessionListEl.removeAttribute("aria-multiselectable")');
     expect(indexHtml).toMatch(/id="rail-new-tab"[^>]*aria-label="Create a new session"/);
-    expect(indexHtml).toMatch(/id="files-back"[^>]*aria-label="Back to Sessions"/);
     expect(titlebar).toMatch(/id="sidebar-collapse"[^>]*aria-label="Collapse sidebar"/);
-  });
-
-  it('ships the canonical OpenCoven line mark, glazed porcelain to lavender', () => {
-    const path = (svg: string) => svg.match(/ d="([^"]+)"/)?.[1];
-    expect(packagedTitlebarMark.startsWith('<svg xmlns="http://www.w3.org/2000/svg"')).toBe(true);
-    expect(path(packagedTitlebarMark)).toBeTruthy();
-    // Where the OpenCoven ui checkout sits beside this one, the path must be
-    // the canonical mark's, unchanged.
-    const canonicalMark = join(root, '../ui/public/opencoven-mark.svg');
-    if (existsSync(canonicalMark)) {
-      expect(path(packagedTitlebarMark)).toBe(path(readFileSync(canonicalMark, 'utf8')));
-    }
-    for (const stop of ['#F6F0E6', '#D7CBEA', '#9386D0']) {
-      expect(packagedTitlebarMark).toContain(`stop-color="${stop}"`);
-    }
-    // A decorative image: no script, no external reference.
-    expect(packagedTitlebarMark).not.toMatch(/<script|href=|url\((?!#porcelain\))/);
-  });
-
-  it('removes a failed decorative titlebar mark through CSP-safe boot wiring', () => {
-    expect(mainJs).toContain('initializeTitlebarBrandMark();');
-    const initializeTitlebarBrandMark = compileFunction<() => void>(
-      mainJs,
-      'initializeTitlebarBrandMark',
-      {
-        document: {
-          getElementById() {
-            return failedAfterLoad;
-          },
-        },
-      },
-    );
-    const errorListeners: Array<() => void> = [];
-    const failedAfterLoad = {
-      complete: false,
-      naturalWidth: 18,
-      remove: vi.fn(),
-      addEventListener(
-        event: string,
-        listener: () => void,
-        options?: { once?: boolean },
-      ) {
-        expect(event).toBe('error');
-        expect(options).toEqual({ once: true });
-        errorListeners.push(listener);
-      },
-    };
-
-    initializeTitlebarBrandMark();
-    expect(failedAfterLoad.remove).not.toHaveBeenCalled();
-    expect(errorListeners).toHaveLength(1);
-    errorListeners[0]();
-    expect(failedAfterLoad.remove).toHaveBeenCalledTimes(1);
-
-    const failedBeforeBoot = {
-      complete: true,
-      naturalWidth: 0,
-      remove: vi.fn(),
-      addEventListener: vi.fn(),
-    };
-    compileFunction<() => void>(mainJs, 'initializeTitlebarBrandMark', {
-      document: {
-        getElementById() {
-          return failedBeforeBoot;
-        },
-      },
-    })();
-    expect(failedBeforeBoot.addEventListener).toHaveBeenCalledWith(
-      'error',
-      expect.any(Function),
-      { once: true },
-    );
-    expect(failedBeforeBoot.remove).toHaveBeenCalledTimes(1);
   });
 
   it('retains browser controls under the browser surface but not in the native titlebar', () => {
@@ -291,19 +212,10 @@ describe('Tauri project/worktree/pane rail', () => {
     expect(ruleBlock(styles, '.titlebar-sidebar-toggle')).toMatch(/left:\s*auto;/);
     expect(ruleBlock(styles, '.titlebar-sidebar-toggle')).toMatch(/top:\s*auto;/);
     expect(ruleBlock(styles, '.titlebar-sidebar-toggle')).toMatch(/transform:\s*none;/);
-    // The native title bar holds the traffic lights, so the collapsed header
-    // starts its toggle at the window's left edge.
-    expect(ruleBlock(styles, '.app[data-sidebar="collapsed"] .titlebar-workspace')).toMatch(
-      /padding-left:\s*0;/,
-    );
   });
 
-  it('uses the updated 44px titlebar height and 24px OpenCoven brand badge', () => {
+  it('uses the updated 44px titlebar height', () => {
     expect(ruleBlock(styles, ':root')).toMatch(/--titlebar-h:\s*44px;/);
-    expect(ruleBlock(styles, '.titlebar-brand-icon')).toMatch(/width:\s*24px;/);
-    expect(ruleBlock(styles, '.titlebar-brand-icon')).toMatch(/height:\s*24px;/);
-    expect(ruleBlock(styles, '.titlebar-brand-icon')).toMatch(/background:\s*#050505;/);
-    expect(ruleBlock(styles, '.titlebar-brand-mark')).toMatch(/object-fit:\s*contain;/);
   });
 
   it('hides the agent control count at zero despite its badge display', () => {
@@ -313,20 +225,100 @@ describe('Tauri project/worktree/pane rail', () => {
   });
 
   it('keeps the agent control button intrinsically sized to its label', () => {
-    expect(ruleBlock(styles, '.chrome-btn.agent-control-toggle')).toMatch(/width:\s*auto;/);
-    expect(ruleBlock(styles, '.chrome-btn.agent-control-toggle')).toMatch(
+    expect(ruleBlock(styles, '.composer-btn.agent-control-toggle')).toMatch(/width:\s*auto;/);
+    expect(ruleBlock(styles, '.composer-btn.agent-control-toggle')).toMatch(
       /padding-inline:\s*9px;/,
     );
   });
 
-  it('makes visible brand descendants non-interactive so direct clicks resolve to the drag-region shell', () => {
-    const titlebar = titlebarHtml(indexHtml);
+  it('opens Files without taking focus when the caller keeps it', () => {
+    const open = (options?: { focus: boolean }) => {
+      const refresh = { hidden: false, focus: vi.fn() };
+      const document = {
+        activeElement: null as unknown,
+        getElementById: (id: string) => (id === 'files-refresh' ? refresh : null),
+      };
+      refresh.focus.mockImplementation(() => { document.activeElement = refresh; });
+      const setSidebarView = compileFunction<(name: string, options?: { focus: boolean }) => string>(
+        mainJs,
+        'setSidebarView',
+        {
+          sidebarView: 'sessions',
+          sidebarSessionControlsEl: { hidden: false },
+          sessionListEl: { hidden: false },
+          sidebarFilesEl: { hidden: true },
+          syncSidebarSwitch: vi.fn(),
+          closeNewPaneMenu: vi.fn(),
+          syncFilesPanelScope: vi.fn(),
+          requestAnimationFrame: (run: () => void) => run(),
+          document,
+        },
+      );
+      expect(setSidebarView('files', options)).toBe('files');
+      return refresh.focus;
+    };
+    expect(open()).toHaveBeenCalledOnce();
+    expect(open({ focus: false })).not.toHaveBeenCalled();
+  });
 
-    expect(titlebar).toContain('<span class="titlebar-brand" data-tauri-drag-region>');
-    expect(titlebar).toContain('<span class="titlebar-brand-icon" aria-hidden="true">');
-    expect(titlebar).toContain('<span class="titlebar-brand-name">Psyche</span>');
-    expect(ruleBlock(styles, '.titlebar-brand-icon')).toMatch(/pointer-events:\s*none;/);
-    expect(ruleBlock(styles, '.titlebar-brand-name')).toMatch(/pointer-events:\s*none;/);
+  it('switches the sidebar between sessions and project files from the title bar', async () => {
+    const titlebar = titlebarHtml(indexHtml);
+    expect(titlebar).toMatch(/role="group" aria-label="Sidebar view"/);
+    expect(titlebar).toMatch(/data-sidebar-view="sessions"[^>]*aria-label="Sessions" aria-pressed="true"/);
+    expect(titlebar).toMatch(/data-sidebar-view="files"[^>]*aria-label="Project files" aria-pressed="false"/);
+
+    const press = async (view: string, sidebarView: string, project: { id: string } | null) => {
+      const calls = {
+        showSessionsSidebar: vi.fn(),
+        showProjectFiles: vi.fn(() => Promise.resolve(true)),
+        setSidebarView: vi.fn(),
+      };
+      const focus = vi.fn();
+      await compileFunction<(view: string, button: { focus: () => void }) => Promise<void>>(
+        mainJs,
+        'switchSidebarView',
+        {
+          ...calls,
+          sidebarView,
+          activeProject: () => project,
+          document: { activeElement: null },
+        },
+      )(view, { focus });
+      return { ...calls, focus };
+    };
+
+    const files = await press('files', 'sessions', { id: 'p1' });
+    // The view is told not to take focus, so the switch keeps it without a
+    // second move that a screen reader would announce.
+    expect(files.showProjectFiles).toHaveBeenCalledWith('p1', { focus: false });
+    expect(files.focus).toHaveBeenCalledOnce();
+    // With no project open, Files still opens and shows its own empty state.
+    const empty = await press('files', 'sessions', null);
+    expect(empty.setSidebarView).toHaveBeenCalledWith('files', { focus: false });
+    const sessions = await press('sessions', 'files', { id: 'p1' });
+    expect(sessions.showSessionsSidebar).toHaveBeenCalledWith({ focus: false });
+    expect(sessions.focus).toHaveBeenCalledOnce();
+    // Pressing the current view does nothing.
+    const same = await press('files', 'files', { id: 'p1' });
+    expect(same.showProjectFiles).not.toHaveBeenCalled();
+    expect(same.focus).not.toHaveBeenCalled();
+  });
+
+  it('keeps the view switch in step however the sidebar view changes', () => {
+    const button = (view: string) => ({
+      dataset: { sidebarView: view },
+      pressed: '',
+      setAttribute(_name: string, value: string) { this.pressed = value; },
+    });
+    const buttons = [button('sessions'), button('files')];
+    const sync = compileFunction<(view: string) => void>(mainJs, 'syncSidebarSwitch', {
+      document: { querySelectorAll: () => buttons },
+    });
+    sync('files');
+    expect(buttons.map((entry) => entry.pressed)).toEqual(['false', 'true']);
+    sync('sessions');
+    expect(buttons.map((entry) => entry.pressed)).toEqual(['true', 'false']);
+    expect(functionSource(mainJs, 'setSidebarView')).toContain('syncSidebarSwitch(sidebarView)');
   });
 
   it('syncs the titlebar sidebar toggle with the collapsed state', () => {
@@ -364,6 +356,61 @@ describe('Tauri project/worktree/pane rail', () => {
     expect(closeNewPaneMenu).toHaveBeenCalledTimes(1);
     expect(scheduleSidebarLayout).toHaveBeenCalledTimes(2);
     expect(mainJs).toContain('onRailClick("sidebar-collapse", function () { toggleSidebar(); });');
+  });
+
+  it('hides the macOS traffic lights while the sidebar is collapsed', async () => {
+    const invoke = vi.fn(() => Promise.resolve());
+    const appEl = { dataset: { sidebar: 'open' } };
+    const layout = (pendingSidebarOpen: boolean | null, pendingSidebarWidth: number | null) =>
+      compileFunction<() => void>(mainJs, 'scheduleSidebarLayout', {
+        appEl,
+        pendingSidebarOpen,
+        pendingSidebarWidth,
+        document: { documentElement: { style: { setProperty: vi.fn() } } },
+        terminalFrameScheduler: { schedule: (_key: string, run: () => void) => run() },
+        syncSidebarToggleState: vi.fn(),
+        syncWindowControls: compileFunction(mainJs, 'syncWindowControls', { invoke, console }),
+        scheduleTerminalPaneFits: vi.fn(),
+        scheduleBrowserBounds: vi.fn(),
+        syncSessionListScroll: vi.fn(),
+      })();
+
+    layout(false, null);
+    expect(appEl.dataset.sidebar).toBe('collapsed');
+    expect(invoke).toHaveBeenLastCalledWith('window_controls_set_visible', { visible: false });
+
+    layout(true, null);
+    expect(appEl.dataset.sidebar).toBe('open');
+    expect(invoke).toHaveBeenLastCalledWith('window_controls_set_visible', { visible: true });
+
+    // Dragging the sidebar's width is not an open or close.
+    layout(null, 300);
+    expect(invoke).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the sidebar working when the window controls cannot be changed', async () => {
+    const warn = vi.fn();
+    const syncWindowControls = compileFunction<(visible: boolean) => void>(
+      mainJs,
+      'syncWindowControls',
+      { invoke: () => Promise.reject(new Error('unavailable')), console: { warn } },
+    );
+
+    expect(() => syncWindowControls(false)).not.toThrow();
+    await vi.waitFor(() => expect(warn).toHaveBeenCalledOnce());
+  });
+
+  it('shows the traffic lights again before a reloaded page draws its open sidebar', () => {
+    // index.html always starts open, so a reload while collapsed must not
+    // leave the window without its close button.
+    expect(indexHtml).toContain('data-sidebar="open"');
+    const app = readFileSync(
+      join(process.cwd(), 'native/desktop/psyche-build-tauri/src-tauri/src/app.rs'),
+      'utf8',
+    );
+    const pageLoad = app.match(/\.on_page_load\([\s\S]*?\.invoke_handler/)?.[0] ?? '';
+    expect(pageLoad).toContain('platform::set_window_controls_visible(&webview.window(), true)');
+    expect(app).toMatch(/\n\s*window_controls_set_visible,/);
   });
 
   it('collapses the sidebar to nothing: the titlebar toggle is the only way back', () => {
@@ -531,7 +578,7 @@ describe('Tauri project/worktree/pane rail', () => {
     expect(mainJs).not.toContain('sessionSearchEl.select()');
     expect(mainJs).not.toMatch(/\bsidebarTab\b/);
     expect(mainJs).toContain('var sidebarView = "sessions";');
-    expect(mainJs).toContain('function setSidebarView(name)');
+    expect(mainJs).toContain('function setSidebarView(name, options)');
     expect(mainJs).toContain('var sessionTypeFilter = settings.sessionFilter;');
     expect(mainJs).toContain('function setSessionTypeFilter(value, options)');
     expect(mainJs).toContain('settings.sessionFilter = sessionTypeFilter;');

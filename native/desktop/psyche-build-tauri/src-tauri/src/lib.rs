@@ -3723,6 +3723,13 @@ fn feature_flag_enabled(name: &str, default: bool) -> bool {
     feature_flag_value(std::env::var(name).ok().as_deref(), default)
 }
 
+/// Synchronous so that it runs on the main thread, as AppKit requires.
+#[tauri::command]
+fn window_controls_set_visible(webview: tauri::Webview, visible: bool) -> Result<(), String> {
+    ensure_trusted_pty_caller(webview.label())?;
+    platform::set_window_controls_visible(&webview.window(), visible)
+}
+
 /// A synchronous command: Tauri runs it inline on the thread that receives the
 /// IPC request, the same main thread that delivers page-load events, so the
 /// `main_document` it reports is the document that sent the request.

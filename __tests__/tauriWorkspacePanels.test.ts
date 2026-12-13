@@ -223,7 +223,8 @@ describe('Tauri workspace panels', () => {
     );
     expect(sidebar).not.toContain('aria-label="Sidebar sections"');
     expect(sidebar).not.toContain('data-sidebar-tab=');
-    expect(sidebar).toContain('id="files-back"');
+    // The title bar's switch is the way back to Sessions.
+    expect(sidebar).not.toContain('id="files-back"');
     expect(sidebar).toContain('id="file-tree"');
     // File tabs belong to the file view now, not the whole terminal area.
     const fileView = indexHtml.slice(indexHtml.indexOf('class="file-view"'));

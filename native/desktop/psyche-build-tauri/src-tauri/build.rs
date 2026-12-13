@@ -59,6 +59,7 @@ const APP_COMMANDS: &[&str] = &[
     "control_state",
     "runtime_diagnostics",
     "runtime_process_metrics",
+    "window_controls_set_visible",
     "support_bundle_start",
     "support_bundle_status",
     "support_bundle_cancel",
