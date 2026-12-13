@@ -24,7 +24,10 @@ type Pane = {
   closing?: boolean;
 };
 
-function harness(threads: Pane[], options: { filesPane?: Pane; activate?: boolean } = {}) {
+function harness(
+  threads: Pane[],
+  options: { filesPane?: Pane; activate?: boolean; fallBackTo?: string; activation?: Promise<void> } = {},
+) {
   const project = { id: 'p', root: '/repo', selectedWorktreePath: '/repo/feature' };
   const filesPanes = new Map<string, Pane>();
   if (options.filesPane) filesPanes.set(`p:${options.filesPane.workspaceRoot}`, options.filesPane);
@@ -36,6 +39,8 @@ function harness(threads: Pane[], options: { filesPane?: Pane; activate?: boolea
   };
   const activateProjectWorktree = vi.fn(async () => {
     calls.push('activate');
+    if (options.fallBackTo) project.selectedWorktreePath = options.fallBackTo;
+    await options.activation;
     return options.activate !== false;
   });
   const hideThread = vi.fn((id: string) => {
@@ -65,16 +70,18 @@ function harness(threads: Pane[], options: { filesPane?: Pane; activate?: boolea
   });
   const state = { threads, activeThreadId: null as string | null };
   const api = Function(
-    'state', 'filesPanes', 'filesPaneKey', 'activeWorkspaceRoot', 'activateProjectWorktree',
+    'state', 'filesPanes', 'paneTogglesInFlight', 'filesPaneKey', 'activeWorkspaceRoot', 'activateProjectWorktree',
     'hideThread', 'hideFilesPane', 'reopenThreads', 'reopenFilesPane', 'focusThread',
     `"use strict";
     ${functionSource('projectBranchPanes')}
     ${functionSource('projectPaneCounts')}
     ${functionSource('toggleProjectPanes')}
+    ${functionSource('toggleProjectBranchPanes')}
     return { projectPaneCounts: projectPaneCounts, toggleProjectPanes: toggleProjectPanes };`,
   )(
     state,
     filesPanes,
+    new Set(),
     (projectId: string, root: string) => `${projectId}:${root}`,
     (candidate: typeof project) => candidate.selectedWorktreePath,
     activateProjectWorktree,
@@ -152,5 +159,34 @@ describe('project row Show / Hide panes', () => {
     );
     await expect(api.toggleProjectPanes(project)).resolves.toBe(0);
     expect(calls).toEqual(['activate']);
+  });
+
+  it('does nothing if bringing the project forward lands on another branch', async () => {
+    const { api, project, calls } = harness(
+      [
+        { id: 'a', projectId: 'p', worktreePath: '/repo/feature' },
+        { id: 'm', projectId: 'p', worktreePath: '/repo' },
+      ],
+      { fallBackTo: '/repo' },
+    );
+    await expect(api.toggleProjectPanes(project)).resolves.toBe(0);
+    expect(calls).toEqual(['activate']);
+  });
+
+  it('ignores a second press while the first is still running', async () => {
+    let finish!: () => void;
+    const activation = new Promise<void>((resolve) => { finish = resolve; });
+    const { api, project, calls } = harness(
+      [{ id: 'a', projectId: 'p', worktreePath: '/repo/feature' }],
+      { activation },
+    );
+    const first = api.toggleProjectPanes(project);
+    await expect(api.toggleProjectPanes(project)).resolves.toBe(0);
+    finish();
+    await expect(first).resolves.toBe(1);
+    expect(calls).toEqual(['activate', 'hide a']);
+    // Once it finishes, the next press works again.
+    await expect(api.toggleProjectPanes(project)).resolves.toBe(1);
+    expect(calls).toEqual(['activate', 'hide a', 'activate', 'show a']);
   });
 });

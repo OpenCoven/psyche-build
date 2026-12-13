@@ -1403,6 +1403,9 @@
   };
   var paneLayouts = new Map();
   var filesPanes = new Map();
+  // Projects whose Show / Hide is still running, so a double click can't
+  // hide everything and then show it all again.
+  var paneTogglesInFlight = new Set();
   var imageDropScaleFactor = 1;
   var imageDropTarget = null;
   var covenEnsureFlights = new Map();
@@ -7670,12 +7673,26 @@
   }
 
   async function toggleProjectPanes(project) {
+    if (paneTogglesInFlight.has(project.id)) return 0;
+    paneTogglesInFlight.add(project.id);
+    try {
+      return await toggleProjectBranchPanes(project);
+    } finally {
+      paneTogglesInFlight.delete(project.id);
+    }
+  }
+
+  async function toggleProjectBranchPanes(project) {
     var worktreePath = activeWorkspaceRoot(project);
     // Both directions bring the project forward first: hiding panes on a
     // project you can't see would change nothing visible, and the Git pane's
     // shared surface belongs to whichever project is active.
     if (!(await activateProjectWorktree(project, worktreePath))) return 0;
-    var panes = projectBranchPanes(project).panes;
+    // Activation can refresh the worktrees and fall back to another branch;
+    // then the press no longer means what its label said, so do nothing.
+    var branch = projectBranchPanes(project);
+    if (branch.worktreePath !== worktreePath) return 0;
+    var panes = branch.panes;
     var filesPane = panes.find(function (pane) { return pane.kind === "files"; });
     var threads = panes.filter(function (pane) { return pane !== filesPane; });
     if (panes.some(function (pane) { return pane.hidden; })) {
