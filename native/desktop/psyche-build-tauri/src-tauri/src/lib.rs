@@ -94,7 +94,9 @@ mod workspace_contract;
 // `coven_sessions` reaches `verified_worktree_root` as `super::…`, so it is
 // re-exported rather than merely imported.
 pub(crate) use git_control::verified_worktree_root;
-use git_control::{git_diff, git_log, git_status, git_worktrees};
+
+// The Git commands run off the main thread; see `git_control::commands`.
+use git_control::commands::{git_diff, git_log, git_status, git_worktrees};
 
 use pty_cwd::{open_pty_cwd, OpenedPtyCwd};
 // `trusted_coven_executable_with` is re-exported rather than merely imported:

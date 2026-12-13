@@ -3047,7 +3047,6 @@ fn parse_git_worktrees(raw: &str) -> Vec<GitWorktree> {
         .collect()
 }
 
-#[tauri::command]
 pub(crate) fn git_worktrees(root: String) -> Result<Vec<GitWorktree>, String> {
     let root = canonical_project_root(&root)?.to_string_lossy().to_string();
     let policy = Arc::new(GitInspectionPolicy::new(&root)?);
@@ -3068,6 +3067,52 @@ pub(crate) fn git_worktrees(root: String) -> Result<Vec<GitWorktree>, String> {
         }
     }
     Ok(worktrees)
+}
+
+/// The Git commands the desktop registers. A synchronous Tauri command runs on
+/// the main thread, so while it works the window cannot draw or take input:
+/// `git_worktrees` checks every worktree in turn and held the window for
+/// minutes on a repository with fifty of them. These run the same blocking
+/// bodies above on a worker thread instead, and the tests call those bodies
+/// directly.
+pub(crate) mod commands {
+    use super::{GitCommit, GitDiffResult, GitStatus, GitWorktree};
+
+    async fn off_main_thread<T: Send + 'static>(
+        work: impl FnOnce() -> Result<T, String> + Send + 'static,
+    ) -> Result<T, String> {
+        tauri::async_runtime::spawn_blocking(work)
+            .await
+            .map_err(|error| format!("git command stopped: {error}"))?
+    }
+
+    #[tauri::command]
+    pub(crate) async fn git_worktrees(root: String) -> Result<Vec<GitWorktree>, String> {
+        off_main_thread(move || super::git_worktrees(root)).await
+    }
+
+    #[tauri::command]
+    pub(crate) async fn git_status(root: String) -> Result<GitStatus, String> {
+        off_main_thread(move || super::git_status(root)).await
+    }
+
+    #[tauri::command]
+    pub(crate) async fn git_diff(
+        root: String,
+        path: Option<String>,
+        staged: Option<bool>,
+        context: Option<u32>,
+    ) -> Result<GitDiffResult, String> {
+        off_main_thread(move || super::git_diff(root, path, staged, context)).await
+    }
+
+    #[tauri::command]
+    pub(crate) async fn git_log(
+        root: String,
+        limit: Option<u32>,
+    ) -> Result<Vec<GitCommit>, String> {
+        off_main_thread(move || super::git_log(root, limit)).await
+    }
 }
 
 /// git@github.com:owner/repo.git and https://github.com/owner/repo.git both
@@ -3111,7 +3156,6 @@ pub struct GitStatus {
     pub web_url: Option<String>,
 }
 
-#[tauri::command]
 pub(crate) fn git_status(root: String) -> Result<GitStatus, String> {
     let root = canonical_project_root(&root)?.to_string_lossy().to_string();
     let inside =
@@ -3262,7 +3306,6 @@ fn bounded_diff(text: String) -> GitDiffResult {
 /// Upper bound on `-U` context lines a caller may request.
 const MAX_DIFF_CONTEXT: u32 = 2000;
 
-#[tauri::command]
 pub(crate) fn git_diff(
     root: String,
     path: Option<String>,
@@ -3328,7 +3371,6 @@ pub struct GitCommit {
     pub relative: String,
 }
 
-#[tauri::command]
 pub(crate) fn git_log(root: String, limit: Option<u32>) -> Result<Vec<GitCommit>, String> {
     let root = canonical_project_root(&root)?.to_string_lossy().to_string();
     let n = limit.unwrap_or(30).clamp(1, 200).to_string();

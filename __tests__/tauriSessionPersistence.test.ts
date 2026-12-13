@@ -2126,6 +2126,7 @@ describe('Tauri workspace persistence model', () => {
       };
       const refresh = compileFunction<(project: object) => Promise<unknown>>(functionSource('refreshProjectWorktrees'), {
         state, activeWorkspaceRoot: () => '/repo', refreshSidebar: vi.fn(), refreshCovenSessions: vi.fn(),
+        worktreeRefreshGenerations: new Map(),
         invoke: async () => { throw new Error('transient git failure'); },
         assignSelectedWorktreePath: vi.fn(), mergeWorktreePresentationState: compileFunction(functionSource('mergeWorktreePresentationState')),
       });
