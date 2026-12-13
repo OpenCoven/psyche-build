@@ -706,11 +706,6 @@ function commitPreparedPtyStart(
 }
 
 function markPtyExitedState(state: PtyClientState, nativeGeneration?: number): boolean {
-  // New output can arrive before the attach response identifies its client.
-  // An older exit must not discard that output or cancel the newer attach.
-  const bufferedGeneration = state.startQuarantine?.batches[0]?.nativeGeneration;
-  if (bufferedGeneration != null &&
-      (nativeGeneration === undefined || nativeGeneration < bufferedGeneration)) return false;
   if (nativeGeneration !== undefined) {
     if (!isNativeGeneration(nativeGeneration)) return false;
     if (state.nativeGeneration !== null) {
@@ -864,6 +859,11 @@ function createClientState(options: PtyClientOptions): PtyClientState {
     },
     markPtyExited(nativeGeneration) {
       if (state.disposed) return false;
+      // New output can arrive before the attach response identifies its client.
+      // An older exit must not discard that output or cancel the newer attach.
+      const bufferedGeneration = state.startQuarantine?.batches[0]?.nativeGeneration;
+      if (bufferedGeneration != null &&
+          (nativeGeneration === undefined || nativeGeneration < bufferedGeneration)) return false;
       return markPtyExitedState(state, nativeGeneration);
     },
     stopPtyDelivery() {

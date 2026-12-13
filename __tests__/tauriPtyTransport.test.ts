@@ -838,6 +838,23 @@ describe('typed frontend PTY batch consumer', () => {
     expect(routePtyBatch(batch(threadId, 2, [4], { generation: 42 }))).toBe(true);
   });
 
+  test('explicit delivery stop discards buffered output even before the start response', async () => {
+    const threadId = 'stopped-during-start';
+    runtimeThreadIds.add(threadId);
+    const invoke = vi.fn(async (_command: string, _args: Record<string, unknown>) => undefined);
+    const write = vi.fn((_bytes: Uint8Array, done: () => void) => done());
+    const client = createPtyClient({ threadId, invoke, write });
+    const attempt = client.prepareForPtyStart();
+    expect(routePtyBatch(batch(threadId, 1, [20], { generation: 42 }))).toBe(true);
+    expect(client.markPtyExited(41)).toBe(false);
+    expect(client.markPtyExited()).toBe(false);
+    client.stopPtyDelivery();
+    await expect(client.markPtyStarted(attempt, 42)).resolves.toBe(false);
+    await flushAsyncWork();
+    expect(write).not.toHaveBeenCalled();
+    expect(invoke).not.toHaveBeenCalledWith('pty_ack', expect.anything());
+  });
+
   test('a replaced attach cannot consume the retry’s first output or its acknowledgements', async () => {
     const threadId = 'thread-retried-attach';
     runtimeThreadIds.add(threadId);
