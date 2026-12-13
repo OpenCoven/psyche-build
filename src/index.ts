@@ -426,7 +426,14 @@ class Psyche {
       } else {
         // Expected - session doesn't exist, create new one
         // Create new session first
-        execSync(`tmux new-session -d -s ${this.sessionName}`, { stdio: 'inherit' });
+        const newSessionResult = spawnSync(
+          'tmux',
+          ['new-session', '-d', '-s', this.sessionName],
+          { stdio: 'inherit' },
+        );
+        if (newSessionResult.status !== 0) {
+          throw new Error('Failed to create tmux session');
+        }
         ensureTmuxRuntimeCompatibility(this.sessionName);
         // Batch all session configuration commands into a single tmux call for faster startup
         // This reduces 5 process spawns to 1, significantly improving startup time
