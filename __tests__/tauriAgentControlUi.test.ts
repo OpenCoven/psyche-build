@@ -827,7 +827,29 @@ describe('agent control operator model', () => {
     expect(focus).toHaveBeenCalledOnce();
   });
 
-  it('wires a persistent titlebar button, modal drawer, typed operator calls, and resource badges', async () => {
+  it('announces new waiting requests once, since the composer hides their count', async () => {
+    const main = await readFile('native/desktop/psyche-build-tauri/web/main.js', 'utf8');
+    const toast = vi.fn();
+    const announce = Function(
+      'toast', 'agentControlAnnouncedCounts',
+      `"use strict"; return (${extractFunction(main, 'announceAgentControlRequests')});`,
+    )(toast, new Map()) as (root: string, count: number) => void;
+
+    announce('/a', 0);
+    expect(toast).not.toHaveBeenCalled();
+    announce('/a', 1);
+    announce('/a', 1);
+    expect(toast).toHaveBeenCalledOnce();
+    expect(toast.mock.calls[0]![0]).toBe('1 agent request is waiting — ⌘⇧K, then Agent control');
+    announce('/b', 0);
+    announce('/a', 1);
+    expect(toast).toHaveBeenCalledOnce();
+    announce('/a', 0);
+    announce('/a', 2);
+    expect(toast).toHaveBeenCalledTimes(2);
+  });
+
+  it('wires a composer button and command, modal drawer, typed operator calls, and resource badges', async () => {
     const [html, styles, main, entry] = await Promise.all([
       readFile('native/desktop/psyche-build-tauri/web/index.html', 'utf8'),
       readFile('native/desktop/psyche-build-tauri/web/styles.css', 'utf8'),
@@ -835,7 +857,10 @@ describe('agent control operator model', () => {
       readFile('native/desktop/psyche-build-tauri/web/control/control-entry.js', 'utf8'),
     ]);
 
-    expect(html).toContain('id="agent-control-toggle"');
+    const composer = html.slice(html.indexOf('id="composer"'), html.indexOf('</footer>'));
+    expect(composer).toContain('id="agent-control-toggle"');
+    expect(composer).toContain('id="agent-control-count"');
+    expect(main).toMatch(/cmd: "\/agent-control",[\s\S]{0,120}run: runAgentControlCommand,/);
     expect(html).toMatch(/id="agent-control-drawer"[\s\S]*role="dialog"[\s\S]*aria-modal="true"/);
     expect(styles).toContain('.agent-control-badge');
     expect(main).toContain('invoke("control_state"');

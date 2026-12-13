@@ -1010,9 +1010,8 @@ describe('tauri status controller', () => {
     }));
 
     expect(withFailure?.labels.tasks).toBe('2 Run  1 Wait  1 Fail');
-    expect(
-      elements.metrics.querySelector('[data-metric="tasks"]')?.querySelector('.status-metric-value')?.textContent,
-    ).toBe('2 Run  1 Wait  1 Fail');
+    // Even a failure keeps Tasks out of the footer; the sidebar shows it.
+    expect(elements.metrics.querySelector('[data-metric="tasks"]')).toBeNull();
 
     const withoutFailure = controller.render(buildSample({
       summary: {
@@ -1033,6 +1032,35 @@ describe('tauri status controller', () => {
     expect(withoutFailure?.labels.tasks).toBe('1 Run  0 Wait');
     expect(withoutFailure?.labels.tasks).not.toContain('Block');
     expect(withoutFailure?.labels.tasks).not.toContain('Fail');
+  });
+
+  it('leaves agents, shells and tasks to the More menu even when pinned or failing', () => {
+    const { controller, elements } = createHarness({ hidden: true, barWidth: 2_000 });
+    const rendered = controller.render(buildSample({
+      summary: {
+        agents: [{ id: 'a', name: 'A', status: 'waiting', threadId: 'a' }],
+        tasks: [{ id: 't', name: 'T', status: 'failed', threadId: 't' }],
+        counts: { agents: 1, shells: 1, running: 0, waiting: 1, failed: 1 },
+      },
+    }));
+    for (const id of ['agents', 'shells', 'tasks']) {
+      expect(elements.metrics.querySelector(`[data-metric="${id}"]`)).toBeNull();
+      expect(rendered?.overflowed).not.toContain(id);
+    }
+
+    controller.start();
+    elements.more.dispatch('click');
+    for (const id of ['agents', 'shells', 'tasks']) {
+      // Still readable and openable, with no switch for a place it cannot take.
+      expect(elements.moreMenu.querySelector(`[data-focus-key="more-open:${id}"]`)).not.toBeNull();
+      expect(elements.moreMenu.querySelector(`[data-focus-key="more-show:${id}"]`)).toBeNull();
+    }
+    expect(elements.moreMenu.querySelector('[data-focus-key="more-show:performance"]')).not.toBeNull();
+
+    elements.moreMenu.querySelector('[data-focus-key="more-open:tasks"]')?.dispatch('click');
+    expect(elements.detail.hidden).toBe(false);
+    expect(elements.pin.hidden).toBe(true);
+    controller.stop();
   });
 
   it('shows overflow rows with live compact values and marks unavailable metrics without fabricating zeros', () => {
@@ -1071,7 +1099,7 @@ describe('tauri status controller', () => {
     );
     expect(hiddenTasksOpen?.title).toBeTruthy();
     expect(
-      hiddenByWidth.elements.moreMenu.querySelector('[data-focus-key="more-open:tasks"]')
+      hiddenByWidth.elements.moreMenu.querySelector('[data-focus-key="more-open:performance"]')
         ?.parentElement?.querySelector('.status-more-meta')?.textContent,
     ).toContain('hidden by width');
 
@@ -1171,7 +1199,7 @@ describe('tauri status controller', () => {
     expect(connectionRow?.querySelector('.status-more-meta')).toBeNull();
     expect(
       elements.moreMenu
-        .querySelector('[data-focus-key="more-open:tasks"]')
+        .querySelector('[data-focus-key="more-open:performance"]')
         ?.parentElement?.querySelector('.status-more-meta')?.textContent,
     ).toContain('hidden by width');
   });
@@ -1253,7 +1281,7 @@ describe('tauri status controller', () => {
     expect(activityLater?.disabled).toBe(true);
   });
 
-  it('moves focus into the detail panel from More and restores it to More for overflowed metrics', () => {
+  it('moves focus into the detail panel from More and restores it to More for metrics the footer leaves out', () => {
     const { controller, doc, elements } = createHarness({
       hidden: true,
       barWidth: 300,
@@ -1283,7 +1311,7 @@ describe('tauri status controller', () => {
     }));
     controller.start();
 
-    expect(controller.render()?.overflowed).toContain('tasks');
+    expect(controller.render()?.overflowed).not.toContain('tasks');
     expect(elements.metrics.querySelector('[data-metric="tasks"]')).toBeNull();
 
     elements.more.dispatch('click');

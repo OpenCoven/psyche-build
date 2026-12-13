@@ -283,6 +283,12 @@ pub fn configure_window(app: &tauri::App) -> Result<(), String> {
     target::configure_window(app)
 }
 
+/// Must run on the main thread. A no-op where the app draws no window controls
+/// over its own content.
+pub fn set_window_controls_visible(window: &tauri::Window, visible: bool) -> Result<(), String> {
+    target::set_window_controls_visible(window, visible)
+}
+
 fn split_and_deduplicate_paths(path: &OsStr) -> Vec<PathBuf> {
     let mut parts = Vec::new();
     for part in std::env::split_paths(path) {

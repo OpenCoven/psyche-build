@@ -164,6 +164,33 @@ describe('theme tokens', () => {
     expect(sidebarRow).toMatch(/align-self: stretch;/);
   });
 
+  it('keeps the title bar close to the traffic lights it holds', () => {
+    const theme = stylesCss.slice(stylesCss.lastIndexOf(':root[data-theme="coven"] {'));
+    const height = Number(theme.match(/--titlebar-h: (\d+)px;/)![1]);
+    const gap = Number(theme.match(/--inset-gap: (\d+)px;/)![1]);
+    expect(height).toBe(42);
+    // The header band still clears its 28px controls on both sides.
+    expect(height - gap).toBeGreaterThanOrEqual(28 + 2 * 2);
+
+    // AppKit places the lights; the config centres them on the title row's band.
+    const mac = JSON.parse(readFileSync(
+      'native/desktop/psyche-build-tauri/src-tauri/tauri.macos.conf.json', 'utf8',
+    ));
+    expect(mac.app.windows[0].trafficLightPosition).toEqual({ x: 14, y: expect.any(Number) });
+  });
+
+  it('puts the sidebar toggle beside the traffic lights, and in the header once they go', () => {
+    const shell = stylesCss.slice(stylesCss.lastIndexOf('/* -------- Sidebar toggle'));
+    const rule = (selector: string) => shell.slice(shell.indexOf(`\n${selector} {`)).split('}')[0];
+    expect(rule('.titlebar-sidebar-toggle')).toMatch(/grid-column: 1;/);
+    expect(rule('.titlebar-sidebar-toggle')).toMatch(/margin-left: calc\(var\(--titlebar-pad-l\) \+ 5px\);/);
+    expect(rule('.app[data-sidebar="collapsed"] .titlebar-sidebar-toggle')).toMatch(/grid-column: 2;/);
+    // The collapsed header keeps its title clear of the toggle.
+    expect(rule('.app[data-sidebar="collapsed"] .titlebar-workspace')).toMatch(/padding-left: 44px;/);
+    // Centred, so the branch chip cannot push the project name off the line.
+    expect(shell).toMatch(/\n\.titlebar-title \{[^}]*align-items: center;/);
+  });
+
   it('frames the workspace as one raised inset card beside a canvas sidebar', () => {
     const card = ruleBlock('.app::before') ?? '';
     expect(card).toMatch(/grid-column:\s*2;/);
@@ -194,7 +221,7 @@ describe('theme tokens', () => {
     }
   });
 
-  it('lays the collapsed card flush against the window edge with its toggle at the far left', () => {
+  it('keeps the rim around the card the same width on every side, sidebar open or collapsed', () => {
     const shell = stylesCss.slice(stylesCss.lastIndexOf('/* -------- Grid: sidebar | inset card'));
     const block = (selector: string) => {
       const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -203,11 +230,13 @@ describe('theme tokens', () => {
     // The sidebar column closes to nothing, and the brand cell goes with it.
     expect(block('.app[data-sidebar="collapsed"]')).toMatch(/grid-template-columns:\s*0 minmax\(0, 1fr\);/);
     expect(block('.app[data-sidebar="collapsed"] > .titlebar > .titlebar-sidebar')).toMatch(/display:\s*none;/);
-    // The card loses its left gap, border and corners rather than floating 1px in.
+    const gap = 'var\\(--inset-gap\\)';
+    expect(ruleBlock('.app::before')).toMatch(new RegExp(`margin:\\s*${gap} ${gap} ${gap} 0;`));
+    // Collapsed, no sidebar stands at the left, so the rim closes there too and
+    // the card keeps its border and rounded corners.
     const card = block('.app[data-sidebar="collapsed"]::before');
-    expect(card).toMatch(/border-left-width:\s*0;/);
-    expect(card).toMatch(/border-top-left-radius:\s*0;/);
-    expect(card).toMatch(/border-bottom-left-radius:\s*0;/);
+    expect(card).toMatch(/margin-left:\s*var\(--inset-gap\);/);
+    expect(shell).not.toMatch(/border(-top|-bottom)?-left-(width|radius):\s*0;/);
     const rows = [
       '.app[data-sidebar="collapsed"] > .titlebar > .titlebar-workspace',
       '.app[data-sidebar="collapsed"] > .workbench > .detail',
@@ -215,13 +244,8 @@ describe('theme tokens', () => {
       '.app[data-sidebar="collapsed"] > .update-banner',
       '.app[data-sidebar="collapsed"] > .footer-stack',
     ];
-    expect(shell).toContain(`${rows.join(',\n')} {\n  margin-left: 0;\n}`);
-    const header = block('.app[data-sidebar="collapsed"] .titlebar-workspace');
-    expect(header).toMatch(/padding-left:\s*0;/);
-    expect(header).toMatch(/border-top-left-radius:\s*0;/);
-    expect(block('.app[data-sidebar="collapsed"] > .footer-stack > .status-bar')).toMatch(
-      /border-bottom-left-radius:\s*0;/,
-    );
+    // Content sits just inside the card's 1px border.
+    expect(shell).toContain(`${rows.join(',\n')} {\n  margin-left: calc(var(--inset-gap) + 1px);\n}`);
   });
 
   it('titles the workspace header with the active project and its branch', () => {

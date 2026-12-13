@@ -239,17 +239,17 @@ describe('desktop collection virtualization', () => {
 
   it('restores focus after scroll only when the stable row remains mounted', () => {
     expect(mainJs).toContain('restoreFocusKey: sessionScrollFocusKey');
-    expect(mainJs).toContain('restoreProjectFilesId: sessionScrollProjectFilesId');
+    expect(mainJs).toContain('restoreProjectPanesId: sessionScrollProjectPanesId');
     expect(mainJs).toContain('restoreFocusKey: fileScrollFocusKey');
     expect(mainJs).toContain('var requestedRestoreKey = options && options.restoreFocusKey');
-    expect(mainJs).toContain('var requestedProjectFilesId = options && options.restoreProjectFilesId');
+    expect(mainJs).toContain('var requestedProjectPanesId = options && options.restoreProjectPanesId');
     expect(mainJs).toContain('var restoreFileFocusKey = options && options.restoreFocusKey');
-    expect(mainJs).toContain('var replacementProjectFilesButton = !requestedRestoreKey && activeProjectFilesId');
+    expect(mainJs).toContain('var replacementProjectPanesButton = !requestedRestoreKey && activeProjectPanesId');
     expect(mainJs).toContain(
-      'if (!replacementProjectFilesButton &&\n' +
+      'if (!replacementProjectPanesButton &&\n' +
       '          shouldRestoreTreeFocus && (!requestedRestoreKey || requestedFocusItem)) {',
     );
-    expect(mainJs).toContain('if (replacementProjectFilesButton) replacementProjectFilesButton.focus();');
+    expect(mainJs).toContain('if (replacementProjectPanesButton) replacementProjectPanesButton.focus();');
   });
 
   it('maps session scroll coordinates through measured category structure', () => {

@@ -32,14 +32,14 @@ const FAILURE_DISCONNECTED_WINDOW_MS = 30_000;
 const FAILURE_DISCONNECTED_COUNT = 5;
 const DEFAULT_NATIVE_POLL_TIMEOUT_MS = 10_000;
 const STOP_POLL_SENTINEL = Symbol('status-controller-stop-poll');
+// Counts of what the sidebar already lists. They stay in the More menu, with
+// their detail panels, and never take a place in the footer itself.
+const MENU_ONLY_METRICS = new Set(['agents', 'shells', 'tasks']);
 const METRIC_WIDTH_FALLBACKS = Object.freeze({
-  connection: 116,
-  agents: 62,
-  shells: 62,
-  tasks: 128,
-  performance: 72,
-  fps: 56,
-  activity: 82,
+  connection: 140,
+  performance: 108,
+  fps: 64,
+  activity: 112,
 });
 const PANEL_TITLES = Object.freeze({
   connection: 'Connection',
@@ -1345,16 +1345,20 @@ function renderMoreMenuState({
     checkbox.dataset.metric = id;
     checkbox.dataset.moreAction = 'toggle-visible';
     checkbox.setAttribute('aria-label', `Show ${METRICS[id].label}`);
-    toggle.append(
-      checkbox,
-      appendTextCell(doc, 'status-more-toggle-label', 'Visible'),
-    );
-    toggle.querySelector('.status-more-toggle-label')?.setAttribute('aria-hidden', 'true');
+    // The label stays either way to hold the row's column; a menu-only metric
+    // has no footer place to show or hide.
+    if (!MENU_ONLY_METRICS.has(id)) {
+      toggle.append(
+        checkbox,
+        appendTextCell(doc, 'status-more-toggle-label', 'Visible'),
+      );
+      toggle.querySelector('.status-more-toggle-label')?.setAttribute('aria-hidden', 'true');
+    }
 
     const badges = [];
     if (!availableMetrics.has(id)) badges.push('unavailable');
     if (overflowed.includes(id)) badges.push('hidden by width');
-    if (preferences.pinned.includes(id)) badges.push('pinned');
+    if (preferences.pinned.includes(id) && !MENU_ONLY_METRICS.has(id)) badges.push('pinned');
 
     const controls = doc.createElement('div');
     controls.className = 'status-more-controls';
@@ -1919,12 +1923,16 @@ export function createStatusController(options = {}) {
       availableMetrics.add('fps');
     }
 
-    const visiblePreference = preferencesState.value.visible.filter((id) => availableMetrics.has(id));
-    const pinnedPreference = preferencesState.value.pinned.filter((id) => availableMetrics.has(id));
+    const footerMetrics = new Set([...availableMetrics].filter((id) => !MENU_ONLY_METRICS.has(id)));
+    const footerSeverity = Object.fromEntries(
+      Object.entries(currentMetricSeverity).filter(([id]) => footerMetrics.has(id)),
+    );
+    const visiblePreference = preferencesState.value.visible.filter((id) => footerMetrics.has(id));
+    const pinnedPreference = preferencesState.value.pinned.filter((id) => footerMetrics.has(id));
     const order = preferencesState.value.order;
 
     const buttonRecords = new Map();
-    for (const id of availableMetrics) {
+    for (const id of footerMetrics) {
       const record = createMetricNode(doc, metricNodeCache, id);
       applyButtonState(
         doc,
@@ -1949,12 +1957,12 @@ export function createStatusController(options = {}) {
       order,
       visible: visiblePreference,
       pinned: pinnedPreference,
-      severity: currentMetricSeverity,
+      severity: footerSeverity,
       widths,
       availableWidth,
       fixedWidth,
-    }).filter((id) => availableMetrics.has(id));
-    const overflowed = metricCandidates(preferencesState.value, currentMetricSeverity, availableMetrics)
+    }).filter((id) => footerMetrics.has(id));
+    const overflowed = metricCandidates(preferencesState.value, footerSeverity, footerMetrics)
       .filter((id) => !visibleMetrics.includes(id));
 
     resetNode(elements.metrics);
@@ -1982,7 +1990,8 @@ export function createStatusController(options = {}) {
     elements.detailTitle.textContent = panelId == null
       ? 'Workspace metrics'
       : PANEL_TITLES[panelId] ?? 'Workspace metrics';
-    elements.pin.disabled = activeTriggerMetric == null;
+    elements.pin.hidden = MENU_ONLY_METRICS.has(activeTriggerMetric);
+    elements.pin.disabled = activeTriggerMetric == null || elements.pin.hidden;
     const pinned = activeTriggerMetric != null && preferencesState.value.pinned.includes(activeTriggerMetric);
     elements.pin.textContent = pinned ? 'Unpin metric' : 'Pin metric';
     elements.pin.setAttribute('aria-pressed', pinned ? 'true' : 'false');

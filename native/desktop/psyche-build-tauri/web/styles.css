@@ -69,7 +69,7 @@
 
   /* Geometry */
   --titlebar-h: 44px;
-  --titlebar-pad-l: 78px;   /* leaves room for traffic lights */
+  --titlebar-pad-l: 74px;   /* right edge of the traffic lights */
   --rail-w: 44px;
   --sidebar-w: 276px;
   --sidebar-min: 220px;
@@ -270,28 +270,6 @@ kbd {
   min-height: 24px;
   padding: 0 4px 0 10px;
   border-bottom: 1px solid var(--border);
-}
-.sidebar-back-button {
-  flex: none;
-  height: 24px;
-  padding: 0 8px;
-  border: 1px solid transparent;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--muted);
-  font: inherit;
-  font-size: 12px;
-  line-height: 1;
-  white-space: nowrap;
-}
-.sidebar-back-button:hover {
-  background: var(--surface-2);
-  color: var(--text);
-}
-.sidebar-back-button:focus-visible {
-  outline: none;
-  border-color: var(--accent-line);
-  box-shadow: 0 0 0 2px var(--accent-soft);
 }
 .sidebar-subbar .panel-crumb { flex: 1 1 auto; min-width: 0; }
 .sidebar-files .file-tree { flex: 1 1 auto; }
@@ -887,8 +865,6 @@ kbd {
   -webkit-app-region: drag;
   user-select: none;
 }
-.agent-control-toggle,
-.gpu-diagnostics-toggle { white-space: nowrap; }
 .agent-control-toggle span {
   display: inline-grid;
   place-items: center;
@@ -1015,10 +991,7 @@ kbd {
   grid-template-columns: 0 minmax(0, 1fr);
 }
 .app[data-sidebar="collapsed"] .titlebar-sidebar { display: none; }
-/* The native title bar holds the traffic lights, so nothing here clears them. */
-.app[data-sidebar="collapsed"] .titlebar-workspace {
-  padding-left: 0;
-}
+/* Collapsed, the window hides its traffic lights, so the header needs no room for them. */
 .titlebar-sidebar,
 .titlebar-workspace {
   min-width: 0;
@@ -1044,44 +1017,9 @@ kbd {
 }
 .traffic-gutter {
   flex: none;
-  width: calc(var(--titlebar-pad-l) - 24px);
+  width: var(--titlebar-pad-l);
   height: 1px;
   -webkit-app-region: drag;
-}
-.titlebar-brand {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  min-width: 0;
-  color: var(--text);
-  font-size: 13px;
-  font-weight: 650;
-  letter-spacing: -0.01em;
-}
-.titlebar-brand-icon {
-  position: relative;
-  display: grid;
-  width: 24px;
-  height: 24px;
-  place-items: center;
-  overflow: hidden;
-  border-radius: 7px;
-  background: #050505;
-  pointer-events: none;
-}
-.titlebar-brand-fallback { color: var(--text); font-size: 10px; font-weight: 800; }
-.titlebar-brand-mark {
-  position: absolute;
-  inset: 3px;
-  width: 18px;
-  height: 18px;
-  object-fit: contain;
-}
-.titlebar-brand-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  pointer-events: none;
 }
 .titlebar-sidebar-toggle {
   position: relative;
@@ -1104,7 +1042,6 @@ kbd {
   left: auto;
   transform: none;
 }
-.app[data-sidebar="collapsed"] .titlebar-brand { display: none; }
 .titlebar-sidebar-toggle:hover,
 .titlebar-sidebar-toggle:focus-visible {
   color: var(--text);
@@ -2203,6 +2140,12 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
   justify-content: center;
 }
 .composer-btn svg { display: block; }
+.composer-btn.agent-control-toggle {
+  width: auto;
+  padding-inline: 9px;
+  font-size: 11px;
+  white-space: nowrap;
+}
 .composer-btn:hover { color: var(--text); border-color: var(--accent-line); }
 .composer-btn.listening {
   width: auto;
@@ -2467,35 +2410,26 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
   border-color: var(--error);
 }
 
+/* Each width fits its longest reading: "Disconnected", "100% 1.2G", "240",
+   "1234 l/s". A clipped number reads as a different number. */
 .status-metric[data-metric="connection"] {
-  flex: 0 0 116px;
-  min-width: 116px;
-}
-
-.status-metric[data-metric="agents"],
-.status-metric[data-metric="shells"] {
-  flex: 0 0 62px;
-  min-width: 62px;
-}
-
-.status-metric[data-metric="tasks"] {
-  flex: 0 0 128px;
-  min-width: 128px;
+  flex: 0 0 140px;
+  min-width: 140px;
 }
 
 .status-metric[data-metric="performance"] {
-  flex: 0 0 72px;
-  min-width: 72px;
+  flex: 0 0 108px;
+  min-width: 108px;
 }
 
 .status-metric[data-metric="fps"] {
-  flex: 0 0 56px;
-  min-width: 56px;
+  flex: 0 0 64px;
+  min-width: 64px;
 }
 
 .status-metric[data-metric="activity"] {
-  flex: 0 0 82px;
-  min-width: 82px;
+  flex: 0 0 112px;
+  min-width: 112px;
 }
 
 .status-bar-trailing {
@@ -2919,19 +2853,6 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
   .status-metric[data-metric="performance"]:not([data-severity="warn"]):not([data-severity="danger"]),
   .status-metric[data-metric="fps"]:not([data-severity="warn"]):not([data-severity="danger"]),
   .status-metric[data-metric="activity"]:not([data-severity="warn"]):not([data-severity="danger"]) {
-    display: none;
-  }
-}
-
-@media (max-width: 620px) {
-  .status-metric[data-metric="shells"]:not([data-severity="warn"]):not([data-severity="danger"]),
-  .status-metric[data-metric="tasks"]:not([data-severity="warn"]):not([data-severity="danger"]) {
-    display: none;
-  }
-}
-
-@media (max-width: 540px) {
-  .status-metric[data-metric="agents"]:not([data-severity="warn"]):not([data-severity="danger"]) {
     display: none;
   }
 }
@@ -3774,8 +3695,7 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
 /* -------- Native/window + hierarchy polish -------- */
 .titlebar,
 .titlebar-sidebar,
-.titlebar-workspace,
-.titlebar-brand {
+.titlebar-workspace {
   -webkit-app-region: drag;
 }
 .titlebar button,
@@ -3896,14 +3816,6 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
   width: 30px;
   height: 28px;
   border-radius: 8px;
-}
-.chrome-btn.agent-control-toggle {
-  width: auto;
-  padding-inline: 9px;
-}
-.chrome-btn.gpu-diagnostics-toggle {
-  width: auto;
-  padding-inline: 9px;
 }
 
 .browser-bar {
@@ -4784,7 +4696,7 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
   color: rgb(var(--project-accent-rgb) / 0.84);
 }
 
-.session-project-files {
+.session-project-panes {
   flex: none;
   padding: 3px 6px;
   border: 1px solid var(--border);
@@ -4798,12 +4710,12 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
   text-transform: none;
 }
 
-.session-project-files:hover {
+.session-project-panes:hover {
   background: var(--surface-3);
   color: var(--text);
 }
 
-.session-project-files:focus-visible {
+.session-project-panes:focus-visible {
   outline: none;
   border-color: var(--border-strong);
   box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.08);
@@ -4925,9 +4837,12 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
   --font-editorial: "EB Garamond", "Iowan Old Style", Georgia, serif;
   --font-mono: "JetBrains Mono", "SF Mono", ui-monospace, Menlo, monospace;
 
-  --titlebar-h: 52px;
-  --inset-gap: 8px;
-  --inset-radius: 14px;
+  --titlebar-h: 42px;
+  /* The rim around the card, the same on every side. Narrow enough that the
+     title row stays centred in the short bar. The radius is the macOS window
+     corner's 16px less the rim, so the rim keeps its width round the corners. */
+  --inset-gap: 4px;
+  --inset-radius: 12px;
   --sidebar-surface: rgb(var(--rgb-deep));
   --workspace-surface: rgb(var(--rgb-s1));
   --workspace-radius: 0;
@@ -4973,14 +4888,15 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
 /* The sidebar's top row spans the full titlebar height and closes on the same
    hairline as the workspace header, so one rule runs across the window. Its
    contents sit in the same band as the header's, inset by the card gap, so the
-   wordmark and the workspace title share a line. */
+   lights, the toggle, the switch and the workspace title share a line. */
 .titlebar-sidebar {
   grid-column: 1;
   grid-row: 1;
   align-self: stretch;
   height: var(--titlebar-h);
   margin-top: 0;
-  padding: var(--inset-gap) 10px 0 12px;
+  padding: var(--inset-gap) 0 0;
+  gap: 0;
   border-bottom: 1px solid var(--border);
   background: transparent;
   backdrop-filter: none;
@@ -5027,73 +4943,87 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
 .app > .footer-stack > .status-bar {
   border-radius: 0 0 calc(var(--inset-radius) - 1px) calc(var(--inset-radius) - 1px);
 }
-/* Collapsed, the sidebar takes no room at all: the card meets the window's
-   left edge with square corners, and the toggle sits at its far left. */
+/* Collapsed, the sidebar takes no room at all and the card keeps its whole
+   frame: the left rim matches the other three. */
 .app[data-sidebar="collapsed"] > .titlebar > .titlebar-sidebar { display: none; }
-.app[data-sidebar="collapsed"]::before {
-  border-left-width: 0;
-  border-top-left-radius: 0;
-  border-bottom-left-radius: 0;
-}
+.app[data-sidebar="collapsed"]::before { margin-left: var(--inset-gap); }
 .app[data-sidebar="collapsed"] > .titlebar > .titlebar-workspace,
 .app[data-sidebar="collapsed"] > .workbench > .detail,
 .app[data-sidebar="collapsed"] > .workspace-save-notice,
 .app[data-sidebar="collapsed"] > .update-banner,
 .app[data-sidebar="collapsed"] > .footer-stack {
-  margin-left: 0;
-}
-.app[data-sidebar="collapsed"] .titlebar-workspace {
-  padding-left: 0;
-  border-top-left-radius: 0;
-}
-.app[data-sidebar="collapsed"] > .footer-stack > .status-bar {
-  border-bottom-left-radius: 0;
+  margin-left: calc(var(--inset-gap) + 1px);
 }
 
-/* -------- Brand --------
-   The Coven lockup: the OpenCoven line mark, bare, in a porcelain-to-lavender
-   glaze, beside an Inter 600 wordmark set tight as on opencoven.ai. */
 /* Window chrome is never text: a stray drag or select-all must not paint it. */
 .titlebar-sidebar,
 .titlebar-workspace { -webkit-user-select: none; user-select: none; }
-.titlebar-brand { gap: 9px; }
-.titlebar-brand-icon {
-  width: 22px;
-  height: 22px;
-  overflow: visible;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-}
-.titlebar-brand-icon:has(.titlebar-brand-mark) .titlebar-brand-fallback { visibility: hidden; }
-.titlebar-brand-mark {
-  inset: 0;
-  width: 22px;
-  height: 22px;
-  filter: drop-shadow(0 0 10px rgba(var(--rgb-accent), 0.28));
-}
-.titlebar-brand-name {
-  font-family: var(--font-display);
-  font-size: 16px;
-  font-weight: 600;
-  letter-spacing: -0.015em;
-  color: var(--text);
-}
 
-/* -------- Site header (inside the card) -------- */
+/* -------- Sidebar toggle --------
+   One button in two places. Open, it follows the traffic lights at their own
+   spacing. Collapsed, the lights are gone and it leads the workspace header. */
 .titlebar-sidebar-toggle {
-  width: 28px;
-  height: 28px;
+  --toggle-size: 28px;
+  grid-column: 1;
+  grid-row: 1;
+  justify-self: start;
+  align-self: start;
+  width: var(--toggle-size);
+  height: var(--toggle-size);
+  /* Centred in the band between the rim and the title row's hairline. */
+  margin-top: calc((var(--titlebar-h) + var(--inset-gap) - 1px - var(--toggle-size)) / 2);
+  margin-left: calc(var(--titlebar-pad-l) + 5px);
   border: 0;
   border-radius: 7px;
   background: transparent;
   color: var(--muted);
 }
+.app[data-sidebar="collapsed"] .titlebar-sidebar-toggle {
+  grid-column: 2;
+  margin-left: calc(var(--inset-gap) + 11px);
+}
+.app[data-sidebar="collapsed"] .titlebar-workspace { padding-left: 44px; }
 .titlebar-sidebar-toggle:hover,
 .titlebar-sidebar-toggle:focus-visible {
   background: var(--hover-fill);
   color: var(--text);
 }
+
+/* -------- Sidebar view switch --------
+   Ends on the New Session button's right edge. */
+.sidebar-switch {
+  flex: none;
+  display: flex;
+  gap: 2px;
+  margin-left: auto;
+  margin-right: 10px;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--hover-fill);
+  -webkit-app-region: no-drag;
+}
+.sidebar-switch-item {
+  display: grid;
+  width: 32px;
+  height: 24px;
+  place-items: center;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+}
+.sidebar-switch-item:hover { color: var(--text); }
+.sidebar-switch-item[aria-pressed="true"] {
+  border-color: var(--border-strong);
+  background: rgb(var(--rgb-s3));
+  color: var(--text);
+}
+.sidebar-switch-item:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+
+/* -------- Site header (inside the card) -------- */
+/* Divides the toggle from the title, so it shows only where they meet. */
+.app[data-sidebar="open"] .titlebar-separator { display: none; }
 .titlebar-separator {
   flex: none;
   width: 1px;
@@ -5103,7 +5033,9 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
 }
 .titlebar-title {
   display: inline-flex;
-  align-items: baseline;
+  /* Not baseline: the branch chip's padding would lift the project name off
+     the title row's line. */
+  align-items: center;
   gap: 8px;
   min-width: 0;
   margin: 0;
@@ -5133,15 +5065,6 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
   font-weight: 400;
 }
 .titlebar-title-branch[hidden] { display: none; }
-.titlebar-workspace .chrome-btn {
-  height: 28px;
-  border-radius: 7px;
-  color: var(--text-soft);
-  font-size: 12.5px;
-  font-weight: 500;
-  opacity: 1;
-}
-.titlebar-workspace .chrome-btn:hover { background: var(--hover-fill); color: var(--text); }
 .agent-control-toggle span {
   background: var(--accent);
   color: var(--on-accent);

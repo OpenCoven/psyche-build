@@ -60,17 +60,6 @@
     element.__compositorTransitionCleanup = finish;
   }
 
-  function initializeTitlebarBrandMark() {
-    var mark = document.getElementById("titlebar-brand-mark");
-    if (!mark) return;
-    function removeFailedMark() {
-      mark.remove();
-    }
-    mark.addEventListener("error", removeFailedMark, { once: true });
-    if (mark.complete && mark.naturalWidth === 0) removeFailedMark();
-  }
-  initializeTitlebarBrandMark();
-
   if (typeof window.Terminal !== "function") {
     showBootError("xterm.js did not register a global Terminal constructor.");
     return;
@@ -103,7 +92,7 @@
   var currentWindow = window.__TAURI__.window && window.__TAURI__.window.getCurrentWindow
     ? window.__TAURI__.window.getCurrentWindow()
     : null;
-  var gpuDiagnosticsToggleEl = document.getElementById("gpu-diagnostics-toggle");
+  var gpuDiagnosticsReturnFocusEl = null;
   var gpuDiagnosticsPanelEl = document.getElementById("gpu-diagnostics-panel");
   var gpuDiagnosticsCloseEl = document.getElementById("gpu-diagnostics-close");
   var gpuDiagnosticsStatusEl = document.getElementById("gpu-diagnostics-status");
@@ -395,15 +384,17 @@
   }
 
   function setGpuDiagnosticsOpen(open) {
-    if (!gpuDiagnosticsPanelEl || !gpuDiagnosticsToggleEl) return;
+    if (!gpuDiagnosticsPanelEl || gpuDiagnosticsPanelEl.hidden === !open) return;
     gpuDiagnosticsPanelEl.hidden = !open;
-    gpuDiagnosticsToggleEl.setAttribute("aria-expanded", open ? "true" : "false");
     if (open) {
+      gpuDiagnosticsReturnFocusEl = document.activeElement;
       beginCompositorTransition(gpuDiagnosticsPanelEl);
       renderGpuDiagnostics();
       if (gpuDiagnosticsCloseEl && gpuDiagnosticsCloseEl.focus) gpuDiagnosticsCloseEl.focus();
-    } else if (gpuDiagnosticsToggleEl.focus) {
-      gpuDiagnosticsToggleEl.focus();
+    } else {
+      var returnFocusEl = gpuDiagnosticsReturnFocusEl;
+      gpuDiagnosticsReturnFocusEl = null;
+      if (returnFocusEl && returnFocusEl.focus) returnFocusEl.focus();
     }
   }
 
@@ -527,7 +518,6 @@
       }, 1000);
     }
     console.info("[psyche:graphics]", deterministicGpuDiagnosticsJson(gpuDiagnosticsReport).trim());
-    if (gpuDiagnosticsToggleEl && gpuDiagnosticsReport.debugBuild === true) gpuDiagnosticsToggleEl.hidden = false;
     renderGpuDiagnostics();
   }
 
@@ -1503,6 +1493,7 @@
   var agentControlRefreshFlight = null;
   var agentControlRefreshQueued = false;
   var agentControlUiLifecycle = null;
+  var agentControlAnnouncedCounts = new Map();
 
   function agentControlCommand(project, command) {
     var currentProject = activeProject();
@@ -1558,6 +1549,19 @@
     });
   }
 
+  // The count sits in the composer, which is usually collapsed, so a new
+  // request also has to say that it is waiting.
+  function announceAgentControlRequests(projectRoot, pendingCount) {
+    var announced = agentControlAnnouncedCounts.get(projectRoot) || 0;
+    agentControlAnnouncedCounts.set(projectRoot, pendingCount);
+    if (pendingCount <= announced) return;
+    toast(
+      (pendingCount === 1 ? "1 agent request is" : pendingCount + " agent requests are") +
+        " waiting — ⌘⇧K, then Agent control",
+      8000
+    );
+  }
+
   function renderAgentControl() {
     var content = document.getElementById("agent-control-content");
     var count = document.getElementById("agent-control-count");
@@ -1567,6 +1571,7 @@
       count.textContent = String(model ? model.pendingCount : 0);
       count.hidden = !model || model.pendingCount === 0;
     }
+    if (model) announceAgentControlRequests(project.root, model.pendingCount);
     updateAgentControlBadges(model);
     if (!content || !window.PsycheControl) return;
     if (!model || !project) {
@@ -7633,6 +7638,36 @@
     return reopened;
   }
 
+  // Panes live on one branch's canvas at a time, so the project row's
+  // Show / Hide works on the branch the project shows. Hidden panes keep
+  // their sessions running; Show puts them back on the canvas.
+  function projectPaneCounts(project) {
+    var worktreePath = activeWorkspaceRoot(project);
+    var counts = { hidden: 0, shown: 0 };
+    state.threads.forEach(function (thread) {
+      if (thread.projectId !== project.id || thread.worktreePath !== worktreePath ||
+          thread.closing) return;
+      if (thread.hidden) counts.hidden += 1;
+      else counts.shown += 1;
+    });
+    return counts;
+  }
+
+  async function toggleProjectPanes(project) {
+    var worktreePath = activeWorkspaceRoot(project);
+    if (projectPaneCounts(project).hidden > 0) {
+      return reopenThreadsForWorkspace(project, worktreePath);
+    }
+    var hidden = 0;
+    state.threads.filter(function (thread) {
+      return thread.projectId === project.id && thread.worktreePath === worktreePath &&
+        !thread.hidden && !thread.closing;
+    }).forEach(function (thread) {
+      if (hideThread(thread.id)) hidden += 1;
+    });
+    return hidden;
+  }
+
   async function reopenThreadsForWorkspace(project, worktreePath) {
     if (!(await activateProjectWorktree(project, worktreePath))) return 0;
     var reopened = reopenThreads(project.id, worktreePath);
@@ -8082,20 +8117,19 @@
       var sessionScrollFocusKey = focusedSessionControl
         ? focusedSessionControl.treeKey || ""
         : "";
-      var sessionScrollProjectFilesId = focusedSessionControl
-        ? focusedSessionControl.projectFiles || ""
+      var sessionScrollProjectPanesId = focusedSessionControl
+        ? focusedSessionControl.projectPanes || ""
         : "";
       terminalFrameScheduler.schedule("collection:sessions", function () {
         renderSessionList({
           preserveFocus: false,
           restoreFocusKey: sessionScrollFocusKey,
-          restoreProjectFilesId: sessionScrollProjectFilesId,
+          restoreProjectPanesId: sessionScrollProjectPanesId,
         });
       });
     });
   }
   var sidebarView = "sessions";
-  var sidebarFilesReturnProjectId = null;
 
   // The file tree renders lazily: switching to it is the only thing that has to
   // ask the filesystem, and the sessions rail should not pay for that.
@@ -8106,16 +8140,12 @@
     if (sidebarSessionControlsEl) sidebarSessionControlsEl.hidden = showingFiles;
     if (sessionListEl) sessionListEl.hidden = showingFiles;
     if (sidebarFilesEl) sidebarFilesEl.hidden = !showingFiles;
+    if (typeof syncSidebarSwitch === "function") syncSidebarSwitch(sidebarView);
     if (showingFiles) {
       closeNewPaneMenu();
       if (enteringFiles) {
         var focusFilesControl = function () {
           if (sidebarFilesEl && sidebarFilesEl.hidden) return false;
-          var back = document.getElementById("files-back");
-          if (back && !back.hidden && typeof back.focus === "function") {
-            back.focus();
-            if (document.activeElement === back) return true;
-          }
           var refresh = document.getElementById("files-refresh");
           if (refresh && !refresh.hidden && typeof refresh.focus === "function") {
             refresh.focus();
@@ -8134,6 +8164,28 @@
     return sidebarView;
   }
 
+  // The title bar's switch: the sessions you talk to, or the active project's
+  // files. Anything that changes the view goes through setSidebarView, so the
+  // switch stays in step however the view changes.
+  function syncSidebarSwitch(view) {
+    Array.prototype.forEach.call(
+      document.querySelectorAll("[data-sidebar-view]"),
+      function (button) {
+        button.setAttribute("aria-pressed", button.dataset.sidebarView === view ? "true" : "false");
+      }
+    );
+  }
+  async function switchSidebarView(view, button) {
+    if (view === sidebarView) return;
+    var project = activeProject();
+    if (view !== "files") showSessionsSidebar();
+    else if (project) await showProjectFiles(project.id);
+    else setSidebarView("files");
+    // Both views move focus into themselves. Here the switch was pressed, so
+    // it keeps focus and can be pressed straight back.
+    requestAnimationFrame(function () { button.focus(); });
+  }
+
   async function showProjectFiles(projectId) {
     var project = findProject(projectId);
     if (!project) return false;
@@ -8142,7 +8194,6 @@
     if (!(await setActiveProject(projectId))) return false;
     project = findProject(projectId);
     if (!project || state.activeProjectId !== project.id) return false;
-    sidebarFilesReturnProjectId = project.id;
     setSidebarView("files");
     if (refreshingCurrentScope) syncFilesPanelScope();
     return true;
@@ -8150,17 +8201,10 @@
 
   function showSessionsSidebar() {
     invalidateFilesPanelRender();
-    var restoreProjectId = sidebarFilesReturnProjectId;
-    sidebarFilesReturnProjectId = null;
     setSidebarView("sessions");
     renderSessionList({ preserveFocus: false });
     requestAnimationFrame(function () {
-      var buttons = sessionListEl ? sessionListEl.querySelectorAll("[data-project-files]") : [];
-      var target = Array.prototype.find.call(buttons, function (button) {
-        return button.dataset.projectFiles === restoreProjectId;
-      });
-      if (target) target.focus();
-      else if (!restoreSessionTreeFocus("")) {
+      if (!restoreSessionTreeFocus("")) {
         var trigger = document.getElementById("rail-new-tab");
         if (trigger && typeof trigger.focus === "function") trigger.focus();
       }
@@ -9508,15 +9552,28 @@
       attention.textContent = "!" + projectModel.attentionCount;
       count.appendChild(attention);
     }
-    var files = document.createElement("button");
-    files.type = "button";
-    files.className = "session-project-files";
-    files.dataset.projectFiles = projectModel.project.id;
-    files.textContent = "Files";
-    files.setAttribute("aria-label", "Browse files in " + projectModel.title);
+    // Show brings back the panes hidden on the project's branch; once none
+    // are hidden, Hide puts them away. A project with no panes has neither.
+    var paneCounts = options.paneCounts || { hidden: 0, shown: 0 };
+    var panes = null;
+    if (paneCounts.hidden > 0 || paneCounts.shown > 0) {
+      panes = document.createElement("button");
+      panes.type = "button";
+      panes.className = "session-project-panes";
+      panes.dataset.projectPanes = projectModel.project.id;
+      panes.dataset.paneAction = paneCounts.hidden > 0 ? "show" : "hide";
+      panes.textContent = paneCounts.hidden > 0 ? "Show " + paneCounts.hidden : "Hide";
+      panes.setAttribute(
+        "aria-label",
+        paneCounts.hidden > 0
+          ? "Show " + paneCounts.hidden + " hidden pane" +
+            (paneCounts.hidden === 1 ? "" : "s") + " in " + projectModel.title
+          : "Hide panes in " + projectModel.title
+      );
+    }
     head.appendChild(title);
     head.appendChild(count);
-    head.appendChild(files);
+    if (panes) head.appendChild(panes);
     attachTooltip(
       head,
       (projectModel.project.root || projectModel.title) +
@@ -9543,7 +9600,7 @@
       group: group,
       head: head,
       disclosure: disclosure,
-      files: files,
+      panes: panes,
       children: children,
     };
   }
@@ -9933,11 +9990,11 @@
     sessionListEl.__psycheVirtualState = virtualState;
     var preserveFocus = !options || options.preserveFocus !== false;
     var requestedRestoreKey = options && options.restoreFocusKey;
-    var requestedProjectFilesId = options && options.restoreProjectFilesId;
-    var activeProjectFilesId = requestedProjectFilesId ||
+    var requestedProjectPanesId = options && options.restoreProjectPanesId;
+    var activeProjectPanesId = requestedProjectPanesId ||
       (preserveFocus &&
       document.activeElement && document.activeElement.dataset
-      ? document.activeElement.dataset.projectFiles || ""
+      ? document.activeElement.dataset.projectPanes || ""
       : "");
     var activeTreeKey = virtualState.focusKey || (preserveFocus &&
       document.activeElement && document.activeElement.dataset
@@ -10119,6 +10176,7 @@
         appearance: appearance,
         current: project.id === state.activeProjectId,
         tabindex: "-1",
+        paneCounts: typeof projectPaneCounts === "function" ? projectPaneCounts(project) : null,
       });
       function setProjectExpanded(expanded) {
         if (projectModel.autoExpanded || Boolean(project.collapsed) === !expanded) return false;
@@ -10132,14 +10190,16 @@
         event.stopPropagation();
         setProjectExpanded(!projectModel.expanded);
       });
-      projectParts.files.addEventListener("pointerdown", function (event) {
-        event.stopPropagation();
-      });
-      projectParts.files.addEventListener("click", function (event) {
-        event.preventDefault();
-        event.stopPropagation();
-        showProjectFiles(project.id);
-      });
+      if (projectParts.panes) {
+        projectParts.panes.addEventListener("pointerdown", function (event) {
+          event.stopPropagation();
+        });
+        projectParts.panes.addEventListener("click", function (event) {
+          event.preventDefault();
+          event.stopPropagation();
+          toggleProjectPanes(project);
+        });
+      }
       projectParts.group.addEventListener("click", function (event) {
         if (!targetWithin(event, projectParts.head) ||
             targetWithin(event, projectParts.disclosure)) return;
@@ -10479,11 +10539,11 @@
     var renderedItems = Array.prototype.slice.call(
       sessionListEl.querySelectorAll("[data-tree-item]")
     );
-    var replacementProjectFilesButton = !requestedRestoreKey && activeProjectFilesId
+    var replacementProjectPanesButton = !requestedRestoreKey && activeProjectPanesId
       ? Array.prototype.find.call(
-          sessionListEl.querySelectorAll("[data-project-files]"),
+          sessionListEl.querySelectorAll("[data-project-panes]"),
           function (button) {
-            return button.dataset.projectFiles === activeProjectFilesId;
+            return button.dataset.projectPanes === activeProjectPanesId;
           }
         )
       : null;
@@ -10503,12 +10563,12 @@
     });
     if (preferred) {
       sessionTreeFocusKey = preferred.dataset.treeKey || "";
-      if (!replacementProjectFilesButton &&
+      if (!replacementProjectPanesButton &&
           shouldRestoreTreeFocus && (!requestedRestoreKey || requestedFocusItem)) {
         preferred.focus();
       }
     }
-    if (replacementProjectFilesButton) replacementProjectFilesButton.focus();
+    if (replacementProjectPanesButton) replacementProjectPanesButton.focus();
     virtualState.focusKey = "";
   }
 
@@ -12248,7 +12308,7 @@
   function commandGroupFor(head) {
     if (head === "/preview" || head === "/browser" || head === "/browser-tab") return "Browser";
     if (head === "/open-project" || head === "/rename-project" || head === "/settings") return "Project";
-    if (head === "/skills" || head === "/reload-skills") return "Agent";
+    if (head === "/skills" || head === "/reload-skills" || head === "/agent-control") return "Agent";
     return "Psyche";
   }
 
@@ -12258,6 +12318,19 @@
 
   async function runNewShellCommand() {
     return createTerminalPane();
+  }
+
+  // Running a command hands focus back to the composer, so a dialog opens just
+  // after that, or it would lose its focus straight away.
+  function runAgentControlCommand() {
+    setTimeout(function () {
+      var toggle = document.getElementById("agent-control-toggle");
+      if (toggle) toggle.click();
+    }, 0);
+  }
+
+  function runGpuDiagnosticsCommand() {
+    setTimeout(function () { setGpuDiagnosticsOpen(true); }, 0);
   }
 
   async function runNewPsycheCommand() {
@@ -12385,6 +12458,17 @@
       },
     },
     {
+      cmd: "/agent-control",
+      desc: "Review agent requests, approvals and active leases",
+      run: runAgentControlCommand,
+    },
+    {
+      cmd: "/gpu-diagnostics",
+      desc: "Show GPU and rendering diagnostics (development builds)",
+      available: function () { return !!gpuDiagnosticsReport && gpuDiagnosticsReport.debugBuild === true; },
+      run: runGpuDiagnosticsCommand,
+    },
+    {
       cmd: "/skills",
       desc: "List skills + plugins discovered for the active agent harness",
       run: function () {
@@ -12508,7 +12592,9 @@
     var space = trimmed.indexOf(" ");
     var head = space === -1 ? trimmed : trimmed.slice(0, space);
     var rest = space === -1 ? "" : trimmed.slice(space + 1).trim();
-    var match = commands.find(function (c) { return c.cmd === head; });
+    var match = commands.find(function (c) {
+      return c.cmd === head && (!c.available || c.available());
+    });
     if (match) {
       try {
         var commandResult = match.run(rest);
@@ -12731,7 +12817,9 @@
   var sessionSearchActivationGeneration = 0;
 
   function builtinPaletteEntries() {
-    return commands.map(function (c) {
+    return commands.filter(function (c) {
+      return !c.available || c.available();
+    }).map(function (c) {
       return { cmd: c.cmd, desc: c.desc, badge: "psyche", kind: "builtin", group: commandGroupFor(c.cmd), hint: "Tab" };
     });
   }
@@ -15363,7 +15451,6 @@
   onRailClick("rail-new-tab", function () { toggleNewPaneMenu(); });
   onRailClick("rail-open-project", function () { openProjectPicker(); });
   onRailClick("rail-palette", function () { commandInput.focus(); openPalette("/", true); });
-  onRailClick("gpu-diagnostics-toggle", function () { setGpuDiagnosticsOpen(!gpuDiagnosticsPanelEl || gpuDiagnosticsPanelEl.hidden); });
   onRailClick("gpu-diagnostics-close", function () { setGpuDiagnosticsOpen(false); });
   onRailClick("gpu-diagnostics-copy", function () { copyGpuDiagnosticsJson().catch(function (error) { showStatusError(String(error && error.message || error)); }); });
   onRailClick("gpu-diagnostics-run-stress", function () { runGpuDiagnosticsStress().catch(function (error) { showStatusError(String(error && error.message || error)); }); });
@@ -15393,6 +15480,14 @@
       sidebarCollapseEl.setAttribute("aria-pressed", collapsed ? "true" : "false");
     }
   }
+  // The macOS traffic lights float over the sidebar's top row. With the sidebar
+  // collapsed they would land on the workspace header, so they leave with it.
+  // ⌘W, ⌘M and the Window menu keep working. No-op on other platforms.
+  function syncWindowControls(visible) {
+    invoke("window_controls_set_visible", { visible: visible }).catch(function (error) {
+      console.warn("[psyche:window]", String(error && error.message || error));
+    });
+  }
   function setSidebarOpen(open) {
     if (!appEl) return;
     pendingSidebarOpen = Boolean(open);
@@ -15411,6 +15506,7 @@
         pendingSidebarOpen = null;
         appEl.dataset.sidebar = open ? "open" : "collapsed";
         syncSidebarToggleState(!open);
+        syncWindowControls(open);
         layoutChanged = true;
       }
       if (pendingSidebarWidth !== null) {
@@ -15428,6 +15524,14 @@
   function toggleSidebar() { setSidebarOpen(!sidebarOpen()); }
 
   onRailClick("sidebar-collapse", function () { toggleSidebar(); });
+  Array.prototype.forEach.call(
+    document.querySelectorAll("[data-sidebar-view]"),
+    function (button) {
+      button.addEventListener("click", function () {
+        switchSidebarView(button.dataset.sidebarView, button);
+      });
+    }
+  );
   // Sidebar width is a CSS custom property shared by the grid and the rail.
   if (sidebarResizeEl) {
     sidebarResizeEl.addEventListener("pointerdown", function (event) {
@@ -15670,6 +15774,7 @@
     ["Show or hide the composer", "⌘⇧K"],
     ["Clear the focused terminal", "⌘K"],
     ["Open the composer", "⌘F"],
+    ["Agent control", "⌘⇧K  /agent-control"],
     ["Toggle the sessions sidebar", "⌘B"],
     ["Focus a pane on the canvas", "⌃1–9"],
     ["Resize a pane split", "drag the divider"],
@@ -16229,9 +16334,6 @@
     });
   }
 
-  onRailClick("files-back", function () {
-    showSessionsSidebar();
-  });
   onRailClick("files-refresh", function () { renderFilesPanel(); });
 
   // ---- Diffs ----

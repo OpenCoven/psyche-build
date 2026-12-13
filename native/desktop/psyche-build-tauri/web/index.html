@@ -16,56 +16,35 @@
       <header class="titlebar" data-tauri-drag-region>
         <div class="titlebar-sidebar" data-tauri-drag-region>
           <span class="traffic-gutter" aria-hidden="true"></span>
-          <span class="titlebar-brand" data-tauri-drag-region>
-            <span class="titlebar-brand-icon" aria-hidden="true">
-              <span class="titlebar-brand-fallback">O</span>
-              <img
-                id="titlebar-brand-mark"
-                class="titlebar-brand-mark"
-                src="./assets/opencoven-mark.svg"
-                alt=""
-              />
-            </span>
-            <span class="titlebar-brand-name">Psyche</span>
-          </span>
+          <div class="sidebar-switch" role="group" aria-label="Sidebar view">
+            <button class="sidebar-switch-item" type="button" data-sidebar-view="sessions" title="Sessions" aria-label="Sessions" aria-pressed="true">
+              <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M2.6 9.9 1.9 12l2.3-.6a4.6 4.6 0 1 0-1.6-1.5Z"/><path d="M12.1 6.2a3.9 3.9 0 0 1 1.5 5.9l.6 1.9-2.1-.5a3.9 3.9 0 0 1-4.9-1.2"/></svg>
+            </button>
+            <button class="sidebar-switch-item" type="button" data-sidebar-view="files" title="Project files" aria-label="Project files" aria-pressed="false">
+              <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M4.6 5 1.7 8l2.9 3M11.4 5l2.9 3-2.9 3M9.2 3.6 6.8 12.4"/></svg>
+            </button>
+          </div>
         </div>
+        <button
+          id="sidebar-collapse"
+          class="titlebar-sidebar-toggle"
+          type="button"
+          title="Collapse sidebar (⌘B)"
+          aria-label="Collapse sidebar"
+          aria-pressed="false"
+        >
+          <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true">
+            <rect x="1.5" y="2.5" width="13" height="11" rx="2" fill="none" stroke="currentColor" stroke-width="1.3"/>
+            <line x1="5.5" y1="2.5" x2="5.5" y2="13.5" stroke="currentColor" stroke-width="1.3"/>
+          </svg>
+        </button>
         <div class="titlebar-workspace" data-tauri-drag-region>
-          <button
-            id="sidebar-collapse"
-            class="titlebar-sidebar-toggle"
-            type="button"
-            title="Collapse sidebar (⌘B)"
-            aria-label="Collapse sidebar"
-            aria-pressed="false"
-          >
-            <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true">
-              <rect x="1.5" y="2.5" width="13" height="11" rx="2" fill="none" stroke="currentColor" stroke-width="1.3"/>
-              <line x1="5.5" y1="2.5" x2="5.5" y2="13.5" stroke="currentColor" stroke-width="1.3"/>
-            </svg>
-          </button>
           <span class="titlebar-separator" aria-hidden="true"></span>
           <h1 class="titlebar-title" id="titlebar-title" data-tauri-drag-region>
             <span class="titlebar-title-project" id="titlebar-title-project">Workspace</span>
             <span class="titlebar-title-branch" id="titlebar-title-branch" hidden></span>
           </h1>
           <span class="titlebar-spacer" data-tauri-drag-region></span>
-          <button
-            id="agent-control-toggle"
-            class="chrome-btn agent-control-toggle"
-            type="button"
-            aria-haspopup="dialog"
-            aria-expanded="false"
-            aria-controls="agent-control-drawer"
-          >Agent control <span id="agent-control-count" hidden>0</span></button>
-          <button
-            id="gpu-diagnostics-toggle"
-            class="chrome-btn gpu-diagnostics-toggle"
-            type="button"
-            aria-haspopup="dialog"
-            aria-expanded="false"
-            aria-controls="gpu-diagnostics-panel"
-            hidden
-          >GPU diagnostics</button>
         </div>
       </header>
 
@@ -115,13 +94,6 @@
 
           <div class="sidebar-files" id="sidebar-files" hidden>
             <div class="sidebar-subbar">
-              <button
-                id="files-back"
-                class="sidebar-back-button"
-                type="button"
-                title="Back to Sessions"
-                aria-label="Back to Sessions"
-              >‹ Sessions</button>
               <span class="panel-crumb" id="files-crumb"></span>
               <button id="files-refresh" class="icon-btn ghost-btn" title="Refresh" aria-label="Refresh file tree">
                 <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M12.2 6.2A4.6 4.6 0 1 0 12.6 9" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round"/><path d="M12.25 3.8v2.7h-2.7" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -343,6 +315,14 @@
             <span class="composer-send-hint" id="composer-send-hint" aria-hidden="true"></span>
           </div>
 
+          <button
+            id="agent-control-toggle"
+            class="composer-btn agent-control-toggle"
+            type="button"
+            aria-haspopup="dialog"
+            aria-expanded="false"
+            aria-controls="agent-control-drawer"
+          >Agent control <span id="agent-control-count" hidden>0</span></button>
           <button id="composer-mic" class="composer-btn" type="button" title="Dictate a prompt (voice input)" aria-label="Start voice input">
             <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true">
               <rect x="6" y="1.8" width="4" height="7.2" rx="2" fill="none" stroke="currentColor" stroke-width="1.4"/>
@@ -408,18 +388,6 @@
                 <span class="status-connection-indicator" aria-hidden="true"></span>
                 <span class="status-connection-text">Connecting</span>
               </span>
-            </button>
-            <button class="status-metric" type="button" data-metric="agents">
-              <span class="status-metric-label">Agents</span>
-              <span class="status-metric-value">0</span>
-            </button>
-            <button class="status-metric" type="button" data-metric="shells">
-              <span class="status-metric-label">Shells</span>
-              <span class="status-metric-value">0</span>
-            </button>
-            <button class="status-metric" type="button" data-metric="tasks">
-              <span class="status-metric-label">Tasks</span>
-              <span class="status-metric-value">0 Run  0 Wait</span>
             </button>
             <button class="status-metric" type="button" data-metric="performance">
               <span class="status-metric-label">Perf</span>

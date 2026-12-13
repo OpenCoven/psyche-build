@@ -32,3 +32,10 @@ pub(super) fn augmented_path() -> OsString {
 pub(super) fn configure_window(_app: &tauri::App) -> Result<(), String> {
     Ok(())
 }
+
+pub(super) fn set_window_controls_visible(
+    _window: &tauri::Window,
+    _visible: bool,
+) -> Result<(), String> {
+    Ok(())
+}
