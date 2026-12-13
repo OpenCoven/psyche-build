@@ -1769,11 +1769,12 @@ describe('Tauri workspace persistence model', () => {
     const thread = {
       id: 'panel', launch: { launchKind: 'shell' }, status: 'running', ptyStarted: true, ptyGeneration: 41,
     };
-    const stop = Promise.withResolvers<void>();
+    let failStop!: (error: Error) => void;
+    const stop = new Promise<void>((_resolve, reject) => { failStop = reject; });
     const noop = () => undefined;
     const shared = {
       state: { threads: [thread] }, findThread: () => thread, setStatus: noop,
-      invoke: (command: string) => command === 'native_session_stop' ? stop.promise : (live ? ['panel'] : []),
+      invoke: (command: string) => command === 'native_session_stop' ? stop : (live ? ['panel'] : []),
       isPersistentThread: compileFunction(functionSource('isPersistentThread')),
       clearThreadAttention: noop, refreshSidebar: noop, refreshTabs: noop,
       syncThreadPaneMetadata: noop, saveWorkspaceSoon: noop,
@@ -1786,7 +1787,7 @@ describe('Tauri workspace persistence model', () => {
     const closing = close(thread.id);
     await exit({ thread_id: thread.id, generation: 41, code: 0 });
     await exit({ thread_id: thread.id, generation: 40, code: 1 });
-    stop.reject(new Error('stop failed'));
+    failStop(new Error('stop failed'));
     await expect(closing).resolves.toBe(false);
     expect(thread).toMatchObject({
       status: live ? 'failed' : 'exited', persistentLive: live, ptyStarted: false, ptyGeneration: null, exitCode: 0,
