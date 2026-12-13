@@ -3059,6 +3059,7 @@ pub(crate) fn git_worktrees(root: String) -> Result<Vec<GitWorktree>, String> {
         if worktree.prunable || worktree.bare {
             return None;
         }
+        let _slot = WORKTREE_STATUS_SLOTS.acquire();
         Some(
             GitInspection::with_policy(&worktree.path, Arc::clone(&policy), Some(&worktree.head))
                 .and_then(|inspection| {
@@ -3070,63 +3071,117 @@ pub(crate) fn git_worktrees(root: String) -> Result<Vec<GitWorktree>, String> {
         match status {
             Some(None) => {}
             Some(Some(Ok(status))) => worktree.dirty = !status.trim().is_empty(),
-            // An error, or a worker that panicked, leaves nothing to show.
+            // An error, or (in a debug build) a check that panicked.
             Some(Some(Err(_))) | None => worktree.missing = true,
         }
     }
     Ok(worktrees)
 }
 
-/// At most this many worktree status checks run at once. Each is its own `git`
-/// process, and a restore may be checking up to ten projects at the same time
-/// on the blocking pool, so the cap stays small.
+/// At most this many worktree status checks run at once across the whole app.
+/// Each copies its worktree's Git metadata into a temporary directory and runs
+/// its own `git` process, and a restore lists up to ten projects at the same
+/// time, so the cap is shared by every caller rather than given to each.
 const WORKTREE_STATUS_WORKERS: usize = 6;
 
-/// Runs `inspect` over `items` on up to `workers` scoped threads and returns
-/// the results in input order. A result is `None` only if its worker panicked.
+static WORKTREE_STATUS_SLOTS: Lazy<Slots> = Lazy::new(|| Slots::new(WORKTREE_STATUS_WORKERS));
+
+/// A counting semaphore: `acquire` waits until fewer than `limit` holders.
+struct Slots {
+    used: Mutex<usize>,
+    freed: Condvar,
+    limit: usize,
+}
+
+struct SlotGuard<'a>(&'a Slots);
+
+impl Slots {
+    fn new(limit: usize) -> Self {
+        Self {
+            used: Mutex::new(0),
+            freed: Condvar::new(),
+            limit: limit.max(1),
+        }
+    }
+
+    fn acquire(&self) -> SlotGuard<'_> {
+        let mut used = self.used.lock();
+        while *used >= self.limit {
+            self.freed.wait(&mut used);
+        }
+        *used += 1;
+        SlotGuard(self)
+    }
+}
+
+impl Drop for SlotGuard<'_> {
+    fn drop(&mut self) {
+        *self.0.used.lock() -= 1;
+        self.0.freed.notify_one();
+    }
+}
+
+/// Runs `inspect` over `items` on the calling thread plus up to `workers - 1`
+/// scoped threads, and returns the results in input order.
+///
+/// The calling thread always takes part, so the work finishes even if the OS
+/// refuses every extra thread. A result is `None` only if `inspect` panicked
+/// on that item, which a debug or test build survives; a release build aborts
+/// on any panic (`panic = "abort"`), so there it never happens.
 fn map_bounded<T: Sync, R: Send>(
     items: &[T],
     workers: usize,
     inspect: impl Fn(&T) -> R + Sync,
 ) -> Vec<Option<R>> {
     struct WorkerOutput<R> {
-        done: Vec<(usize, R)>,
+        done: Vec<(usize, Option<R>)>,
         #[cfg(test)]
         report: test_git_threads::Report,
     }
 
     let next = std::sync::atomic::AtomicUsize::new(0);
+    let work = || {
+        let mut done = Vec::new();
+        loop {
+            let index = next.fetch_add(1, Ordering::Relaxed);
+            let Some(item) = items.get(index) else { break };
+            let result =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| inspect(item))).ok();
+            done.push((index, result));
+        }
+        done
+    };
     #[cfg(test)]
     let context = test_git_threads::Context::capture();
     let mut results: Vec<Option<R>> = std::iter::repeat_with(|| None).take(items.len()).collect();
     std::thread::scope(|scope| {
-        let handles: Vec<_> = (0..workers.clamp(1, items.len().max(1)))
-            .map(|_| {
-                scope.spawn(|| {
-                    #[cfg(test)]
-                    context.enter();
-                    let mut done = Vec::new();
-                    loop {
-                        let index = next.fetch_add(1, Ordering::Relaxed);
-                        let Some(item) = items.get(index) else { break };
-                        done.push((index, inspect(item)));
-                    }
-                    WorkerOutput {
-                        done,
+        let extra = workers.clamp(1, items.len().max(1)) - 1;
+        let handles: Vec<_> = (0..extra)
+            .filter_map(|_| {
+                std::thread::Builder::new()
+                    .name("git-worktree-status".into())
+                    .spawn_scoped(scope, || {
                         #[cfg(test)]
-                        report: test_git_threads::Report::take(),
-                    }
-                })
+                        context.enter();
+                        WorkerOutput {
+                            done: work(),
+                            #[cfg(test)]
+                            report: test_git_threads::Report::take(),
+                        }
+                    })
+                    .ok()
             })
             .collect();
+        let mut finished = work();
         for handle in handles {
             if let Ok(output) = handle.join() {
                 #[cfg(test)]
                 output.report.merge();
-                for (index, result) in output.done {
-                    results[index] = Some(result);
-                }
+                finished.extend(output.done);
             }
+        }
+        for (index, result) in finished {
+            results[index] = result;
         }
     });
     results
@@ -3848,30 +3903,48 @@ mod tests {
     }
 
     #[test]
-    fn map_bounded_keeps_input_order_and_reports_a_panicked_worker_as_none() {
+    fn map_bounded_keeps_input_order_and_reports_a_panicked_item_as_none() {
         let items: Vec<usize> = (0..20).collect();
-        assert_eq!(
-            map_bounded(&items, 3, |item| item * 2),
-            items.iter().map(|item| Some(item * 2)).collect::<Vec<_>>()
-        );
+        for workers in [0, 1, 3, 64] {
+            assert_eq!(
+                map_bounded(&items, workers, |item| item * 2),
+                items.iter().map(|item| Some(item * 2)).collect::<Vec<_>>(),
+                "{workers} workers"
+            );
+        }
         assert!(map_bounded(&[] as &[usize], 3, |item| *item).is_empty());
 
-        // A worker that panics loses what it had done; every other result stays.
-        let results = map_bounded(&items, 1, |item| {
-            assert_ne!(*item, 5, "deliberate test panic");
-            *item
+        // Only the item that panicked is lost, whichever thread ran it.
+        for workers in [1, 4] {
+            let results = map_bounded(&items, workers, |item| {
+                assert_ne!(*item, 5, "deliberate test panic");
+                *item
+            });
+            for (index, result) in results.into_iter().enumerate() {
+                assert_eq!(result, (index != 5).then_some(index), "{workers} workers");
+            }
+        }
+    }
+
+    #[test]
+    fn slots_never_admit_more_than_their_limit() {
+        let slots = Slots::new(2);
+        let held = std::sync::atomic::AtomicUsize::new(0);
+        let peak = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    let _slot = slots.acquire();
+                    let now = held.fetch_add(1, Ordering::SeqCst) + 1;
+                    peak.fetch_max(now, Ordering::SeqCst);
+                    std::thread::sleep(Duration::from_millis(10));
+                    held.fetch_sub(1, Ordering::SeqCst);
+                });
+            }
         });
-        assert_eq!(results.len(), items.len());
-        assert!(results.iter().all(Option::is_none));
-        let results = map_bounded(&items, 4, |item| {
-            assert_ne!(*item, 5, "deliberate test panic");
-            *item
-        });
-        assert!(results[5].is_none());
-        assert!(results
-            .iter()
-            .enumerate()
-            .all(|(index, result)| result.is_none_or(|value| value == index)));
+        // Under load the threads may not overlap at all, so only the ceiling is exact.
+        assert!((1..=2).contains(&peak.load(Ordering::SeqCst)));
+        assert_eq!(*slots.used.lock(), 0);
     }
 
     #[test]
