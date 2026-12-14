@@ -3896,8 +3896,22 @@ fn agent_skill_source_rank(source: &str) -> u8 {
     }
 }
 
+/// Scans `~/.claude`, its plugins and the project's `.claude` tree, which took
+/// over 100 ms on the main thread at startup (#649), so it runs on a worker.
 #[tauri::command]
-fn agent_skills(harness: Option<String>, project_root: Option<String>) -> Vec<AgentSkillEntry> {
+async fn agent_skills(
+    harness: Option<String>,
+    project_root: Option<String>,
+) -> Result<Vec<AgentSkillEntry>, String> {
+    tauri::async_runtime::spawn_blocking(move || agent_skills_blocking(harness, project_root))
+        .await
+        .map_err(|error| format!("agent skill scan stopped: {error}"))
+}
+
+fn agent_skills_blocking(
+    harness: Option<String>,
+    project_root: Option<String>,
+) -> Vec<AgentSkillEntry> {
     let harness = harness.unwrap_or_else(|| "claude".to_string());
     let mut out: Vec<AgentSkillEntry> = vec![];
     if harness != "claude" {

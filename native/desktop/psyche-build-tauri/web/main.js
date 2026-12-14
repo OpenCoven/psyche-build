@@ -1420,6 +1420,10 @@
   // refreshes of one project overlap (add and restore each refresh once), so
   // this is a guard for the next caller rather than a fix for a current one.
   var worktreeRefreshGenerations = new Map();
+  // agent_skills runs on a worker thread, so a scan for the project the user
+  // just left can answer after the one for the project they opened (#649).
+  var agentSkillsRequest = 0;
+  var WORKTREE_STATUS_RETRY_MS = 15000;
   var COVEN_POLL_MS = 5000;
   // The pinned Coven launch profile: prompt-backed provider launches are
   // accepted only by this daemon API version, with the composer prompt
@@ -2206,8 +2210,13 @@
     refreshCovenSessions();
     covenPollTimer = setInterval(refreshCovenSessions, COVEN_POLL_MS);
   }
-  function refreshProjectWorktrees(project) {
+  function refreshProjectWorktrees(project, options) {
+    // options.deferStatus asks for the worktree list without the status check
+    // per worktree, so a caller such as restore, which needs only the paths,
+    // does not wait seconds for dirty flags (#649). The flags follow in a second
+    // call and are merged into that list, unless a newer refresh has begun.
     if (!project) return Promise.resolve([]);
+    var deferStatus = Boolean(options && options.deferStatus);
     var generation = (worktreeRefreshGenerations.get(project.id) || 0) + 1;
     worktreeRefreshGenerations.set(project.id, generation);
     function superseded() {
@@ -2231,7 +2240,46 @@
       refreshCovenSessions();
       return Promise.resolve(project.worktrees);
     }
-    return invoke("git_worktrees", { root: project.root }).then(function (worktrees) {
+    function mergeWorktreeStatus(worktrees) {
+      if (superseded()) return;
+      var byPath = new Map((Array.isArray(worktrees) ? worktrees : []).map(function (worktree) {
+        return [worktree.path, worktree];
+      }));
+      // Only the flags change: the list stays the one the caller acted on.
+      (project.worktrees || []).forEach(function (worktree) {
+        var checked = worktree && byPath.get(worktree.path);
+        if (!checked) return;
+        worktree.dirty = checked.dirty === true;
+        worktree.missing = checked.missing === true;
+      });
+      refreshSidebar();
+      if (typeof refreshStatusController === "function") refreshStatusController();
+      refreshCovenSessions();
+    }
+    // Until the flags arrive, the list's own are used: `missing` only for a
+    // directory that is gone. A failed check is tried once more, then the list's
+    // flags stand until the project is next listed.
+    function closed() {
+      return state.projects.indexOf(project) === -1;
+    }
+    function requestWorktreeStatus(retriesLeft) {
+      invoke("git_worktrees", { root: project.root }).then(function (worktrees) {
+        if (closed()) return;
+        try {
+          mergeWorktreeStatus(worktrees);
+        } catch (error) {
+          // A drawing error is not a failed check; checking again would not help.
+          console.warn("[git_worktrees] could not show dirty flags: " + String(error));
+        }
+      }, function () {
+        if (retriesLeft <= 0 || superseded() || closed()) return;
+        setTimeout(function () {
+          if (!superseded() && !closed()) requestWorktreeStatus(retriesLeft - 1);
+        }, WORKTREE_STATUS_RETRY_MS);
+      });
+    }
+    var request = deferStatus ? { root: project.root, status: false } : { root: project.root };
+    return invoke("git_worktrees", request).then(function (worktrees) {
       if (superseded()) return project.worktrees;
       project.worktrees = mergeWorktreePresentationState(project, worktrees);
       var selected = selectedWorktree(project);
@@ -2241,6 +2289,7 @@
       saveWorkspaceSoon();
       if (typeof refreshStatusController === "function") refreshStatusController();
       refreshCovenSessions();
+      if (deferStatus) requestWorktreeStatus(1);
       return project.worktrees;
     }).catch(function () {
       // A plain folder also fails discovery. Protect only a restore that
@@ -12556,20 +12605,26 @@
     if (state.env && state.env.acceptance_profile) return;
     var project = activeProject();
     var workspaceRoot = activeWorkspaceRoot(project);
+    var request = ++agentSkillsRequest;
     invoke("agent_skills", {
       harness: "claude",
       projectRoot: workspaceRoot || null,
       project_root: workspaceRoot || null,
     }).then(function (skills) {
-      state.agentSkills = Array.isArray(skills) ? skills : [];
+      var found = Array.isArray(skills) ? skills : [];
+      // A reply that a newer scan overtook still answers its reload request,
+      // but does not replace the newer project's suggestions.
+      var current = request === agentSkillsRequest;
+      if (current) state.agentSkills = found;
       if (verbose) {
         writeToActive(
           "\r\n\x1b[36m[reload-skills]\x1b[0m discovered " +
-          state.agentSkills.length + " entries.\r\n"
+          found.length + " entries" + (current ? "" : " in " + (workspaceRoot || "your home folder")) +
+          ".\r\n"
         );
       }
       // Re-render the palette in place if it's currently open.
-      if (paletteVisible) openPalette();
+      if (current && paletteVisible) openPalette();
     }).catch(function (err) {
       if (verbose) {
         writeToActive("\r\n\x1b[31m[reload-skills]\x1b[0m " + err + "\r\n");
@@ -17919,7 +17974,7 @@
       });
       project = activeProject();
       await Promise.all(state.projects.map(function (savedProject) {
-        return refreshProjectWorktrees(savedProject);
+        return refreshProjectWorktrees(savedProject, { deferStatus: true });
       }));
     } else {
       await invoke("native_project_reconcile", {

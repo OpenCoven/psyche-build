@@ -228,9 +228,25 @@ pub(crate) fn native_session_create(
     }
 }
 
+/// Both reads below wait on tmux, which can stall for seconds (it pauses for
+/// each attach client it is hanging up), and one capture held the main thread
+/// for 1.6 s during a restore (#649). They run on a worker thread instead; the
+/// page awaits each one, so the order of its requests does not change.
+async fn tmux_off_main_thread<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(work)
+        .await
+        .map_err(|error| format!("tmux request stopped: {error}"))?
+}
+
 #[tauri::command]
-pub(crate) fn native_session_list(webview: tauri::Webview) -> Result<Vec<String>, String> {
+pub(crate) async fn native_session_list(webview: tauri::Webview) -> Result<Vec<String>, String> {
     ensure_trusted_caller(webview.label())?;
+    tmux_off_main_thread(list_native_sessions).await
+}
+
+fn list_native_sessions() -> Result<Vec<String>, String> {
     let output = tmux_output(build_list_args(&native_socket_path()?))?;
     if !output.status.success() {
         let stderr = tmux_error(&output);
@@ -260,12 +276,16 @@ pub(crate) fn native_session_stop(webview: tauri::Webview, id: String) -> Result
 }
 
 #[tauri::command]
-pub(crate) fn native_session_capture(
+pub(crate) async fn native_session_capture(
     webview: tauri::Webview,
     id: String,
 ) -> Result<Vec<u8>, String> {
     ensure_trusted_caller(webview.label())?;
-    let output = tmux_output(build_capture_args(&native_socket_path()?, &id)?)?;
+    tmux_off_main_thread(move || capture_native_session(&id)).await
+}
+
+fn capture_native_session(id: &str) -> Result<Vec<u8>, String> {
+    let output = tmux_output(build_capture_args(&native_socket_path()?, id)?)?;
     if !output.status.success() {
         return Err(tmux_error(&output));
     }
