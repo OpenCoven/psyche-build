@@ -35,4 +35,18 @@ describe('Tauri Git commands native contract', () => {
       );
     }
   });
+
+  // Restore asks for the list without dirty flags (#649); that path must not
+  // fall back onto the main thread either.
+  test('runs the list-only form of git_worktrees on a worker thread too', () => {
+    const module = gitControl.slice(
+      gitControl.indexOf('pub(crate) mod commands {'),
+      gitControl.indexOf('\n}\n', gitControl.indexOf('pub(crate) mod commands {')),
+    );
+    expect(module).toMatch(
+      /async fn git_worktrees\(\s*root: String,\s*status: Option<bool>,?\s*\)[\s\S]*?if status == Some\(false\) \{\s*off_main_thread\(move \|\| super::git_worktree_list\(root\)\)\.await/,
+    );
+    expect(gitControl).toMatch(/\npub\(crate\) fn git_worktree_list\(root: String\)/);
+    expect(gitControl).not.toMatch(/#\[tauri::command\]\s*pub\(crate\) (async )?fn git_worktree_list\(/);
+  });
 });

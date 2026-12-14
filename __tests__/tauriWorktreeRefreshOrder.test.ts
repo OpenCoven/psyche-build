@@ -83,4 +83,107 @@ describe('desktop worktree refresh ordering', () => {
     // ...but it must not reset the newer list to the bare project root.
     expect(project.worktrees).toEqual(linked);
   });
+
+  describe('when restore asks for the list before the dirty flags (#649)', () => {
+    type Worktree = { path: string; dirty?: boolean; missing?: boolean };
+    type Project = { id: string; root: string; worktrees: Worktree[]; selectedWorktreePath?: string };
+
+    function setup() {
+      const replies: Array<ReturnType<typeof deferred<Worktree[]>>> = [];
+      const invoke = vi.fn(() => {
+        const reply = deferred<Worktree[]>();
+        replies.push(reply);
+        return reply.promise;
+      });
+      const refreshSidebar = vi.fn();
+      const state = { activeProjectId: 'p', env: {}, workspaceRestorePending: true, workspaceNotRestored: false };
+      const refresh = Function(
+        'state', 'invoke', 'activeWorkspaceRoot', 'suspendGitRequests', 'mergeWorktreePresentationState',
+        'selectedWorktree', 'assignSelectedWorktreePath', 'refreshSidebar', 'saveWorkspaceSoon',
+        'refreshStatusController', 'refreshCovenSessions',
+        `"use strict"; var worktreeRefreshGenerations = new Map(); ${functionSource('refreshProjectWorktrees')}; return refreshProjectWorktrees;`,
+      )(
+        state, invoke, () => '/repo', vi.fn(),
+        (_project: unknown, discovered: Worktree[]) => discovered.map((worktree) => ({ ...worktree })),
+        (project: Project) => project.worktrees[0],
+        vi.fn(), refreshSidebar, vi.fn(), vi.fn(), vi.fn(),
+      ) as (project: Project, options?: { deferStatus?: boolean }) => Promise<Worktree[]>;
+      const project: Project = { id: 'p', root: '/repo', worktrees: [] };
+      return { invoke, replies, refresh, refreshSidebar, state, project };
+    }
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+    const listed: Worktree[] = [
+      { path: '/repo', dirty: false, missing: false },
+      { path: '/repo/linked', dirty: false, missing: false },
+    ];
+
+    it('resolves with the list while the dirty check is still running, then fills in its flags', async () => {
+      const { invoke, replies, refresh, refreshSidebar, project } = setup();
+
+      const restore = refresh(project, { deferStatus: true });
+      expect(invoke).toHaveBeenLastCalledWith('git_worktrees', { root: '/repo', status: false });
+      replies[0]!.resolve(listed);
+      await expect(restore).resolves.toEqual(listed);
+
+      expect(invoke).toHaveBeenCalledTimes(2);
+      expect(invoke).toHaveBeenLastCalledWith('git_worktrees', { root: '/repo' });
+      const restoredList = project.worktrees;
+      replies[1]!.resolve([
+        { path: '/repo', dirty: false, missing: false },
+        { path: '/repo/linked', dirty: true, missing: true },
+        { path: '/repo/added-meanwhile', dirty: true, missing: false },
+      ]);
+      await settle();
+
+      // Only the flags change: restore placed panes against this very list.
+      expect(project.worktrees).toBe(restoredList);
+      expect(project.worktrees).toEqual([
+        { path: '/repo', dirty: false, missing: false },
+        { path: '/repo/linked', dirty: true, missing: true },
+      ]);
+      expect(refreshSidebar).toHaveBeenCalledTimes(2);
+    });
+
+    it('drops dirty flags that answer after a newer refresh began', async () => {
+      const { replies, refresh, refreshSidebar, project } = setup();
+
+      const restore = refresh(project, { deferStatus: true });
+      replies[0]!.resolve(listed);
+      await restore;
+      const newer = refresh(project);
+      replies[2]!.resolve([
+        { path: '/repo', dirty: false, missing: false },
+        { path: '/repo/linked', dirty: false, missing: false },
+      ]);
+      await newer;
+      replies[1]!.resolve([
+        { path: '/repo', dirty: true, missing: false },
+        { path: '/repo/linked', dirty: true, missing: false },
+      ]);
+      await settle();
+
+      expect(project.worktrees.map((worktree) => worktree.dirty)).toEqual([false, false]);
+      expect(refreshSidebar).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps the list and the restore state when the dirty check fails', async () => {
+      const { replies, refresh, refreshSidebar, state, project } = setup();
+
+      const restore = refresh(project, { deferStatus: true });
+      replies[0]!.resolve(listed);
+      await restore;
+      replies[1]!.reject(new Error('status check failed'));
+      await settle();
+
+      expect(project.worktrees).toEqual(listed);
+      expect(state.workspaceNotRestored).toBe(false);
+      expect(refreshSidebar).toHaveBeenCalledOnce();
+    });
+
+    it('is what boot asks for, and the only caller that defers', () => {
+      const boot = functionSource('boot');
+      expect(boot).toContain('refreshProjectWorktrees(savedProject, { deferStatus: true })');
+      expect(mainJs.match(/deferStatus: true/g)).toHaveLength(1);
+    });
+  });
 });
