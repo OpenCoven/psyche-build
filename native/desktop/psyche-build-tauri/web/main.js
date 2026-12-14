@@ -123,7 +123,7 @@
         function (value) {
           // An invalid discovery response is never evidence of an empty server.
           if (command === "native_session_list" && (!Array.isArray(value) ||
-              !value.every(function (id) { return typeof id === "string" && id.length > 0; }))) {
+              !value.every(function (id) { return typeof id === "string" && /^[A-Za-z0-9._:-]{1,96}$/.test(id); }))) {
             if (statusController) statusController.noteOperation(command, performance.now() - startedAt, false);
             throw new Error("invalid session list");
           }

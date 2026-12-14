@@ -1717,25 +1717,27 @@ describe('Tauri workspace persistence model', () => {
     };
     const create = vi.fn();
     const attach = vi.fn().mockResolvedValue(true);
-    const invoke = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(null)
-      .mockResolvedValueOnce([123]).mockImplementationOnce(async () => {
-        thread.closeStarted = outcome === 'closing';
-        return outcome === 'gone' ? [] : ['panel'];
-      });
+    const invalidLists = [null, [123], [' '], ['one '], ['bad/id'], ['x'.repeat(97)], ['bad\n']];
+    const invoke = vi.fn().mockRejectedValueOnce(new Error('offline'));
+    for (const list of invalidLists) invoke.mockResolvedValueOnce(list);
+    invoke.mockImplementationOnce(async () => {
+      thread.closeStarted = outcome === 'closing';
+      return outcome === 'gone' ? [] : ['panel'];
+    });
     const retry = compileFunction<(id: string) => Promise<boolean>>(functionSource('retryThread'), {
       findThread: () => thread, isLiveThread: () => true, isPersistentThread: () => true,
       findProject: () => ({}), setStatus: vi.fn(),
       invoke: compileFunction(functionSource('invoke'), { invokeNative: invoke, statusController: null }),
       createNativeSessionForThread: create, attachThreadClientAndResolveRecovery: attach,
     });
-    for (let attempt = 0; attempt < 3; attempt += 1) {
+    for (let attempt = 0; attempt < invalidLists.length + 1; attempt += 1) {
       expect(await retry(thread.id)).toBe(false);
       expect(thread.sessionDiscoveryPending).toBe(true);
       expect(create).not.toHaveBeenCalled();
       expect(attach).not.toHaveBeenCalled();
     }
     expect(await retry(thread.id)).toBe(outcome !== 'closing');
-    expect(invoke.mock.calls.map(([name]) => name)).toEqual(Array(4).fill('native_session_list'));
+    expect(invoke.mock.calls.map(([name]) => name)).toEqual(Array(invalidLists.length + 2).fill('native_session_list'));
     expect(create).toHaveBeenCalledTimes(outcome === 'gone' ? 1 : 0);
     expect(attach).toHaveBeenCalledTimes(outcome === 'closing' ? 0 : 1);
     expect(thread.sessionDiscoveryPending).toBe(outcome === 'closing');
