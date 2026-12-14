@@ -1423,6 +1423,7 @@
   // agent_skills runs on a worker thread, so a scan for the project the user
   // just left can answer after the one for the project they opened (#649).
   var agentSkillsRequest = 0;
+  var WORKTREE_STATUS_RETRY_MS = 15000;
   var COVEN_POLL_MS = 5000;
   // The pinned Coven launch profile: prompt-backed provider launches are
   // accepted only by this daemon API version, with the composer prompt
@@ -2255,6 +2256,17 @@
       if (typeof refreshStatusController === "function") refreshStatusController();
       refreshCovenSessions();
     }
+    // Until the flags arrive, the list's own are used: `missing` only for a
+    // directory that is gone. A failed check is tried once more, then the list's
+    // flags stand until the project is next listed.
+    function requestWorktreeStatus(retriesLeft) {
+      invoke("git_worktrees", { root: project.root }).then(mergeWorktreeStatus).catch(function () {
+        if (retriesLeft <= 0 || superseded()) return;
+        setTimeout(function () {
+          if (!superseded()) requestWorktreeStatus(retriesLeft - 1);
+        }, WORKTREE_STATUS_RETRY_MS);
+      });
+    }
     var request = deferStatus ? { root: project.root, status: false } : { root: project.root };
     return invoke("git_worktrees", request).then(function (worktrees) {
       if (superseded()) return project.worktrees;
@@ -2266,10 +2278,7 @@
       saveWorkspaceSoon();
       if (typeof refreshStatusController === "function") refreshStatusController();
       refreshCovenSessions();
-      if (deferStatus) {
-        // A failed check leaves the flags from the list; the next refresh retries.
-        invoke("git_worktrees", { root: project.root }).then(mergeWorktreeStatus, function () {});
-      }
+      if (deferStatus) requestWorktreeStatus(1);
       return project.worktrees;
     }).catch(function () {
       // A plain folder also fails discovery. Protect only a restore that
@@ -12591,18 +12600,21 @@
       projectRoot: workspaceRoot || null,
       project_root: workspaceRoot || null,
     }).then(function (skills) {
-      if (request !== agentSkillsRequest) return;
-      state.agentSkills = Array.isArray(skills) ? skills : [];
+      var found = Array.isArray(skills) ? skills : [];
+      // A reply that a newer scan overtook still answers its reload request,
+      // but does not replace the newer project's suggestions.
+      var current = request === agentSkillsRequest;
+      if (current) state.agentSkills = found;
       if (verbose) {
         writeToActive(
           "\r\n\x1b[36m[reload-skills]\x1b[0m discovered " +
-          state.agentSkills.length + " entries.\r\n"
+          found.length + " entries.\r\n"
         );
       }
       // Re-render the palette in place if it's currently open.
-      if (paletteVisible) openPalette();
+      if (current && paletteVisible) openPalette();
     }).catch(function (err) {
-      if (verbose && request === agentSkillsRequest) {
+      if (verbose) {
         writeToActive("\r\n\x1b[31m[reload-skills]\x1b[0m " + err + "\r\n");
       }
     });

@@ -85,6 +85,28 @@ describe('agent skill suggestions', () => {
     expect(state.agentSkills).toEqual([{ name: 'opened-skill' }]);
   });
 
+  it('still answers a reload request that a newer scan overtook', async () => {
+    const replies = [deferred<unknown[]>(), deferred<unknown[]>()];
+    const invoke = vi.fn(() => replies[invoke.mock.calls.length - 1]!.promise);
+    const writeToActive = vi.fn();
+    const state: { env: object; agentSkills?: unknown[] } = { env: {} };
+    const load = Function(
+      'state', 'invoke', 'activeProject', 'activeWorkspaceRoot', 'writeToActive', 'openPalette',
+      `"use strict"; var paletteVisible = false; var agentSkillsRequest = 0;
+       ${functionSource(mainJs, 'loadAgentSkills')}; return loadAgentSkills;`,
+    )(state, invoke, () => ({}), () => '/repo', writeToActive, vi.fn()) as (verbose?: boolean) => void;
+
+    load(true);
+    load();
+    replies[1]!.resolve([{ name: 'a' }, { name: 'b' }]);
+    replies[0]!.resolve([{ name: 'a' }]);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(state.agentSkills).toEqual([{ name: 'a' }, { name: 'b' }]);
+    expect(writeToActive).toHaveBeenCalledOnce();
+    expect(writeToActive.mock.calls[0]![0]).toContain('discovered 1 entries');
+  });
+
   it('declares its request counter beside the other module state', () => {
     expect(mainJs).toMatch(/\n {2}var agentSkillsRequest = 0;\n/);
   });

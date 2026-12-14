@@ -101,7 +101,8 @@ describe('desktop worktree refresh ordering', () => {
         'state', 'invoke', 'activeWorkspaceRoot', 'suspendGitRequests', 'mergeWorktreePresentationState',
         'selectedWorktree', 'assignSelectedWorktreePath', 'refreshSidebar', 'saveWorkspaceSoon',
         'refreshStatusController', 'refreshCovenSessions',
-        `"use strict"; var worktreeRefreshGenerations = new Map(); ${functionSource('refreshProjectWorktrees')}; return refreshProjectWorktrees;`,
+        `"use strict"; var worktreeRefreshGenerations = new Map(); var WORKTREE_STATUS_RETRY_MS = 15000;
+         ${functionSource('refreshProjectWorktrees')}; return refreshProjectWorktrees;`,
       )(
         state, invoke, () => '/repo', vi.fn(),
         (_project: unknown, discovered: Worktree[]) => discovered.map((worktree) => ({ ...worktree })),
@@ -166,18 +167,70 @@ describe('desktop worktree refresh ordering', () => {
       expect(refreshSidebar).toHaveBeenCalledTimes(2);
     });
 
-    it('keeps the list and the restore state when the dirty check fails', async () => {
-      const { replies, refresh, refreshSidebar, state, project } = setup();
+    it('keeps the list and the restore state when the dirty check fails, and tries once more', async () => {
+      vi.useFakeTimers();
+      try {
+        const { invoke, replies, refresh, refreshSidebar, state, project } = setup();
 
+        const restore = refresh(project, { deferStatus: true });
+        replies[0]!.resolve(listed);
+        await restore;
+        replies[1]!.reject(new Error('status check failed'));
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect(project.worktrees).toEqual(listed);
+        expect(state.workspaceNotRestored).toBe(false);
+        expect(refreshSidebar).toHaveBeenCalledOnce();
+        expect(invoke).toHaveBeenCalledTimes(2);
+
+        await vi.advanceTimersByTimeAsync(15000);
+        expect(invoke).toHaveBeenCalledTimes(3);
+        expect(invoke).toHaveBeenLastCalledWith('git_worktrees', { root: '/repo' });
+        replies[2]!.reject(new Error('status check failed again'));
+        await vi.advanceTimersByTimeAsync(60000);
+
+        expect(invoke).toHaveBeenCalledTimes(3);
+        expect(project.worktrees).toEqual(listed);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('does not retry a failed dirty check once a newer refresh has begun', async () => {
+      vi.useFakeTimers();
+      try {
+        const { invoke, replies, refresh, project } = setup();
+
+        const restore = refresh(project, { deferStatus: true });
+        replies[0]!.resolve(listed);
+        await restore;
+        const newer = refresh(project);
+        replies[1]!.reject(new Error('status check failed'));
+        replies[2]!.resolve(listed);
+        await newer;
+        await vi.advanceTimersByTimeAsync(60000);
+
+        expect(invoke).toHaveBeenCalledTimes(3);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('does not let a failure inside the flag merge escape as an unhandled rejection', async () => {
+      const { replies, refresh, refreshSidebar, project } = setup();
       const restore = refresh(project, { deferStatus: true });
       replies[0]!.resolve(listed);
       await restore;
-      replies[1]!.reject(new Error('status check failed'));
-      await settle();
-
-      expect(project.worktrees).toEqual(listed);
-      expect(state.workspaceNotRestored).toBe(false);
-      expect(refreshSidebar).toHaveBeenCalledOnce();
+      refreshSidebar.mockImplementation(() => { throw new Error('render failed'); });
+      vi.useFakeTimers();
+      try {
+        replies[1]!.resolve(listed);
+        await vi.advanceTimersByTimeAsync(0);
+        // The merge's failure is treated like a failed check: one retry, no escape.
+        expect(project.worktrees).toEqual(listed);
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it('is what boot asks for, and the only caller that defers', () => {
