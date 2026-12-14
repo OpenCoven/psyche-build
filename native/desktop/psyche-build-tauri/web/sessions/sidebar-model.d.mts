@@ -40,6 +40,7 @@ export interface SidebarLaunchSpec {
 
 export interface LocalSidebarSession extends LocalSession {
   persistentLive?: boolean;
+  sessionDiscoveryPending?: boolean;
   kind?: string;
   cwd?: string;
   needsAttention?: boolean;

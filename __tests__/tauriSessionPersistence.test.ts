@@ -1710,6 +1710,37 @@ describe('Tauri workspace persistence model', () => {
     expect(nativeCreate).toContain('finally');
   });
 
+  test.each(['live', 'gone', 'closing'] as const)('Retry resolves unknown session discovery before acting (%s)', async (outcome) => {
+    const thread = {
+      id: 'panel', projectId: 'project', launch: { launchKind: 'shell' },
+      status: 'failed', persistentLive: false, sessionDiscoveryPending: true, closeStarted: false,
+    };
+    const create = vi.fn();
+    const attach = vi.fn().mockResolvedValue(true);
+    const invoke = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(null)
+      .mockResolvedValueOnce([123]).mockImplementationOnce(async () => {
+        thread.closeStarted = outcome === 'closing';
+        return outcome === 'gone' ? [] : ['panel'];
+      });
+    const retry = compileFunction<(id: string) => Promise<boolean>>(functionSource('retryThread'), {
+      findThread: () => thread, isLiveThread: () => true, isPersistentThread: () => true,
+      findProject: () => ({}), setStatus: vi.fn(),
+      invoke: compileFunction(functionSource('invoke'), { invokeNative: invoke, statusController: null }),
+      createNativeSessionForThread: create, attachThreadClientAndResolveRecovery: attach,
+    });
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      expect(await retry(thread.id)).toBe(false);
+      expect(thread.sessionDiscoveryPending).toBe(true);
+      expect(create).not.toHaveBeenCalled();
+      expect(attach).not.toHaveBeenCalled();
+    }
+    expect(await retry(thread.id)).toBe(outcome !== 'closing');
+    expect(invoke.mock.calls.map(([name]) => name)).toEqual(Array(4).fill('native_session_list'));
+    expect(create).toHaveBeenCalledTimes(outcome === 'gone' ? 1 : 0);
+    expect(attach).toHaveBeenCalledTimes(outcome === 'closing' ? 0 : 1);
+    expect(thread.sessionDiscoveryPending).toBe(outcome === 'closing');
+  });
+
   test.each([true, false])('Retry reattaches after a successful create but failed first attach (pre-admission %s)', async (initial) => {
     const thread = {
       id: 'panel', projectId: 'project', launch: { launchKind: 'shell' },
@@ -1937,6 +1968,7 @@ describe('Tauri workspace persistence model', () => {
     // Runs the shipped boot, load, save and page-hide code against one stored
     // document, so a lost pane shows up as a changed document.
     function bootRuntime(answers: Record<string, () => unknown> = {}, realModel = false) {
+      const observedDiscovery = vi.fn();
       const disk = { document: savedWorkspace as Record<string, any> };
       const notice = { hidden: true };
       const noticeText = { textContent: 'unsaved' };
@@ -1975,8 +2007,9 @@ describe('Tauri workspace persistence model', () => {
         },
         migrateProjectRoot: (project: object, _old: string, root: string) => ({ ...project, root }),
         mergeRestoredProject: noop,
-        restorePersistedSessions: async (saved: any) => {
+        restorePersistedSessions: async (saved: any, liveIds: string[] | null) => {
           answers.restorePersistedSessions?.();
+          observedDiscovery(liveIds);
           state.threads = saved.sessions.filter((session: { projectId?: string }) =>
             !session.projectId || state.projects.some((project) => (project as { id: string }).id === session.projectId),
           );
@@ -2010,7 +2043,7 @@ describe('Tauri workspace persistence model', () => {
         hide: () => void;
       };
       const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
-      return { page, disk, notice, noticeText, retryButton, settle, invoke, state };
+      return { page, disk, notice, noticeText, retryButton, settle, invoke, state, observedDiscovery };
     }
 
     test.each([
@@ -2098,6 +2131,15 @@ describe('Tauri workspace persistence model', () => {
       expect(state.threads).toEqual([]);
       expect(notice.hidden).toBe(false);
       expect(disk.document).toBe(original);
+    });
+
+    test('startup distinguishes failed discovery from a confirmed empty server', async () => {
+      const failed = bootRuntime({ native_session_list: () => Promise.reject(new Error('unavailable')) });
+      const empty = bootRuntime({ native_session_list: () => [] });
+      await failed.page.boot({});
+      await empty.page.boot({});
+      expect(failed.observedDiscovery).toHaveBeenCalledWith(null);
+      expect(empty.observedDiscovery).toHaveBeenCalledWith([]);
     });
 
     test('a pending session list cannot authorize a new pane or satisfy a durable save', async () => {

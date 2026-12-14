@@ -340,7 +340,7 @@ export function deriveLocalSidebarStatus(
   const status = lower(thread?.status);
   // A client exit does not establish that its tmux session ended. On a
   // failed lookup even the session's liveness is uncertain until Retry.
-  if (status === 'failed' && thread.persistentLive === true &&
+  if (status === 'failed' && (thread.persistentLive === true || thread.sessionDiscoveryPending === true) &&
       thread.launch?.launchKind !== 'coven-recovery' && !thread.launch?.recoveryRequired) {
     return STATUS_PRESENTATION.disconnected;
   }

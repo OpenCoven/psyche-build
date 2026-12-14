@@ -169,6 +169,9 @@ describe('Tauri sidebar model', () => {
         tooltip: 'Connection lost. Right-click the pane header and choose Retry to reconnect.',
       },
     });
+    expect(deriveLocalSidebarStatus({
+      ...shell, persistentLive: false, sessionDiscoveryPending: true,
+    }).key).toBe('disconnected');
     expect(deriveLocalSidebarStatus({ ...shell, status: 'running' }).key).toBe('idle');
     expect(deriveLocalSidebarStatus({ ...shell, status: 'exited' }).key).toBe('exited');
     expect(deriveLocalSidebarStatus({ ...shell, launch: { launchKind: 'coven-recovery' } }).key).not.toBe('disconnected');

@@ -121,6 +121,12 @@
     try {
       return Promise.resolve(invokeNative(command, args)).then(
         function (value) {
+          // An invalid discovery response is never evidence of an empty server.
+          if (command === "native_session_list" && (!Array.isArray(value) ||
+              !value.every(function (id) { return typeof id === "string" && id.length > 0; }))) {
+            if (statusController) statusController.noteOperation(command, performance.now() - startedAt, false);
+            throw new Error("invalid session list");
+          }
           if (statusController) {
             statusController.noteOperation(command, performance.now() - startedAt, true);
           }
@@ -3449,10 +3455,11 @@
       try {
         var liveSessionIds = await invoke("native_session_list");
         if (thread.ptyLifecycleToken !== exitLifecycleToken) return false;
-        persistentLive = Array.isArray(liveSessionIds) && liveSessionIds.indexOf(thread.id) !== -1;
+        persistentLive = liveSessionIds.indexOf(thread.id) !== -1;
       } catch (error) {
         if (thread.ptyLifecycleToken !== exitLifecycleToken) return false;
         console.warn("[native_session_list] failed after client exit: " + String(error));
+        thread.sessionDiscoveryPending = true;
         persistentLive = true;
       }
     }
@@ -4867,6 +4874,22 @@
       }
       if (typeof noteStatusActivity === "function") noteStatusActivity();
       if (!isPersistentThread(thread)) return await spawnPty(thread);
+      if (thread.sessionDiscoveryPending) {
+        var sessionIds;
+        try {
+          sessionIds = await invoke("native_session_list");
+        } catch (error) {
+          if (isLiveThread(thread) && !thread.closeStarted) {
+            setStatus("Could not check terminal sessions. Choose Retry to check again.", "error");
+          }
+          return false;
+        }
+        if (!isLiveThread(thread) || thread.closeStarted) return false;
+        var owner = findProject(thread.projectId);
+        if (!owner || owner.closing) return false;
+        thread.persistentLive = sessionIds.indexOf(thread.id) !== -1;
+        thread.sessionDiscoveryPending = false;
+      }
       if (thread.persistentLive) return await attachThreadClientAndResolveRecovery(thread);
       try {
         await createNativeSessionForThread(thread);
@@ -17083,7 +17106,13 @@
     var reconciled = PsycheWorkspace.reconcileSessions(saved.sessions || [], liveSessionIds || []);
     var restored = reconciled.sessions.map(function (descriptor) {
       var project = findProject(descriptor.projectId);
-      return project ? restoredSessionThread(descriptor, project) : null;
+      if (!project) return null;
+      var thread = restoredSessionThread(descriptor, project);
+      if (liveSessionIds === null && isPersistentThread(thread)) {
+        thread.sessionDiscoveryPending = true;
+        thread.status = "failed";
+      }
+      return thread;
     }).filter(Boolean);
     state.threads = restored;
     var restoredIds = new Set(restored.map(function (thread) { return thread.id; }));
@@ -17936,6 +17965,8 @@
       try {
         liveSessionIds = await invoke("native_session_list");
       } catch (error) {
+        // A failed lookup cannot establish that the stored sessions ended.
+        liveSessionIds = null;
         setStatus("native session discovery failed: " + String(error), "error");
       }
     }
