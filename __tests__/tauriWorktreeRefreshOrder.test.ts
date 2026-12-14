@@ -96,7 +96,11 @@ describe('desktop worktree refresh ordering', () => {
         return reply.promise;
       });
       const refreshSidebar = vi.fn();
-      const state = { activeProjectId: 'p', env: {}, workspaceRestorePending: true, workspaceNotRestored: false };
+      const project: Project = { id: 'p', root: '/repo', worktrees: [] };
+      const state = {
+        activeProjectId: 'p', env: {}, workspaceRestorePending: true, workspaceNotRestored: false,
+        projects: [project] as Project[],
+      };
       const refresh = Function(
         'state', 'invoke', 'activeWorkspaceRoot', 'suspendGitRequests', 'mergeWorktreePresentationState',
         'selectedWorktree', 'assignSelectedWorktreePath', 'refreshSidebar', 'saveWorkspaceSoon',
@@ -109,7 +113,6 @@ describe('desktop worktree refresh ordering', () => {
         (project: Project) => project.worktrees[0],
         vi.fn(), refreshSidebar, vi.fn(), vi.fn(), vi.fn(),
       ) as (project: Project, options?: { deferStatus?: boolean }) => Promise<Worktree[]>;
-      const project: Project = { id: 'p', root: '/repo', worktrees: [] };
       return { invoke, replies, refresh, refreshSidebar, state, project };
     }
     const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -216,21 +219,61 @@ describe('desktop worktree refresh ordering', () => {
       }
     });
 
-    it('does not let a failure inside the flag merge escape as an unhandled rejection', async () => {
-      const { replies, refresh, refreshSidebar, project } = setup();
-      const restore = refresh(project, { deferStatus: true });
-      replies[0]!.resolve(listed);
-      await restore;
-      refreshSidebar.mockImplementation(() => { throw new Error('render failed'); });
+    it('contains a drawing error in the flag merge without checking again', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
       vi.useFakeTimers();
       try {
-        replies[1]!.resolve(listed);
-        await vi.advanceTimersByTimeAsync(0);
-        // The merge's failure is treated like a failed check: one retry, no escape.
-        expect(project.worktrees).toEqual(listed);
+        const { invoke, replies, refresh, refreshSidebar, project } = setup();
+        const restore = refresh(project, { deferStatus: true });
+        replies[0]!.resolve(listed);
+        await restore;
+        refreshSidebar.mockImplementation(() => { throw new Error('render failed'); });
+        replies[1]!.resolve([
+          { path: '/repo', dirty: false, missing: false },
+          { path: '/repo/linked', dirty: true, missing: false },
+        ]);
+        await vi.advanceTimersByTimeAsync(60000);
+
+        expect(project.worktrees[1]!.dirty).toBe(true);
+        expect(warn).toHaveBeenCalledOnce();
+        expect(invoke).toHaveBeenCalledTimes(2);
+      } finally {
+        vi.useRealTimers();
+        warn.mockRestore();
+      }
+    });
+
+    it('starts no check for a project closed while its dirty check was failing', async () => {
+      vi.useFakeTimers();
+      try {
+        const { invoke, replies, refresh, state, project } = setup();
+        const restore = refresh(project, { deferStatus: true });
+        replies[0]!.resolve(listed);
+        await restore;
+        state.projects = [];
+        replies[1]!.reject(new Error('status check failed'));
+        await vi.advanceTimersByTimeAsync(60000);
+
+        expect(invoke).toHaveBeenCalledTimes(2);
       } finally {
         vi.useRealTimers();
       }
+    });
+
+    it('ignores dirty flags that arrive after the project was closed', async () => {
+      const { replies, refresh, refreshSidebar, state, project } = setup();
+      const restore = refresh(project, { deferStatus: true });
+      replies[0]!.resolve(listed);
+      await restore;
+      state.projects = [];
+      replies[1]!.resolve([
+        { path: '/repo', dirty: true, missing: false },
+        { path: '/repo/linked', dirty: true, missing: false },
+      ]);
+      await settle();
+
+      expect(project.worktrees.map((worktree) => worktree.dirty)).toEqual([false, false]);
+      expect(refreshSidebar).toHaveBeenCalledOnce();
     });
 
     it('is what boot asks for, and the only caller that defers', () => {

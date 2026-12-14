@@ -104,7 +104,7 @@ describe('agent skill suggestions', () => {
 
     expect(state.agentSkills).toEqual([{ name: 'a' }, { name: 'b' }]);
     expect(writeToActive).toHaveBeenCalledOnce();
-    expect(writeToActive.mock.calls[0]![0]).toContain('discovered 1 entries');
+    expect(writeToActive.mock.calls[0]![0]).toContain('discovered 1 entries in /repo.');
   });
 
   it('declares its request counter beside the other module state', () => {

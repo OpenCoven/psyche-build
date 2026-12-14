@@ -2259,11 +2259,22 @@
     // Until the flags arrive, the list's own are used: `missing` only for a
     // directory that is gone. A failed check is tried once more, then the list's
     // flags stand until the project is next listed.
+    function closed() {
+      return state.projects.indexOf(project) === -1;
+    }
     function requestWorktreeStatus(retriesLeft) {
-      invoke("git_worktrees", { root: project.root }).then(mergeWorktreeStatus).catch(function () {
-        if (retriesLeft <= 0 || superseded()) return;
+      invoke("git_worktrees", { root: project.root }).then(function (worktrees) {
+        if (closed()) return;
+        try {
+          mergeWorktreeStatus(worktrees);
+        } catch (error) {
+          // A drawing error is not a failed check; checking again would not help.
+          console.warn("[git_worktrees] could not show dirty flags: " + String(error));
+        }
+      }, function () {
+        if (retriesLeft <= 0 || superseded() || closed()) return;
         setTimeout(function () {
-          if (!superseded()) requestWorktreeStatus(retriesLeft - 1);
+          if (!superseded() && !closed()) requestWorktreeStatus(retriesLeft - 1);
         }, WORKTREE_STATUS_RETRY_MS);
       });
     }
@@ -12608,7 +12619,8 @@
       if (verbose) {
         writeToActive(
           "\r\n\x1b[36m[reload-skills]\x1b[0m discovered " +
-          found.length + " entries.\r\n"
+          found.length + " entries" + (current ? "" : " in " + (workspaceRoot || "your home folder")) +
+          ".\r\n"
         );
       }
       // Re-render the palette in place if it's currently open.
