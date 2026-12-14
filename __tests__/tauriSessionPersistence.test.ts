@@ -1710,6 +1710,37 @@ describe('Tauri workspace persistence model', () => {
     expect(nativeCreate).toContain('finally');
   });
 
+  test.each([true, false])('Retry reattaches after a successful create but failed first attach (pre-admission %s)', async (initial) => {
+    const thread = {
+      id: 'panel', projectId: 'project', launch: { launchKind: 'shell' },
+      status: 'failed', persistentLive: false,
+    };
+    const create = vi.fn().mockResolvedValueOnce(true).mockRejectedValue(new Error('already exists'));
+    const createNativeSessionForThread = compileFunction<(pane: typeof thread, opts?: object) => Promise<unknown>>(
+      functionSource('createNativeSessionForThread'), {
+        findProject: () => ({}), isLiveThread: () => true, nativeSessionRequest: () => ({}),
+        nativeSessionCreatesByProject: new Map(), projectNativeSessionCreateCount: () => 0, invoke: create,
+      },
+    );
+    const attach = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    const retry = compileFunction<(id: string) => Promise<boolean>>(functionSource('retryThread'), {
+      findThread: () => thread, isLiveThread: () => true, isPersistentThread: () => true, setStatus: vi.fn(),
+      createNativeSessionForThread, attachThreadClientAndResolveRecovery: attach,
+    });
+    if (initial) {
+      await createNativeSessionForThread(thread, { mode: 'pre-admission' });
+      expect(await attach(thread)).toBe(false);
+    } else {
+      expect(await retry(thread.id)).toBe(false);
+    }
+    expect(await retry(thread.id)).toBe(true);
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(attach).toHaveBeenCalledTimes(2);
+    thread.persistentLive = false;
+    await expect(createNativeSessionForThread(thread)).rejects.toThrow('already exists');
+    expect(thread.persistentLive).toBe(false);
+  });
+
   test('attaches disposable PTYs with the Rust sessionId contract', () => {
     const attach = functionSource('attachThreadClient');
     expect(attach).toContain('attachPtyAfterReload({');

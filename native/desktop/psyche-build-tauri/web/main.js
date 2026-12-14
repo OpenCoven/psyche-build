@@ -3927,9 +3927,13 @@
       );
     }
     try {
-      return await invoke("native_session_create", {
+      var result = await invoke("native_session_create", {
         request: nativeSessionRequest(thread),
       });
+      // The durable session exists before its first disposable client.
+      // A refused attach must retry that session, not create a second one.
+      thread.persistentLive = true;
+      return result;
     } finally {
       if (projectId) {
         var remaining = projectNativeSessionCreateCount(projectId) - 1;
