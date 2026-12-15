@@ -535,7 +535,7 @@ describe('desktop Tauri layout', () => {
       'tauri-build validates macOSPrivateApi against this entry even though Tauri cfg-gates it off non-macOS targets.',
     );
     expect(cargoToml).toMatch(
-      /\[target\.'cfg\(target_os = "macos"\)'\.dependencies\][\s\S]*window-vibrancy = "0\.6"/,
+      /\[target\.'cfg\(target_os = "macos"\)'\.dependencies\][\s\S]*window-vibrancy = "0\.8"/,
     );
     expect(cargoToml.match(/window-vibrancy/g)).toHaveLength(1);
   });
