@@ -11196,6 +11196,7 @@
         );
       }
       var restoredThreads = state.threads.slice();
+      var terminalsToRemount = [];
       threadSnapshot.forEach(function (entry) {
         if (restoredThreads.some(function (thread) {
           return thread.id === entry.thread.id;
@@ -11218,6 +11219,9 @@
           : "exited";
         thread.sidebarStatusKey = thread.status === "failed" ? "error" : "done";
         thread.finishedAt = Date.now();
+        if (thread.pane && thread.kind !== "web" && thread.kind !== "git") {
+          terminalsToRemount.push(thread);
+        }
         thread.term = null;
         thread.host = null;
         thread.pane = null;
@@ -11295,6 +11299,9 @@
       project.lastActiveThreadId = lastActiveThreadIdSnapshot;
       project.closing = false;
       if (project.root) closingNativeProjectRoots.delete(project.root);
+      // Exited sessions have no sidebar row. Restore their pane and Retry
+      // menu after the layout, without starting a new client or shell.
+      terminalsToRemount.forEach(function (thread) { mountTerminal(thread); });
       renderPaneWorkspace({ preserveTerminalFocus: false });
       var restoredActiveFile = state.activeProjectId === id
         ? state.openFiles.find(function (file) {

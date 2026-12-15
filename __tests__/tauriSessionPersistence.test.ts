@@ -1845,7 +1845,13 @@ describe('Tauri workspace persistence model', () => {
     const invoke = vi.fn(async (command: string, _args?: unknown) => replies[command]?.() ?? true);
     const noop = () => undefined;
     const saveWorkspaceSoon = vi.fn();
+    const mountTerminal = vi.fn((pane: typeof thread) => {
+      expect(state.threads).toContain(pane);
+      expect(pane.terminalController).toBeNull();
+      pane.pane = { status: pane.status };
+    });
     const deps = {
+      mountTerminal,
       state, invoke, saveWorkspaceSoon, saveWorkspaceNow: noop, setStatus: noop,
       createNativeSessionForThread: () => invoke('native_session_create'),
       attachThreadClientAndResolveRecovery: () => invoke('pty_attach'),
@@ -1872,8 +1878,25 @@ describe('Tauri workspace persistence model', () => {
       retryThread: (id: string) => Promise<boolean>;
     } = Function(...Object.keys(deps), '"use strict";\n' + functions +
       '\nreturn { attachThreadClient, handlePtyExit, closeThread, removeProject, retryThread };')(...Object.values(deps));
-    return { ...api, thread, state, invoke, saveWorkspaceSoon };
+    return { ...api, mountTerminal, thread, state, invoke, saveWorkspaceSoon };
   }
+
+  test('rollback restores the exited terminal and its Retry menu without restarting a stopped shell', async () => {
+    const h = closeRace({});
+    const dispose = vi.fn();
+    const oldPane = { status: 'running' };
+    Object.assign(h.thread, {
+      pane: oldPane, terminalController: { dispose }, ptyStarted: true, ptyGeneration: 7,
+    });
+    expect(await h.removeProject('p')).toBe(false);
+    expect(dispose).toHaveBeenCalledOnce();
+    expect(h.mountTerminal).toHaveBeenCalledExactlyOnceWith(h.thread);
+    expect(h.thread.pane).not.toBe(oldPane);
+    expect(h.thread.pane).toEqual({ status: 'exited' });
+    expect(h.invoke.mock.calls.map(([name]) => name)).toEqual(['native_session_stop', 'pty_stop']);
+    expect(await h.retryThread('pane')).toBe(true);
+    expect(h.invoke.mock.calls.slice(-2).map(([name]) => name)).toEqual(['native_session_create', 'pty_attach']);
+  });
 
   test.each([false, true])('Stop cancels discovery before Retry can launch a session (refused: %s)', async (refused) => {
     const list = pendingTerminalCall<string[]>();
