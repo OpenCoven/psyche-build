@@ -1829,6 +1829,132 @@ describe('Tauri workspace persistence model', () => {
     }
   });
 
+  function pendingTerminalCall<T>() {
+    let resolve!: (value: T) => void;
+    let reject!: (error: Error) => void;
+    const promise = new Promise<T>((ok, fail) => { resolve = ok; reject = fail; });
+    return { promise, resolve, reject };
+  }
+
+  function closeRace(replies: Record<string, () => Promise<unknown>>) {
+    const thread: Record<string, any> = {
+      id: 'pane', projectId: 'p', kind: 'shell', launch: { launchKind: 'shell' },
+      status: 'running', persistentLive: true, ptyStarted: false, metricsGeneration: 0,
+    };
+    const state = { threads: [thread], projects: [{ id: 'p', root: '/project' }], openFiles: [] };
+    const invoke = vi.fn(async (command: string, _args?: unknown) => replies[command]?.() ?? true);
+    const noop = () => undefined;
+    const saveWorkspaceSoon = vi.fn();
+    const deps = {
+      state, invoke, saveWorkspaceSoon, saveWorkspaceNow: noop, setStatus: noop,
+      createNativeSessionForThread: () => invoke('native_session_create'),
+      attachThreadClientAndResolveRecovery: () => invoke('pty_attach'),
+      attentionTracker: { forget: noop }, syncThreadAttentionChrome: noop, clearThreadAttention: noop,
+      ensureThreadPtyController: noop, syncThreadPaneMetadata: noop, refreshTabs: noop, refreshSidebar: noop,
+      PTY_ATTACH_RETRY_DELAYS_MS: [120], forgetThreadInSets: noop, detachThreadPane: noop,
+      renderPaneWorkspace: noop, projectNativeSessionCreateCount: () => 0,
+      fileNavigationInFlight: false, fileDecisionInFlight: false, guardDirtyFiles: () => true,
+      closingNativeProjectRoots: new Set(), beginWorkspaceSaveCriticalSection: noop,
+      flushWorkspaceSaveCriticalSection: async () => { throw new Error('write denied'); },
+      finishWorkspaceSaveCriticalSection: noop, syncProjectBrowser: noop, filesPanes: new Map(),
+      covenDiscovery: {}, PsycheSessions: { invalidateCovenRequests: noop },
+    };
+    const functions = [
+      'findThread', 'findProject', 'isPersistentThread', 'isLiveThread', 'stopThreadPty',
+      'attachThreadClient', 'attachPtyAfterReload', 'handlePtyExit', 'settlePaneAfterFailedClose',
+      'closeThread', 'removeProject', 'retryThread',
+    ].map(functionSource).join('\n');
+    const api = Function(...Object.keys(deps), '"use strict";\n' + functions +
+      '\nreturn { attachThreadClient, handlePtyExit, closeThread, removeProject, retryThread };')(...Object.values(deps));
+    return { thread, state, invoke, saveWorkspaceSoon, ...api };
+  }
+
+  test.each([false, true])('Stop cancels discovery before Retry can launch a session (refused: %s)', async (refused) => {
+    const list = pendingTerminalCall<string[]>();
+    const h = closeRace({
+      native_session_list: () => list.promise,
+      native_session_stop: async () => { if (refused) throw new Error('refused'); },
+    });
+    Object.assign(h.thread, { status: 'failed', sessionDiscoveryPending: true });
+    const retry = h.retryThread('pane');
+    const close = h.closeThread('pane');
+    list.resolve([]);
+    expect(await retry).toBe(false);
+    expect(await close).toBe(!refused);
+    const commands = () => h.invoke.mock.calls.map(([command]) => command);
+    expect(commands()).not.toContain('native_session_create');
+    expect(commands()).not.toContain('pty_attach');
+    if (refused) {
+      expect(h.thread.sessionDiscoveryPending).toBe(true);
+      expect(await h.retryThread('pane')).toBe(true);
+      expect(commands().slice(-3)).toEqual(['native_session_list', 'native_session_create', 'pty_attach']);
+    }
+  });
+
+  test.each([7, 8])('a refused close retains only the early exit for the acknowledged generation %s', async (generation) => {
+    const attach = pendingTerminalCall<{ generation: number }>();
+    const stop = pendingTerminalCall<void>();
+    const h = closeRace({
+      pty_attach: () => attach.promise, native_session_stop: () => stop.promise,
+      native_session_list: async () => ['pane'],
+    });
+    const starting = h.attachThreadClient(h.thread);
+    const closing = h.closeThread('pane');
+    await h.handlePtyExit({ thread_id: 'pane', generation: 7, code: 0 });
+    await h.handlePtyExit({ thread_id: 'pane', generation: 6, code: 1 });
+    stop.reject(new Error('refused'));
+    expect(await closing).toBe(false);
+    attach.resolve({ generation });
+    expect(await starting).toBe(generation === 8);
+    expect(h.thread).toMatchObject(generation === 8
+      ? { status: 'running', ptyStarted: true, ptyGeneration: 8 }
+      : { status: 'failed', ptyStarted: false, persistentLive: true, exitCode: 0 });
+  });
+
+  test.each([false, true])('closing retires pending exit discovery even after removal rollback (%s)', async (rollback) => {
+    const list = pendingTerminalCall<string[]>();
+    const h = closeRace({ native_session_list: () => list.promise });
+    Object.assign(h.thread, { ptyGeneration: 7, ptyStarted: true });
+    const exit = h.handlePtyExit({ thread_id: 'pane', generation: 7, code: 0 });
+    if (rollback) expect(await h.removeProject('p')).toBe(false);
+    else expect(await h.closeThread('pane')).toBe(true);
+    list.resolve(['pane']);
+    expect(await exit).toBe(false);
+    expect(h.saveWorkspaceSoon).not.toHaveBeenCalled();
+    if (rollback) expect(h.thread).toMatchObject({ status: 'exited', persistentLive: false });
+    else expect(h.state.threads).toHaveLength(0);
+  });
+
+  test.each(['success', 'failure', 'backoff'])('rollback retires pre-stop attachment (%s)', async (result) => {
+    vi.useFakeTimers();
+    try {
+      const first = pendingTerminalCall<{ generation: number }>();
+      let calls = 0;
+      const h = closeRace({ pty_attach: async () => ++calls === 1 ? first.promise : { generation: 9 } });
+      const starting = h.attachThreadClient(h.thread);
+      if (result === 'backoff') {
+        first.reject(new Error("thread 'pane' already running"));
+        await vi.advanceTimersByTimeAsync(0);
+        expect(vi.getTimerCount()).toBe(1);
+      }
+      expect(await h.removeProject('p')).toBe(false);
+      expect(h.state.threads).toEqual([h.thread]);
+      expect(h.thread).toMatchObject({ status: 'exited', persistentLive: false, startInFlight: false });
+      if (result === 'success') first.resolve({ generation: 7 });
+      else if (result === 'failure') first.reject(new Error('refused'));
+      await vi.runAllTimersAsync();
+      expect(await starting).toBe(false);
+      expect(calls).toBe(1);
+      expect(h.thread).toMatchObject({ status: 'exited', ptyStarted: false });
+      if (result === 'success') {
+        expect(h.invoke).toHaveBeenCalledWith('pty_stop', expect.objectContaining({ threadId: 'pane', generation: 7 }));
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+
   test.each([true, false])('a failed close reconciles a matching exit (session live %s)', async (live) => {
     const thread = {
       id: 'panel', launch: { launchKind: 'shell' }, status: 'running', ptyStarted: true, ptyGeneration: 41,

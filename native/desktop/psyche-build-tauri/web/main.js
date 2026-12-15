@@ -3468,7 +3468,13 @@
     if (thread.closing || thread.closeStarted) {
       // A successful close discards the pane. If stop fails we still owe
       // the retained pane its current client's exit and session lookup.
-      if (thread.ptyStarted && knownNativeGeneration !== null &&
+      if (thread.pendingAttach && Number.isSafeInteger(payload.generation) && payload.generation > 0) {
+        // The native waiter can finish before pty_attach returns its generation.
+        // Compare at acknowledgement, keeping newer exits ahead of delayed ones.
+        if (!thread.exitDuringClose || payload.generation > thread.exitDuringClose.generation) {
+          thread.exitDuringClose = payload;
+        }
+      } else if (thread.ptyStarted && knownNativeGeneration !== null &&
           payload.generation === knownNativeGeneration) thread.exitDuringClose = payload;
       return false;
     }
@@ -4791,6 +4797,8 @@
     syncThreadPaneMetadata(thread);
     refreshSidebar();
     refreshTabs();
+    var attachment = {};
+    thread.pendingAttach = attachment;
     return attachPtyAfterReload({
       options: {
         threadId: thread.id,
@@ -4802,12 +4810,23 @@
     }, function () {
       return isLiveThread(thread) && !thread.closeStarted && thread.ptyLifecycleToken === ptyLifecycleToken;
     }).then(function (ptyStartResult) {
+      var generation = ptyStartResult && Number.isSafeInteger(ptyStartResult.generation) &&
+        ptyStartResult.generation > 0 ? ptyStartResult.generation : null;
+      if (thread.pendingAttach !== attachment) {
+        // Project rollback may already have restored this object with a new client.
+        if (generation === null) return false;
+        return stopThreadPty({ id: thread.id, ptyGeneration: generation }).then(function () { return false; });
+      }
+      thread.pendingAttach = null;
       thread.startInFlight = false;
-      thread.ptyGeneration = ptyStartResult && Number.isSafeInteger(ptyStartResult.generation) &&
-        ptyStartResult.generation > 0
-        ? ptyStartResult.generation
-        : null;
+      thread.ptyGeneration = generation;
+      var earlyExit = thread.exitDuringClose;
+      if (earlyExit && earlyExit.generation !== generation) thread.exitDuringClose = null;
       if (!isLiveThread(thread)) return stopThreadPty(thread).then(function () { return false; });
+      if (thread.exitDuringClose) {
+        thread.exitDuringClose = null;
+        return handlePtyExit(earlyExit).then(function () { return false; });
+      }
       if (thread.exitDuringStart) {
         thread.exitDuringStart = false;
         thread.ptyGeneration = null;
@@ -4832,6 +4851,9 @@
       if (state.activeThreadId === thread.id) setProjectStatus(findProject(thread.projectId), "ok");
       return true;
     }).catch(function (error) {
+      if (thread.pendingAttach !== attachment) return false;
+      thread.pendingAttach = null;
+      thread.exitDuringClose = null;
       thread.startInFlight = false;
       thread.ptyGeneration = null;
       if (terminalController &&
@@ -4933,7 +4955,7 @@
           }
           return false;
         }
-        if (!isLiveThread(thread) || thread.closeStarted) return false;
+        if (thread.cancelDiscoveryRetry || !isLiveThread(thread) || thread.closeStarted) return false;
         var owner = findProject(thread.projectId);
         if (!owner || owner.closing) return false;
         thread.persistentLive = sessionIds.indexOf(thread.id) !== -1;
@@ -4960,7 +4982,10 @@
       }
       return await attachThreadClientAndResolveRecovery(thread);
     } finally {
-      if (thread.retryInFlight === retryInFlight) thread.retryInFlight = null;
+      if (thread.retryInFlight === retryInFlight) {
+        thread.retryInFlight = null;
+        thread.cancelDiscoveryRetry = false;
+      }
       finishRetry();
     }
   }
@@ -7456,6 +7481,8 @@
       if (!thread || thread.closeStarted) return false;
     }
     if (protectCovenRecovery && thread.retryInFlight) {
+      // Stop wins over a discovery reply. Still drain any creation already sent.
+      if (thread.sessionDiscoveryPending) thread.cancelDiscoveryRetry = true;
       await thread.retryInFlight;
       thread = findThread(id);
       if (!thread || thread.closeStarted) return false;
@@ -7493,7 +7520,7 @@
       } catch (error) {
         thread.closeStarted = false;
         thread.closing = false;
-        if (thread.exitDuringClose) {
+        if (thread.exitDuringClose && !thread.pendingAttach) {
           var pendingExit = thread.exitDuringClose;
           thread.exitDuringClose = null;
           await handlePtyExit(pendingExit);
@@ -7511,7 +7538,7 @@
         thread.closeStarted = false;
         thread.closing = false;
         if (!thread.startInFlight) thread.stopRequested = false;
-        if (thread.exitDuringClose) {
+        if (thread.exitDuringClose && !thread.pendingAttach) {
           var pendingExit = thread.exitDuringClose;
           thread.exitDuringClose = null;
           await handlePtyExit(pendingExit);
@@ -7521,6 +7548,12 @@
         return false;
       }
     }
+    // Close is committed. A failed project save may restore the same object,
+    // but no client or discovery operation from before Stop belongs to it.
+    thread.ptyLifecycleToken = (thread.ptyLifecycleToken || 0) + 1;
+    thread.pendingAttach = null;
+    thread.exitDuringClose = null;
+    thread.sessionDiscoveryPending = false;
     if (thread.ptyIoQueue) {
       thread.ptyIoQueue.closed = true;
     }
@@ -11167,6 +11200,9 @@
         var thread = entry.thread;
         thread.closeStarted = false;
         thread.closing = false;
+        thread.startInFlight = false;
+        thread.exitDuringStart = false;
+        thread.stopRequested = false;
         thread.persistentLive = false;
         thread.spawning = false;
         thread.status = thread.launch &&
