@@ -3047,6 +3047,26 @@ fn parse_git_worktrees(raw: &str) -> Vec<GitWorktree> {
         .collect()
 }
 
+/// The worktree list alone, without the status check per worktree that sets
+/// `dirty`. Placing restored panes needs only the paths, and on a repository
+/// with many worktrees the checks take seconds, so the desktop asks for them
+/// in a second call that restore does not wait on (#649). `missing` here means
+/// the worktree's directory is gone, which is what the full check reports most
+/// often; a worktree whose status check fails for another reason shows as
+/// present until the full list replaces this one.
+pub(crate) fn git_worktree_list(root: String) -> Result<Vec<GitWorktree>, String> {
+    let root = canonical_project_root(&root)?.to_string_lossy().to_string();
+    let raw = run_git_metadata(&root, &["worktree", "list", "--porcelain"])?;
+    let mut worktrees = parse_git_worktrees(&raw);
+    for worktree in worktrees
+        .iter_mut()
+        .filter(|worktree| !worktree.prunable && !worktree.bare)
+    {
+        worktree.missing = !Path::new(&worktree.path).is_dir();
+    }
+    Ok(worktrees)
+}
+
 pub(crate) fn git_worktrees(root: String) -> Result<Vec<GitWorktree>, String> {
     let root = canonical_project_root(&root)?.to_string_lossy().to_string();
     let policy = Arc::new(GitInspectionPolicy::new(&root)?);
@@ -3259,9 +3279,18 @@ pub(crate) mod commands {
             .map_err(|error| format!("git command stopped: {error}"))?
     }
 
+    /// `status: false` returns the list without the dirty checks; see
+    /// `git_worktree_list`. Leaving it out keeps the full list.
     #[tauri::command]
-    pub(crate) async fn git_worktrees(root: String) -> Result<Vec<GitWorktree>, String> {
-        off_main_thread(move || super::git_worktrees(root)).await
+    pub(crate) async fn git_worktrees(
+        root: String,
+        status: Option<bool>,
+    ) -> Result<Vec<GitWorktree>, String> {
+        if status == Some(false) {
+            off_main_thread(move || super::git_worktree_list(root)).await
+        } else {
+            off_main_thread(move || super::git_worktrees(root)).await
+        }
     }
 
     #[tauri::command]
@@ -3845,6 +3874,61 @@ mod tests {
                 1,
                 "{scope} filter config must be snapshotted once for the complete worktree operation: {queries:?}"
             );
+        }
+    }
+
+    #[test]
+    fn git_worktree_list_runs_one_git_command_and_leaves_dirty_flags_to_the_full_list() {
+        let tree = TempTree::new("git-worktree-list-only");
+        let repository = tree.root.join("repository");
+        std::fs::create_dir_all(&repository).unwrap();
+        run_test_git(&repository, &["init", "-q"]);
+        run_test_git(&repository, &["config", "user.name", "Psyche Tests"]);
+        run_test_git(
+            &repository,
+            &["config", "user.email", "psyche-tests@example.invalid"],
+        );
+        std::fs::write(repository.join("tracked.txt"), "baseline\n").unwrap();
+        run_test_git(&repository, &["add", "tracked.txt"]);
+        run_test_git(&repository, &["commit", "-qm", "baseline"]);
+        let dirty = tree.root.join("dirty");
+        let gone = tree.root.join("gone");
+        for (path, branch) in [(&dirty, "dirty"), (&gone, "gone")] {
+            run_test_git(
+                &repository,
+                &["worktree", "add", "-q", "-b", branch, path_text(path)],
+            );
+        }
+        std::fs::write(dirty.join("tracked.txt"), "changed\n").unwrap();
+        std::fs::remove_dir_all(&gone).unwrap();
+        TEST_GIT_COMMAND_COUNT.with(|count| *count.borrow_mut() = 0);
+
+        let listed = git_worktree_list(path_text(&repository).to_string()).unwrap();
+
+        assert_eq!(
+            TEST_GIT_COMMAND_COUNT.with(|count| *count.borrow()),
+            1,
+            "the list alone must not run a status check per worktree"
+        );
+        let full = git_worktrees(path_text(&repository).to_string()).unwrap();
+        let paths = |worktrees: &[GitWorktree]| {
+            worktrees
+                .iter()
+                .map(|worktree| worktree.path.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            paths(&listed),
+            paths(&full),
+            "both calls list the same worktrees"
+        );
+        assert!(listed.iter().all(|worktree| !worktree.dirty));
+        assert!(full[1].path.ends_with("dirty") && full[1].dirty);
+        // Some versions of git already mark a deleted worktree prunable; either
+        // way, both calls must report it missing and the present ones not.
+        for worktrees in [&listed, &full] {
+            assert!(!worktrees[0].missing && !worktrees[1].missing);
+            assert!(worktrees[2].path.ends_with("gone") && worktrees[2].missing);
         }
     }
 
