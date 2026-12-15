@@ -3465,19 +3465,22 @@
     if (hasNativeGeneration && Number.isSafeInteger(payload.generation) &&
         payload.generation > 0 && knownNativeGeneration !== null &&
         payload.generation !== knownNativeGeneration) return false;
+    // A stopped client can exit after rollback or a refused close, even
+    // before its own attach reply. Wait for the replacement's generation.
+    if (thread.pendingAttach && (thread.closing || thread.closeStarted || thread.replacingClient) &&
+        Number.isSafeInteger(payload.generation) && payload.generation > 0) {
+      var early = thread.pendingAttach.exit;
+      if (!early || payload.generation > early.generation) thread.pendingAttach.exit = payload;
+      return false;
+    }
     if (thread.closing || thread.closeStarted) {
-      // A successful close discards the pane. If stop fails we still owe
-      // the retained pane its current client's exit and session lookup.
-      if (thread.pendingAttach && Number.isSafeInteger(payload.generation) && payload.generation > 0) {
-        // The native waiter can finish before pty_attach returns its generation.
-        // Compare at acknowledgement, keeping newer exits ahead of delayed ones.
-        if (!thread.exitDuringClose || payload.generation > thread.exitDuringClose.generation) {
-          thread.exitDuringClose = payload;
-        }
-      } else if (thread.ptyStarted && knownNativeGeneration !== null &&
+      // If Stop fails we still owe the retained pane its session lookup,
+      // including an attach acknowledged while close was in progress.
+      if (knownNativeGeneration !== null &&
           payload.generation === knownNativeGeneration) thread.exitDuringClose = payload;
       return false;
     }
+    if (thread.replacingClient && knownNativeGeneration === null) return false;
     var stoppedByUser = thread.stopRequested;
     var exitAccepted = true;
     if (thread.terminalController &&
@@ -4820,13 +4823,15 @@
       thread.pendingAttach = null;
       thread.startInFlight = false;
       thread.ptyGeneration = generation;
-      var earlyExit = thread.exitDuringClose;
-      if (earlyExit && earlyExit.generation !== generation) thread.exitDuringClose = null;
-      if (!isLiveThread(thread)) return stopThreadPty(thread).then(function () { return false; });
-      if (thread.exitDuringClose) {
-        thread.exitDuringClose = null;
-        return handlePtyExit(earlyExit).then(function () { return false; });
+      var earlyExit = attachment.exit && attachment.exit.generation === generation
+        ? attachment.exit : null;
+      if (!isLiveThread(thread)) {
+        thread.replacingClient = true;
+        thread.exitDuringClose = earlyExit;
+        return stopThreadPty(thread).then(function () { return false; });
       }
+      thread.replacingClient = false;
+      if (earlyExit) return handlePtyExit(earlyExit).then(function () { return false; });
       if (thread.exitDuringStart) {
         thread.exitDuringStart = false;
         thread.ptyGeneration = null;
@@ -7520,7 +7525,7 @@
       } catch (error) {
         thread.closeStarted = false;
         thread.closing = false;
-        if (thread.exitDuringClose && !thread.pendingAttach) {
+        if (thread.exitDuringClose) {
           var pendingExit = thread.exitDuringClose;
           thread.exitDuringClose = null;
           await handlePtyExit(pendingExit);
@@ -7538,7 +7543,7 @@
         thread.closeStarted = false;
         thread.closing = false;
         if (!thread.startInFlight) thread.stopRequested = false;
-        if (thread.exitDuringClose && !thread.pendingAttach) {
+        if (thread.exitDuringClose) {
           var pendingExit = thread.exitDuringClose;
           thread.exitDuringClose = null;
           await handlePtyExit(pendingExit);
@@ -11203,6 +11208,7 @@
         thread.startInFlight = false;
         thread.exitDuringStart = false;
         thread.stopRequested = false;
+        thread.replacingClient = true;
         thread.persistentLive = false;
         thread.spawning = false;
         thread.status = thread.launch &&

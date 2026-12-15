@@ -1911,6 +1911,62 @@ describe('Tauri workspace persistence model', () => {
       : { status: 'failed', ptyStarted: false, persistentLive: true, exitCode: 0 });
   });
 
+  test('an exit after attachment acknowledgement but before Stop refusal rechecks the session', async () => {
+    const stop = pendingTerminalCall<void>();
+    const h = closeRace({
+      pty_attach: async () => ({ generation: 7 }), native_session_stop: () => stop.promise,
+      native_session_list: async () => [],
+    });
+    const starting = h.attachThreadClient(h.thread);
+    const closing = h.closeThread('pane');
+    expect(await starting).toBe(false);
+    await h.handlePtyExit({ thread_id: 'pane', generation: 7, code: 0 });
+    stop.reject(new Error('refused'));
+    expect(await closing).toBe(false);
+    expect(h.thread).toMatchObject({ status: 'exited', persistentLive: false, exitCode: 0 });
+  });
+
+  test.each(['acknowledged', 'pending', 'backoff', 'current'])('replacement compares early exits to its own attachment (%s)', async (order) => {
+    vi.useFakeTimers();
+    try {
+      const first = pendingTerminalCall<{ generation: number }>();
+      const second = pendingTerminalCall<{ generation: number }>();
+      let attempts = 0;
+      const h = closeRace({
+        pty_attach: async () => {
+          if (++attempts === 1) return first.promise;
+          if (order === 'backoff' && attempts === 2) throw new Error("thread 'pane' cleanup in progress");
+          return second.promise;
+        },
+        native_session_list: async () => ['pane'],
+      });
+      const prior = h.attachThreadClient(h.thread);
+      if (order !== 'pending') {
+        first.resolve({ generation: 7 });
+        expect(await prior).toBe(true);
+      }
+      expect(await h.removeProject('p')).toBe(false);
+      h.thread.persistentLive = true;
+      const replacement = h.attachThreadClient(h.thread);
+      await vi.advanceTimersByTimeAsync(0);
+      const current = order === 'current';
+      await h.handlePtyExit({ thread_id: 'pane', generation: current ? 8 : 7, code: 0 });
+      if (order === 'pending') {
+        first.resolve({ generation: 7 });
+        expect(await prior).toBe(false);
+      }
+      await vi.runAllTimersAsync();
+      second.resolve({ generation: 8 });
+      expect(await replacement).toBe(!current);
+      expect(h.thread).toMatchObject(current
+        ? { status: 'failed', ptyStarted: false, exitCode: 0 }
+        : { status: 'running', ptyStarted: true, ptyGeneration: 8 });
+      expect(h.invoke).not.toHaveBeenCalledWith('pty_stop', expect.objectContaining({ generation: 8 }));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   test.each([false, true])('closing retires pending exit discovery even after removal rollback (%s)', async (rollback) => {
     const list = pendingTerminalCall<string[]>();
     const h = closeRace({ native_session_list: () => list.promise });
@@ -1953,7 +2009,6 @@ describe('Tauri workspace persistence model', () => {
       vi.useRealTimers();
     }
   });
-
 
   test.each([true, false])('a failed close reconciles a matching exit (session live %s)', async (live) => {
     const thread = {
