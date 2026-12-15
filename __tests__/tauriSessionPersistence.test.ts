@@ -1864,9 +1864,15 @@ describe('Tauri workspace persistence model', () => {
       'attachThreadClient', 'attachPtyAfterReload', 'handlePtyExit', 'settlePaneAfterFailedClose',
       'closeThread', 'removeProject', 'retryThread',
     ].map(functionSource).join('\n');
-    const api = Function(...Object.keys(deps), '"use strict";\n' + functions +
+    const api: {
+      attachThreadClient: (pane: typeof thread) => Promise<boolean>;
+      handlePtyExit: (payload: object) => Promise<boolean>;
+      closeThread: (id: string) => Promise<boolean>;
+      removeProject: (id: string) => Promise<boolean>;
+      retryThread: (id: string) => Promise<boolean>;
+    } = Function(...Object.keys(deps), '"use strict";\n' + functions +
       '\nreturn { attachThreadClient, handlePtyExit, closeThread, removeProject, retryThread };')(...Object.values(deps));
-    return { thread, state, invoke, saveWorkspaceSoon, ...api };
+    return { ...api, thread, state, invoke, saveWorkspaceSoon };
   }
 
   test.each([false, true])('Stop cancels discovery before Retry can launch a session (refused: %s)', async (refused) => {
