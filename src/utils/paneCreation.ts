@@ -74,6 +74,7 @@ import {
   type TmuxPanePresence,
   type VerifiedPaneTeardownResult,
 } from './paneTeardown.js';
+import { planPaneAgent } from './paneLaunchPlan.js';
 import { createPsychePaneId } from './paneIdentity.js';
 import { runGitProcess } from './gitProcess.js';
 import { writeWorktreeRecoveryMarker } from '../services/WorktreeRecoveryMarker.js';
@@ -568,6 +569,12 @@ async function createPaneWithSlugOwnership(
   }
 }
 
+/**
+ * The caller owns any reuse lease and the slug reservation. This function owns
+ * the tmux allocation and any new worktree lease until the registry is durable.
+ * Before persistence, rollback needs confirmed teardown and a matching created
+ * worktree identity. Afterwards a launch failure leaves the saved pane intact.
+ */
 async function createPaneWithReuseReservation(
   options: CreatePaneOptions,
   availableAgents: AgentName[]
@@ -584,8 +591,8 @@ async function createPaneWithReuseReservation(
     focusedTmuxPaneId,
     selectedPaneId,
   } = options;
-  let {
-    agent,
+  const {
+    agent: requestedAgent,
     existingWorktree,
     projectRoot: optionsProjectRoot,
   } = options;
@@ -604,27 +611,14 @@ async function createPaneWithReuseReservation(
 
   let paneProjectName = path.basename(projectRoot);
 
-  // If no agent specified, check settings for default agent unless caller explicitly disabled auto-selection.
-  if (!agent && !skipAgentSelection && settings.defaultAgent) {
-    // Only use default if it's available
-    if (availableAgents.includes(settings.defaultAgent)) {
-      agent = settings.defaultAgent;
-    }
-  }
-
-  // Determine if we need agent choice
-  if (!agent && !skipAgentSelection && availableAgents.length > 1) {
-    // Need to ask which agent to use
+  const plan = planPaneAgent(requestedAgent, skipAgentSelection, settings.defaultAgent, availableAgents);
+  if (plan.kind === 'choose') {
     return {
       pane: null as any,
       needsAgentChoice: true,
     };
   }
-
-  // Auto-select agent if only one is available or if not specified
-  if (!agent && !skipAgentSelection && availableAgents.length === 1) {
-    agent = availableAgents[0];
-  }
+  const { agent } = plan;
 
   // Trigger before_pane_create hook
   await triggerHook('before_pane_create', projectRoot, undefined, {
@@ -728,21 +722,18 @@ async function createPaneWithReuseReservation(
     tmuxService,
     'pane allocation',
   );
-  // Self-healing: Try to create pane, if it fails due to stale controlPaneId, fix and retry
+  // The welcome pane survives until the new pane has been persisted. A stale
+  // control pane can be replaced below without changing the insertion target.
+  const allocatePane = (sidebarId: string) => {
+    if (isFirstContentPane) return setupSidebarLayout(sidebarId, projectRoot);
+    return splitPane(
+      insertion
+        ? { targetPane: insertion.targetTmuxPaneId, cwd: projectRoot }
+        : { cwd: projectRoot }
+    );
+  };
   try {
-    if (isFirstContentPane) {
-      // First, create the tmux pane but DON'T destroy welcome pane yet
-      // This way we can save the pane to config first, THEN destroy welcome pane
-      paneInfo = setupSidebarLayout(controlPaneId, projectRoot);
-    } else {
-      // Subsequent panes - always split horizontally, let layout manager organize
-      // Get actual psyche pane IDs (not welcome pane) from existingPanes
-      paneInfo = splitPane(
-        insertion
-          ? { targetPane: insertion.targetTmuxPaneId, cwd: projectRoot }
-          : { cwd: projectRoot }
-      );
-    }
+    paneInfo = allocatePane(controlPaneId);
   } catch (error) {
     // Check if error is due to stale pane ID (can't find pane)
     const errorMsg = error instanceof Error ? error.message : String(error);
@@ -772,16 +763,7 @@ async function createPaneWithReuseReservation(
         throw error; // Re-throw original error
       }
 
-      // Retry pane creation with corrected controlPaneId
-      if (isFirstContentPane) {
-        paneInfo = setupSidebarLayout(controlPaneId, projectRoot);
-      } else {
-        paneInfo = splitPane(
-          insertion
-            ? { targetPane: insertion.targetTmuxPaneId, cwd: projectRoot }
-            : { cwd: projectRoot }
-        );
-      }
+      paneInfo = allocatePane(controlPaneId);
     } else {
       // Different error, re-throw
       throw error;
