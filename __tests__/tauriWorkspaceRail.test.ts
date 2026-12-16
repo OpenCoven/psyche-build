@@ -463,12 +463,12 @@ describe('Tauri project/worktree/pane rail', () => {
       'createDisclosure',
       'createStatusIndicator',
       'createCategoryLabel',
-      'createBranchGroup',
-      'createProjectGroup',
     ]) {
       expect(mainJs).toContain(`function ${helper}(`);
     }
     const renderer = functionSource(mainJs, 'renderSessionList');
+    expect(renderer).toContain('PsycheSessions.createBranchGroup(');
+    expect(renderer).toContain('PsycheSessions.createProjectGroup(');
     expect(renderer).toContain('PsycheSessions.createSessionRow(');
     expect(renderer).toContain('projectParts.disclosure.addEventListener("click"');
     expect(renderer).toContain('branchParts.disclosure.addEventListener("click"');
@@ -553,7 +553,8 @@ describe('Tauri project/worktree/pane rail', () => {
     expect(mainJs).toContain('armLocalClose();');
     expect(mainJs).not.toContain('dismissLocalRow');
     expect(mainJs).toContain('if (index === -1) return;');
-    expect(mainJs).toContain('session-attention-badge');
+    const groups = readFileSync('native/desktop/psyche-build-tauri/web/sessions/session-groups.mjs', 'utf8');
+    expect(groups).toContain('session-attention-badge');
     expect(styles).toMatch(/\.session-attention-badge\s*\{/);
 
     const closeRule = styles.match(/\.session-close\s*\{([^}]*)\}/)?.[1] ?? '';

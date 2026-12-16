@@ -44,3 +44,4 @@ export {
   updateProjectAppearance,
 } from './project-appearance.mjs';
 export { createSessionRow, sessionRowOptions } from './session-row.mjs';
+export { createProjectGroup, createBranchGroup } from './session-groups.mjs';

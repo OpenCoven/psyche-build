@@ -666,12 +666,10 @@ describe('Tauri Coven session project rail', () => {
     expect(rendererSource).not.toContain('aria-pressed');
     expect(mainJs).not.toContain('function createCovenSessionRow(');
     const rowSource = sessionRowSource;
-    const branchSource = extractFunctionSource(mainJs, 'createBranchGroup');
     expect(rowSource).toContain('document.createElement("div")');
     expect(rowSource).not.toContain('document.createElement("button")');
     expect(rowSource).toContain('role", "treeitem');
     expect(rowSource).toContain('aria-selected');
-    expect(branchSource).not.toContain('group.setAttribute("aria-disabled", "true")');
     expect(rowSource).toContain('paneGlyphFor(rowModel.kind)');
   });
 
@@ -681,8 +679,14 @@ describe('Tauri Coven session project rail', () => {
     );
     const rendererSource = extractFunctionSource(mainJs, 'renderSessionList');
     expect(rendererSource).toContain('sessionListEl.setAttribute("role", "tree")');
-    expect(extractFunctionSource(mainJs, 'createProjectGroup')).toContain('aria-level", "1');
-    expect(extractFunctionSource(mainJs, 'createBranchGroup')).toContain('aria-level", "2');
-    expect(sessionRowSource).toContain('aria-level", "3');
+    const renderer = createRenderer({
+      threads: [{ id: 'local', projectId: 'alpha', name: 'Local', status: 'running' }],
+    });
+    renderer.render();
+    const tree = renderer.sessionListEl;
+    expect(tree.querySelector('.session-project')?.getAttribute('aria-level')).toBe('1');
+    expect(tree.querySelector('.session-branch')?.getAttribute('aria-level')).toBe('2');
+    expect(tree.querySelector('.session-branch')?.getAttribute('aria-disabled')).toBeNull();
+    expect(tree.querySelector('.session-row')?.getAttribute('aria-level')).toBe('3');
   });
 });

@@ -721,8 +721,6 @@ export function createRenderer(options: {
     extractFunctionSource(mainJs, 'createDisclosure'),
     extractFunctionSource(mainJs, 'createStatusIndicator'),
     extractFunctionSource(mainJs, 'createCategoryLabel'),
-    extractFunctionSource(mainJs, 'createBranchGroup'),
-    extractFunctionSource(mainJs, 'createProjectGroup'),
     extractFunctionSource(mainJs, 'visibleSessionTreeItems'),
     extractFunctionSource(mainJs, 'focusSessionTreeItem'),
     extractFunctionSource(mainJs, 'parentSessionTreeItem'),

@@ -7964,9 +7964,8 @@
   }
 
   // ============================================================
-  // 7. Sidebar render — sidebar removed; this stays as a no-op alias for
-  //    refreshTabs so existing callsites (PTY events, rename flows, etc.)
-  //    continue to update the surviving project tab strip.
+  // 7. Sidebar and workspace presentation. refreshSidebar updates both
+  //    the session tree and the surrounding tabs, canvas and status chrome.
   // ============================================================
 
   // The fade means "there is more below", so it has to answer whether the list
@@ -9478,199 +9477,6 @@
     row.appendChild(close);
   }
 
-  function createBranchGroup(branchModel, options) {
-    var unavailableState = branchModel.worktree.virtual
-      ? "sessions with no available worktree"
-      : branchModel.worktree.missing ? "worktree is missing" : "";
-    var tooltip = branchModel.worktree.virtual
-      ? "Sessions with no available worktree"
-      : (branchModel.worktree.path || branchModel.title) +
-        (branchModel.worktree.missing ? " — worktree is missing" : "") +
-        (branchModel.autoExpanded
-          ? " — temporarily expanded for search; clear search to restore saved collapse state"
-          : "");
-    var group = document.createElement("div");
-    group.className = "session-branch session-worktree-group"
-      + (options.active ? " is-active selected" : "")
-      + (branchModel.worktree.missing ? " is-missing missing" : "");
-    group.dataset.treeItem = "branch";
-    group.dataset.treeKey = branchModel.key;
-    group.setAttribute("role", "treeitem");
-    group.setAttribute("aria-level", "2");
-    group.setAttribute("tabindex", options.tabindex);
-    group.setAttribute("aria-expanded", branchModel.expanded ? "true" : "false");
-
-    var head = document.createElement("div");
-    head.className = "session-branch-head session-worktree-head";
-    var disclosure = createDisclosure(
-      branchModel.title,
-      branchModel.expanded,
-      branchModel.autoExpanded
-    );
-    if (unavailableState) {
-      disclosure.disabled = true;
-      disclosure.setAttribute("aria-disabled", "true");
-      disclosure.setAttribute(
-        "aria-label",
-        branchModel.title + " unavailable — " + tooltip
-      );
-      disclosure.title = tooltip;
-      attachTooltip(disclosure, tooltip);
-    }
-    var title = document.createElement("span");
-    title.className = "session-branch-name worktree-name";
-    appendHighlightedText(title, branchModel.title, branchModel.titleMatches);
-    var count = document.createElement("span");
-    count.className = "session-branch-count";
-    count.textContent = String(branchModel.count);
-    if (branchModel.worktree.dirty) count.textContent += " ±";
-    count.setAttribute(
-      "aria-label",
-      branchModel.count + " session" + (branchModel.count === 1 ? "" : "s") +
-        (branchModel.attentionCount > 0
-          ? ", " + branchModel.attentionCount + " need attention"
-          : "")
-    );
-    if (branchModel.attentionCount > 0) {
-      var attention = document.createElement("span");
-      attention.className = "session-attention-count session-attention-badge";
-      attention.textContent = "!" + branchModel.attentionCount;
-      count.appendChild(attention);
-    }
-    head.appendChild(disclosure);
-    head.appendChild(title);
-    head.appendChild(count);
-    attachTooltip(head, tooltip);
-    group.setAttribute(
-      "aria-label",
-      branchModel.title + ", " + branchModel.count + " session" +
-        (branchModel.count === 1 ? "" : "s") +
-        (branchModel.attentionCount > 0
-          ? ", " + branchModel.attentionCount + " need attention"
-          : "") +
-        (unavailableState ? ", " + unavailableState : "") +
-        (branchModel.autoExpanded ? ", temporarily expanded for search" : "")
-    );
-    group.title = tooltip;
-
-    var children = document.createElement("div");
-    children.className = "session-branch-children";
-    children.setAttribute("role", "group");
-    group.appendChild(head);
-    return {
-      group: group,
-      head: head,
-      disclosure: disclosure,
-      children: children,
-    };
-  }
-
-  function createProjectGroup(projectModel, options) {
-    var appearance = options.appearance ||
-      PsycheSessions.resolveProjectAppearance(projectModel.project, projectAppearances);
-    var group = document.createElement("section");
-    group.className = "session-project session-group"
-      + (options.current ? " is-current" : "");
-    group.dataset.treeItem = "project";
-    group.dataset.treeKey = projectModel.key;
-    group.dataset.projectId = projectModel.project.id;
-    group.dataset.projectAccent = appearance.accent.id;
-    group.dataset.projectAppearance = appearance.customized ? "custom" : "automatic";
-    group.setAttribute("role", "treeitem");
-    group.setAttribute("aria-level", "1");
-    group.setAttribute("tabindex", options.tabindex);
-    group.setAttribute("aria-expanded", projectModel.expanded ? "true" : "false");
-
-    var head = document.createElement("div");
-    head.className = "session-project-head session-group-head";
-    head.style.setProperty("--project-accent-rgb", appearance.accent.rgb);
-    var disclosure = createDisclosure(
-      projectModel.title,
-      projectModel.expanded,
-      projectModel.autoExpanded
-    );
-    if (appearance.glyph) {
-      var glyph = document.createElement("span");
-      glyph.className = "session-project-glyph";
-      glyph.textContent = appearance.glyph.value;
-      glyph.setAttribute("aria-hidden", "true");
-      head.appendChild(disclosure);
-      head.appendChild(glyph);
-    } else {
-      head.appendChild(disclosure);
-    }
-    var title = document.createElement("span");
-    title.className = "session-project-name";
-    appendHighlightedText(title, projectModel.title, projectModel.titleMatches);
-    var count = document.createElement("span");
-    count.className = "session-project-count";
-    count.textContent = String(projectModel.count);
-    count.setAttribute(
-      "aria-label",
-      projectModel.count + " session" + (projectModel.count === 1 ? "" : "s") +
-        (projectModel.attentionCount > 0
-          ? ", " + projectModel.attentionCount + " need attention"
-          : "")
-    );
-    if (projectModel.attentionCount > 0) {
-      var attention = document.createElement("span");
-      attention.className = "session-attention-count session-attention-badge";
-      attention.textContent = "!" + projectModel.attentionCount;
-      count.appendChild(attention);
-    }
-    // Show brings back the panes hidden on the project's branch; once none
-    // are hidden, Hide puts them away. A project with no panes has neither.
-    var paneCounts = options.paneCounts || { hidden: 0, shown: 0 };
-    var panes = null;
-    if (paneCounts.hidden > 0 || paneCounts.shown > 0) {
-      panes = document.createElement("button");
-      panes.type = "button";
-      panes.className = "session-project-panes";
-      panes.dataset.projectPanes = projectModel.project.id;
-      panes.dataset.paneAction = paneCounts.hidden > 0 ? "show" : "hide";
-      panes.textContent = paneCounts.hidden > 0 ? "Show " + paneCounts.hidden : "Hide";
-      panes.setAttribute(
-        "aria-label",
-        paneCounts.hidden > 0
-          ? "Show " + paneCounts.hidden + " hidden pane" +
-            (paneCounts.hidden === 1 ? "" : "s") + " in " + projectModel.title
-          : "Hide panes in " + projectModel.title
-      );
-    }
-    head.appendChild(title);
-    head.appendChild(count);
-    if (panes) head.appendChild(panes);
-    attachTooltip(
-      head,
-      (projectModel.project.root || projectModel.title) +
-        (projectModel.autoExpanded
-          ? " — temporarily expanded for search; clear search to restore saved collapse state"
-          : "")
-    );
-    group.setAttribute(
-      "aria-label",
-      projectModel.title + ", " + projectModel.count + " session" +
-        (projectModel.count === 1 ? "" : "s") +
-        (projectModel.attentionCount > 0
-          ? ", " + projectModel.attentionCount + " need attention"
-          : "") +
-        (projectModel.autoExpanded ? ", temporarily expanded for search" : "")
-    );
-    group.title = projectModel.project.root || projectModel.title;
-
-    var children = document.createElement("div");
-    children.className = "session-project-children";
-    children.setAttribute("role", "group");
-    group.appendChild(head);
-    return {
-      group: group,
-      head: head,
-      disclosure: disclosure,
-      panes: panes,
-      children: children,
-    };
-  }
-
   function covenToneClass(phase) {
     if (phase === "error" || phase === "incompatible") return "coven-tone-danger";
     if (phase === "unavailable") return "coven-tone-warn";
@@ -10233,17 +10039,19 @@
       sessionListEl.appendChild(summary);
     }
 
+    var groupView = { document, createDisclosure, appendHighlightedText, attachTooltip };
     var sessionRenderRowIndex = 0;
     projectModels.forEach(function (entry) {
       var project = entry.project;
       var projectModel = entry.model;
       var appearance = entry.appearance;
-      var projectParts = createProjectGroup(projectModel, {
+      var projectParts = PsycheSessions.createProjectGroup(projectModel, {
         appearance: appearance,
+        appearances: projectAppearances,
         current: project.id === state.activeProjectId,
         tabindex: "-1",
         paneCounts: typeof projectPaneCounts === "function" ? projectPaneCounts(project) : null,
-      });
+      }, groupView);
       function setProjectExpanded(expanded) {
         if (projectModel.autoExpanded || Boolean(project.collapsed) === !expanded) return false;
         project.collapsed = !expanded;
@@ -10284,10 +10092,10 @@
       if (projectModel.expanded) {
         projectModel.branches.forEach(function (branchModel) {
         var worktree = branchModel.worktree;
-        var branchParts = createBranchGroup(branchModel, {
+        var branchParts = PsycheSessions.createBranchGroup(branchModel, {
           active: !worktree.virtual && project.selectedWorktreePath === worktree.path,
           tabindex: "-1",
-        });
+        }, groupView);
         function setBranchExpanded(expanded) {
           if (worktree.virtual || worktree.missing || branchModel.autoExpanded ||
               Boolean(worktree.collapsed) === !expanded) return false;

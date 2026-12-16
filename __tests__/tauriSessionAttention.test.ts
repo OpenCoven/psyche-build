@@ -660,7 +660,9 @@ describe('desktop shell wiring', () => {
   it('marks the waiting session on the rail, the pane and the minimap', () => {
     const rowSource = readFileSync("native/desktop/psyche-build-tauri/web/sessions/session-row.mjs", "utf8");
     expect(rowSource).toMatch(/rowModel\.needsAttention \? " needs-attention" : ""/);
-    expect(mainJs).toMatch(/attention\.textContent = "!" \+ (?:branchModel|projectModel)\.attentionCount/);
+    // The rendered badge text and accessible labels are exercised in
+    // tauriCovenSessionSiderail/discovery with both local and remote sessions.
+    expect(sessionEntry).toContain('createProjectGroup, createBranchGroup');
     expect(mainJs).toContain('label.textContent = status.label;');
     expect(mainJs).toContain('classList.toggle("needs-attention", !!thread.needsAttention)');
     expect(mainJs).toMatch(/thread\.needsAttention \? " attention" : ""/);
