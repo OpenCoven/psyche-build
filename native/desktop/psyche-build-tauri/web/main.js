@@ -4410,6 +4410,29 @@
     if (terminalController && typeof terminalController.prepareForPtyStart === "function") {
       ptyStartAttempt = terminalController.prepareForPtyStart();
     }
+    // A failed start must restore the controller that prepared this attempt,
+    // even if the thread was closed or remounted while native work ran.
+    function restoreStartAttempt() {
+      if (terminalController &&
+          typeof terminalController.restoreAfterFailedPtyStart === "function") {
+        terminalController.restoreAfterFailedPtyStart(ptyStartAttempt);
+      }
+    }
+
+    // The exit event wins whether the start request fulfills or rejects.
+    function finishEarlyExit() {
+      thread.exitDuringStart = false;
+      thread.ptyGeneration = null;
+      thread.ptyStarted = false;
+      thread.spawning = false;
+      thread.isWorking = false;
+      restoreStartAttempt();
+      syncThreadPaneMetadata(thread);
+      refreshSidebar();
+      refreshTabs();
+      return false;
+    }
+
     thread.lastOutputAt = 0;
     thread.isWorking = false;
     thread.sidebarStatusKey = "busy";
@@ -4455,27 +4478,10 @@
         ? ptyStartResult.generation
         : null;
       if (!isLiveThread(thread)) {
-        if (terminalController &&
-            typeof terminalController.restoreAfterFailedPtyStart === "function") {
-          terminalController.restoreAfterFailedPtyStart(ptyStartAttempt);
-        }
+        restoreStartAttempt();
         return stopThreadPty(thread).then(function () { return false; });
       }
-      if (thread.exitDuringStart) {
-        thread.exitDuringStart = false;
-        thread.ptyGeneration = null;
-        thread.ptyStarted = false;
-        thread.spawning = false;
-        thread.isWorking = false;
-        if (terminalController &&
-            typeof terminalController.restoreAfterFailedPtyStart === "function") {
-          terminalController.restoreAfterFailedPtyStart(ptyStartAttempt);
-        }
-        syncThreadPaneMetadata(thread);
-        refreshSidebar();
-        refreshTabs();
-        return false;
-      }
+      if (thread.exitDuringStart) return finishEarlyExit();
       thread.ptyStarted = true;
       thread.status = "running";
       thread.spawning = false;
@@ -4501,37 +4507,17 @@
       thread.ptyGeneration = null;
       var msg = String(err);
       if (!isLiveThread(thread)) {
-        if (terminalController &&
-            typeof terminalController.restoreAfterFailedPtyStart === "function") {
-          terminalController.restoreAfterFailedPtyStart(ptyStartAttempt);
-        }
+        restoreStartAttempt();
         if (msg.indexOf("already running") !== -1) {
           thread.ptyStarted = true;
           return stopThreadPty(thread).then(function () { return false; });
         }
         return false;
       }
-      if (thread.exitDuringStart) {
-        thread.exitDuringStart = false;
-        thread.ptyGeneration = null;
-        thread.ptyStarted = false;
-        thread.spawning = false;
-        thread.isWorking = false;
-        if (terminalController &&
-            typeof terminalController.restoreAfterFailedPtyStart === "function") {
-          terminalController.restoreAfterFailedPtyStart(ptyStartAttempt);
-        }
-        syncThreadPaneMetadata(thread);
-        refreshSidebar();
-        refreshTabs();
-        return false;
-      }
+      if (thread.exitDuringStart) return finishEarlyExit();
       thread.spawning = false;
       if (msg.indexOf("cleanup in progress") !== -1) {
-        if (terminalController &&
-            typeof terminalController.restoreAfterFailedPtyStart === "function") {
-          terminalController.restoreAfterFailedPtyStart(ptyStartAttempt);
-        }
+        restoreStartAttempt();
         thread.ptyStarted = false;
         if (thread.terminalController) thread.terminalController.stopPtyDelivery();
 
@@ -4550,10 +4536,7 @@
           thread_id: thread.id,
         }).then(function (generation) {
           if (thread.ptyLifecycleToken !== ptyLifecycleToken || !isLiveThread(thread)) {
-            if (terminalController &&
-                typeof terminalController.restoreAfterFailedPtyStart === "function") {
-              terminalController.restoreAfterFailedPtyStart(ptyStartAttempt);
-            }
+            restoreStartAttempt();
             return false;
           }
           var nativeGeneration = Number.isSafeInteger(generation) && generation > 0
@@ -4573,10 +4556,7 @@
           }
           return true;
         }).catch(function (adoptionError) {
-          if (terminalController &&
-              typeof terminalController.restoreAfterFailedPtyStart === "function") {
-            terminalController.restoreAfterFailedPtyStart(ptyStartAttempt);
-          }
+          restoreStartAttempt();
           thread.ptyGeneration = null;
           thread.ptyStarted = false;
           thread.status = "failed";
@@ -4602,10 +4582,7 @@
         refreshTabs();
         return adoptionPromise;
       } else {
-        if (terminalController &&
-            typeof terminalController.restoreAfterFailedPtyStart === "function") {
-          terminalController.restoreAfterFailedPtyStart(ptyStartAttempt);
-        }
+        restoreStartAttempt();
         thread.ptyStarted = false;
         thread.status = "failed";
         thread.isWorking = false;
@@ -10899,45 +10876,87 @@
     var openFileSnapshot = state.openFiles.map(function (file, index) {
       return file.projectId === id ? { file: file, index: index } : null;
     }).filter(Boolean);
-    var projectFilesPanes = [];
-    if (typeof filesPanes !== "undefined") {
-      filesPanes.forEach(function (filesPane, key) {
-        if (filesPane.projectId === id) {
-          projectFilesPanes.push({
-            key: key,
-            pane: filesPane,
-            activeFileId: filesPane.activeFileId,
-            previousFocusedSessionId: filesPane.previousFocusedSessionId,
-            hidden: filesPane.hidden,
-          });
-        }
-      });
+    // Snapshot only this project's panes and affected sets. Other projects
+    // can continue changing while close and persistence are in flight.
+    function capturePaneState() {
+      var projectFilesPanes = [];
+      if (typeof filesPanes !== "undefined") {
+        filesPanes.forEach(function (filesPane, key) {
+          if (filesPane.projectId === id) {
+            projectFilesPanes.push({
+              key: key,
+              pane: filesPane,
+              activeFileId: filesPane.activeFileId,
+              previousFocusedSessionId: filesPane.previousFocusedSessionId,
+              hidden: filesPane.hidden,
+            });
+          }
+        });
+      }
+      var paneLayoutSnapshot = [];
+      if (typeof paneLayouts !== "undefined") {
+        paneLayouts.forEach(function (layout, key) {
+          if (key.indexOf(id + "\u0000") === 0) {
+            paneLayoutSnapshot.push([
+              key,
+              JSON.parse(JSON.stringify(layout)),
+            ]);
+          }
+        });
+      }
+      var focusSetSnapshot = [];
+      if (typeof focusSets !== "undefined") {
+        focusSets.forEach(function (set, index) {
+          if (set.threadIds.some(function (threadId) {
+            return originalThreadIds.has(threadId);
+          })) {
+            focusSetSnapshot.push({
+              index: index,
+              set: Object.assign({}, set, { threadIds: set.threadIds.slice() }),
+            });
+          }
+        });
+      }
+      return { projectFilesPanes, paneLayoutSnapshot, focusSetSnapshot };
     }
-    var paneLayoutSnapshot = [];
-    if (typeof paneLayouts !== "undefined") {
-      paneLayouts.forEach(function (layout, key) {
-        if (key.indexOf(id + "\u0000") === 0) {
-          paneLayoutSnapshot.push([
-            key,
-            JSON.parse(JSON.stringify(layout)),
-          ]);
-        }
-      });
-    }
-    var focusSetSnapshot = [];
-    if (typeof focusSets !== "undefined") {
-      focusSets.forEach(function (set, index) {
-        if (set.threadIds.some(function (threadId) {
-          return originalThreadIds.has(threadId);
-        })) {
-          focusSetSnapshot.push({
-            index: index,
-            set: Object.assign({}, set, { threadIds: set.threadIds.slice() }),
-          });
-        }
-      });
-    }
+    var { projectFilesPanes, paneLayoutSnapshot, focusSetSnapshot } = capturePaneState();
     var transactionSelection = null;
+
+    function restorePaneState() {
+      if (typeof filesPanes !== "undefined") {
+        projectFilesPanes.forEach(function (entry) {
+          entry.pane.activeFileId = entry.activeFileId;
+          entry.pane.previousFocusedSessionId = entry.previousFocusedSessionId;
+          entry.pane.hidden = entry.hidden;
+          entry.pane.pane = null;
+          entry.pane.host = null;
+          filesPanes.set(entry.key, entry.pane);
+        });
+      }
+      if (typeof paneLayouts !== "undefined") {
+        Array.from(paneLayouts.keys()).forEach(function (key) {
+          if (key.indexOf(id + "\u0000") === 0) paneLayouts.delete(key);
+        });
+        paneLayoutSnapshot.forEach(function (entry) {
+          paneLayouts.set(entry[0], JSON.parse(JSON.stringify(entry[1])));
+        });
+      }
+      if (typeof focusSets !== "undefined") {
+        var restoredSetIds = new Set(focusSetSnapshot.map(function (entry) {
+          return entry.set.id;
+        }));
+        for (var setIndex = focusSets.length - 1; setIndex >= 0; setIndex -= 1) {
+          if (restoredSetIds.has(focusSets[setIndex].id)) focusSets.splice(setIndex, 1);
+        }
+        focusSetSnapshot.forEach(function (entry) {
+          focusSets.splice(
+            Math.max(0, Math.min(entry.index, focusSets.length)),
+            0,
+            entry.set
+          );
+        });
+      }
+    }
 
     function restoreProjectState() {
       if (state.projects.indexOf(project) === -1) {
@@ -10992,39 +11011,8 @@
         );
       });
       state.openFiles = restoredFiles;
-      if (typeof filesPanes !== "undefined") {
-        projectFilesPanes.forEach(function (entry) {
-          entry.pane.activeFileId = entry.activeFileId;
-          entry.pane.previousFocusedSessionId = entry.previousFocusedSessionId;
-          entry.pane.hidden = entry.hidden;
-          entry.pane.pane = null;
-          entry.pane.host = null;
-          filesPanes.set(entry.key, entry.pane);
-        });
-      }
-      if (typeof paneLayouts !== "undefined") {
-        Array.from(paneLayouts.keys()).forEach(function (key) {
-          if (key.indexOf(id + "\u0000") === 0) paneLayouts.delete(key);
-        });
-        paneLayoutSnapshot.forEach(function (entry) {
-          paneLayouts.set(entry[0], JSON.parse(JSON.stringify(entry[1])));
-        });
-      }
-      if (typeof focusSets !== "undefined") {
-        var restoredSetIds = new Set(focusSetSnapshot.map(function (entry) {
-          return entry.set.id;
-        }));
-        for (var setIndex = focusSets.length - 1; setIndex >= 0; setIndex -= 1) {
-          if (restoredSetIds.has(focusSets[setIndex].id)) focusSets.splice(setIndex, 1);
-        }
-        focusSetSnapshot.forEach(function (entry) {
-          focusSets.splice(
-            Math.max(0, Math.min(entry.index, focusSets.length)),
-            0,
-            entry.set
-          );
-        });
-      }
+      restorePaneState();
+      // Preserve a new selection made elsewhere during a failed removal.
       var selectionStillOwnedByRemoval = state.activeProjectId === id ||
         (transactionSelection &&
           state.activeProjectId === transactionSelection.projectId &&
