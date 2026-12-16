@@ -25,14 +25,14 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-function refreshHarness(state: object, invoke: () => unknown, refreshSidebar: () => void, selection: number) {
+function refreshHarness(state: object, invoke: () => unknown, refreshSidebar: () => void, selection: number, refreshStatusController = vi.fn()) {
   const dependencies = {
     state, invoke, refreshSidebar, worktreeRefreshGenerations: new Map(),
     activeWorkspaceRoot: () => selection ? '/repo/linked' : '/repo',
     mergeWorktreePresentationState: (_project: unknown, rows: object[]) => rows.map(row => ({ ...row })),
     selectedWorktree: (project: { worktrees: object[] }) => project.worktrees[selection],
     suspendGitRequests: vi.fn(), assignSelectedWorktreePath: vi.fn(), saveWorkspaceSoon: vi.fn(),
-    refreshStatusController: vi.fn(), refreshCovenSessions: vi.fn(),
+    refreshStatusController, refreshCovenSessions: vi.fn(),
   };
   return (project: object, options?: object) => refreshProjectWorktrees(project, options, dependencies);
 }
@@ -97,8 +97,9 @@ describe('desktop worktree refresh ordering', () => {
         activeProjectId: 'p', env: {}, workspaceRestorePending: true, workspaceNotRestored: false,
         projects: [project] as Project[],
       };
-      const refresh = refreshHarness(state, invoke, refreshSidebar, 0) as (project: Project, options?: { deferStatus?: boolean }) => Promise<Worktree[]>;
-      return { invoke, replies, refresh, refreshSidebar, state, project };
+      const refreshStatusController = vi.fn();
+      const refresh = refreshHarness(state, invoke, refreshSidebar, 0, refreshStatusController) as (project: Project, options?: { deferStatus?: boolean }) => Promise<Worktree[]>;
+      return { invoke, replies, refresh, refreshSidebar, refreshStatusController, state, project };
     }
     const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
     const listed: Worktree[] = [
@@ -107,12 +108,13 @@ describe('desktop worktree refresh ordering', () => {
     ];
 
     it('resolves with the list while the dirty check is still running, then fills in its flags', async () => {
-      const { invoke, replies, refresh, refreshSidebar, project } = setup();
+      const { invoke, replies, refresh, refreshSidebar, refreshStatusController, project } = setup();
 
       const restore = refresh(project, { deferStatus: true });
       expect(invoke).toHaveBeenLastCalledWith('git_worktrees', { root: '/repo', status: false });
       replies[0]!.resolve(listed);
       await expect(restore).resolves.toEqual(listed);
+      expect(refreshStatusController).toHaveBeenCalledOnce();
 
       expect(invoke).toHaveBeenCalledTimes(2);
       expect(invoke).toHaveBeenLastCalledWith('git_worktrees', { root: '/repo' });
@@ -131,10 +133,11 @@ describe('desktop worktree refresh ordering', () => {
         { path: '/repo/linked', dirty: true, missing: true },
       ]);
       expect(refreshSidebar).toHaveBeenCalledTimes(2);
+      expect(refreshStatusController).toHaveBeenCalledTimes(2);
     });
 
     it('drops dirty flags that answer after a newer refresh began', async () => {
-      const { replies, refresh, refreshSidebar, project } = setup();
+      const { replies, refresh, refreshSidebar, refreshStatusController, project } = setup();
 
       const restore = refresh(project, { deferStatus: true });
       replies[0]!.resolve(listed);
@@ -145,6 +148,7 @@ describe('desktop worktree refresh ordering', () => {
         { path: '/repo/linked', dirty: false, missing: false },
       ]);
       await newer;
+      expect(refreshStatusController).toHaveBeenCalledTimes(2);
       replies[1]!.resolve([
         { path: '/repo', dirty: true, missing: false },
         { path: '/repo/linked', dirty: true, missing: false },
@@ -153,6 +157,7 @@ describe('desktop worktree refresh ordering', () => {
 
       expect(project.worktrees.map((worktree) => worktree.dirty)).toEqual([false, false]);
       expect(refreshSidebar).toHaveBeenCalledTimes(2);
+      expect(refreshStatusController).toHaveBeenCalledTimes(2);
     });
 
     it('keeps the list and the restore state when the dirty check fails, and tries once more', async () => {
