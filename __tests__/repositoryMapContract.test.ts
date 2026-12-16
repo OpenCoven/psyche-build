@@ -79,13 +79,13 @@ describe('contributor repository map', () => {
     }
   });
 
-  it('keeps relative file links in tracked root and top-level docs resolvable', () => {
+  it('keeps relative file links in tracked root, test guide and top-level docs resolvable', () => {
     const brokenLinks: string[] = [];
 
     const files = execFileSync('git', ['ls-files', '-z', '--', '*.md'], {
       cwd: root,
       encoding: 'utf8',
-    }).split('\0').filter((file) => /^(?:docs\/)?[^/]+\.md$/.test(file));
+    }).split('\0').filter((file) => file === '__tests__/README.md' || /^(?:docs\/)?[^/]+\.md$/.test(file));
 
     expect(files.length).toBeGreaterThan(20);
 

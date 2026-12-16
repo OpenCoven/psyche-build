@@ -1,180 +1,50 @@
-# psyche Action Tests
+# Testing Psyche Build
 
-## Overview
+Start at the repository root. Follow the [prerequisites and bootstrap](../CONTRIBUTING.md#public-contributor-loop), then pick the smallest suite that observes the behavior. The [repository map](../docs/REPOSITORY-MAP.md#change-routing) traces each operation back to its owner.
 
-This directory contains comprehensive unit tests for all psyche action implementations. These tests verify that actions work correctly in isolation by mocking external dependencies.
+| What to observe | Focused command |
+| --- | --- |
+| Action result and callback chain | `pnpm exec vitest run __tests__/actions/viewAction.test.ts __tests__/actions/mergeAction.test.ts` |
+| Input, mouse and project selection | `pnpm exec vitest run useInputHandling. sidebarMouse` |
+| Desktop model and restore ordering | `pnpm exec vitest run tauriSidebarModel tauriWorktreeRefreshOrder` |
+| Pane creation and cleanup with disposable repositories | `pnpm exec vitest run transactionalPaneCreation worktreeCleanupService` |
+| Guarded action and daemon adapter | `pnpm exec vitest run controlRuntime daemon/controlHandlers` |
+| Shared editor fixtures | `pnpm exec vitest run vimFixturesV1Conformance` |
+| Support bundle collection and storage | `pnpm exec vitest run supportBundle` |
+| Repository rules and contributor links | `pnpm exec vitest run agentRepositoryContract repositoryMapContract` |
+| Release workflow contracts, without publishing | `pnpm exec vitest run releaseCandidateWorkflow releaseWorkflow` |
 
-## Test Structure
+A name fragment selects matching file paths. Check the list with `pnpm exec vitest list --filesOnly` when moving a suite. Use `pnpm exec vitest run path/to/file.test.ts -t 'scenario'` to narrow a failure and rerun the whole owning suite before handoff. Check references in scripts, workflows and docs when renaming files.
 
-```
-__tests__/
-├── actions/               # Action unit tests
-│   ├── viewAction.test.ts
-│   ├── closeAction.test.ts
-│   ├── mergeAction.test.ts (TODO)
-│   ├── renameAction.test.ts
-│   ├── copyPathAction.test.ts
-│   ├── openInEditorAction.test.ts
-│   ├── duplicateAction.test.ts
-│   └── toggleAutopilotAction.test.ts
-├── fixtures/              # Test data and mocks
-│   ├── mockContext.ts     # ActionContext mocks
-│   └── mockPanes.ts       # PsychePane fixtures
-└── helpers/               # Test utilities
-    └── actionAssertions.ts # Custom assertions
-```
+## What runs where
 
-## Test Coverage
+- `pnpm test` runs the [Vitest suite](../vitest.config.ts) with up to four thread workers. Some integration suites use real Git and subprocesses. Run `pnpm typecheck` separately for test and production types.
+- `pnpm smoke` builds the source and runs the [dedicated smoke configuration](../vitest.smoke.config.ts) with tmux. The ordinary suite excludes the smoke file even when named explicitly. `pnpm smoke:pack` exercises the packaged archive and its installation.
+- `cargo test --manifest-path native/desktop/psyche-build-tauri/src-tauri/Cargo.toml --locked` exercises native Rust with the platform build prerequisites installed. A mocked Tauri invocation only proves the renderer side. Verify packaged behavior using [release acceptance](../docs/RELEASE-ACCEPTANCE.md).
+- On the [pinned iOS host](../native/ios/README.md), use `PSYCHE_AGENT_CHECK_IOS=1 bash scripts/agent-check full` for generated project parity and simulator checks. Device and distribution acceptance remain separate.
+- Follow [generated-source ownership](../docs/REPOSITORY-MAP.md#generated-source-boundaries) after editing generator inputs. Inspect the generated diff and repeat the generator to verify stability. Run `bash scripts/agent-check full` from the clean candidate.
 
-### Completed (54 tests)
+## Isolation and fixtures
 
-- **viewAction** (5 tests) - Navigation to panes, error handling
-- **renameAction** (7 tests) - Input dialogs, pane updates, callbacks
-- **copyPathAction** (6 tests) - Clipboard operations, fallback behavior
-- **toggleAutopilotAction** (7 tests) - State toggling, multi-pane scenarios
-- **duplicateAction** (5 tests) - Confirmation dialogs, future implementation
-- **openInEditorAction** (8 tests) - Editor command variations, env vars
-- **closeAction** (16 tests) - Complex cleanup options, hooks, worktree removal
+[Global setup](setup/sandboxHome.global.ts) gives the run a disposable home and XDG directories before modules resolve user paths. [Worker setup](setup/sandboxHome.worker.ts) restores and checks the home before each file. Tests in a run can still collide on fixed filenames. Create a private temporary directory per scenario, release resources in teardown and restore changed environment variables, mocks and timers. Never target an existing user session.
 
-### Pending
+Keep one-off data beside the scenario. Share domain builders in [fixtures](fixtures/) and small utilities in [helpers](helpers/). Use [versioned protocol fixtures](../protocol-fixtures/README.md) for cross-client contracts. Avoid copying fixture data into several clients.
 
-- **mergeAction** - Most complex action with extensive callback chains (711 lines)
+## Writing a useful regression test
 
-## Running Tests
+Exercise the exported production behavior with a controlled boundary for I/O. For races, hold the first request open, resolve the second, then release the first and assert both the visible state and the absence of stale effects. Prefer controlled promises or the [manual scheduler](helpers/manualScheduler.ts) to wall-clock sleeps. Cover rejection, cancellation and cleanup alongside success.
 
-```bash
-# Run all action tests
-pnpm test __tests__/actions/
+Keep source assertions for properties that matter in the shipped wiring, such as command registration or generated provenance. Document what the check protects. Test calculations through imports so a local rename or formatting change leaves behavior tests intact.
 
-# Run specific action test
-pnpm test __tests__/actions/viewAction.test.ts
+### Action callbacks
 
-# Run tests in watch mode
-pnpm test --watch __tests__/actions/
+Use [pane builders](fixtures/mockPanes.ts), [mock contexts](fixtures/mockContext.ts) and [result assertions](helpers/actionAssertions.ts) together. The [view test](actions/viewAction.test.ts) mocks tmux and distinguishes the pane target from the returned product ID.
 
-# Run with verbose output
-pnpm test __tests__/actions/ --reporter=verbose
-```
-
-## Testing Approach
-
-### 1. Unit Tests (Current)
-
-Test individual actions in isolation:
-- Mock all external dependencies (execSync, StateManager, hooks, fs)
-- Create mock ActionContext and PsychePane fixtures
-- Assert on ActionResult types and callback chains
-- Test happy paths and error scenarios
-
-**Example:**
 ```typescript
-it('should jump to pane successfully', async () => {
-  const mockPane = createMockPane({ paneId: '%42' });
-  const mockContext = createMockContext([mockPane]);
-
-  vi.mocked(execSync).mockReturnValue(Buffer.from(''));
-
-  const result = await viewPane(mockPane, mockContext);
-
-  expect(result.type).toBe('navigation');
-  expect(result.targetPaneId).toBe('psyche-1');
-});
+const pane = createMockPane({ id: 'psyche-1', slug: 'test-pane', paneId: '%42' });
+const context = createMockContext([pane]);
+vi.mocked(execSync).mockReturnValue(Buffer.from(''));
+expectNavigation(await viewPane(pane, context), 'psyche-1');
 ```
 
-### 2. Integration Tests (Future)
-
-Test adapters with actions:
-- TUI adapter using `ink-testing-library`
-- API adapter using mock HTTP requests
-- Verify UI rendering and user interactions
-
-### 3. E2E Tests (Future)
-
-Test complete workflows in real tmux:
-- Full merge → commit → cleanup flow
-- Close → worktree removal → layout recalc
-- Following pattern in `psyche.e2e.create-pane.test.ts`
-
-## Test Utilities
-
-### Fixtures
-
-**mockContext.ts** - Creates mock ActionContext:
-```typescript
-const context = createMockContext(panes, {
-  onPaneUpdate: vi.fn(),
-  onPaneRemove: vi.fn(),
-});
-```
-
-**mockPanes.ts** - Creates mock PsychePane objects:
-```typescript
-const pane = createMockPane({ slug: 'my-feature' });
-const shellPane = createShellPane();
-const worktreePane = createWorktreePane();
-```
-
-### Assertions
-
-**actionAssertions.ts** - Custom matchers for ActionResult:
-```typescript
-expectSuccess(result, 'message substring');
-expectError(result, 'error substring');
-expectConfirm(result);
-expectChoice(result, minOptions);
-expectInput(result);
-expectNavigation(result, targetPaneId);
-```
-
-## Key Testing Challenges
-
-### 1. Async Callback Chains
-
-Actions return ActionResults with async callbacks (`onConfirm`, `onSubmit`, `onSelect`). Tests must:
-- Await the initial action call
-- Await callback execution
-- Assert on nested results
-
-### 2. Mocking External Dependencies
-
-Actions depend on:
-- `execSync` for tmux/git commands
-- `StateManager` singleton
-- `triggerHook` for lifecycle events
-- `fs` for config reading
-- Dynamic imports for layout/merge utilities
-
-**Solution:** Use vitest mocks with persistent instances where needed.
-
-### 3. Testing Error Recovery
-
-Actions have complex error handling:
-- Try/catch blocks with fallback behavior
-- Finally blocks ensuring cleanup (resume config watcher)
-- Non-fatal errors (tmux title update failures)
-
-**Solution:** Mock specific failures, verify error paths, ensure cleanup.
-
-## Best Practices
-
-1. **One mock per test** - Reset mocks in `beforeEach`
-2. **Test one thing** - Each test verifies a single behavior
-3. **Clear names** - Test names describe what they verify
-4. **DRY fixtures** - Reuse mock creation functions
-5. **Assert callbacks** - Don't just test the initial result
-
-## Future Enhancements
-
-- [ ] Add mergeAction tests (most complex)
-- [ ] Add integration tests for TUI adapter
-- [ ] Add integration tests for API adapter
-- [ ] Add E2E tests for critical workflows
-- [ ] Configure coverage reporting
-- [ ] Add performance benchmarks
-- [ ] Add mutation testing
-
-## Related Documentation
-
-- [AGENTS.md](../AGENTS.md) - Full project documentation
-- [Phase 2 Refactoring](../context/REFACTOR.md) - Action extraction details
-- [Action Types](../src/actions/types.ts) - ActionResult specifications
+For [merge](actions/mergeAction.test.ts) or [close](actions/closeAction.test.ts), await each confirmation, choice or input callback and inspect the next result. Force a dependency failure and verify cleanup, including any paused watcher. Reset shared mocks between cases.
