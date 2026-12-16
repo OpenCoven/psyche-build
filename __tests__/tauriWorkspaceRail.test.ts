@@ -427,18 +427,21 @@ describe('Tauri project/worktree/pane rail', () => {
     expect(tauri).toMatch(/\n\s*git_worktrees,/);
   });
 
+  const refresh = readFileSync('native/desktop/psyche-build-tauri/web/workspace/worktree-refresh.mjs', 'utf8');
+
   it('refreshes worktrees without replacing local presentation state', () => {
     expect(mainJs).toMatch(/function\s+refreshProjectWorktrees\(project, options\)/);
-    expect(mainJs).toMatch(/invoke\("git_worktrees", request\)\.then\(/);
-    expect(mainJs).toMatch(/invoke\("git_worktrees",\s*\{\s*root:\s*project\.root\s*\}\)/);
-    expect(mainJs).toMatch(/project\.worktrees\s*=\s*mergeWorktreePresentationState\(/);
+    expect(mainJs).toContain('PsycheWorkspace.refreshProjectWorktrees(project, options,');
+    expect(refresh).toMatch(/invoke\("git_worktrees", request\)\.then\(/);
+    expect(refresh).toMatch(/invoke\("git_worktrees",\s*\{\s*root:\s*project\.root\s*\}\)/);
+    expect(refresh).toMatch(/project\.worktrees\s*=\s*mergeWorktreePresentationState\(/);
   });
 
   it('ships workspace v2 enabled with an environment rollback switch', () => {
     expect(tauri).toMatch(/native_workspace_v2:\s*bool/);
     expect(tauri).toMatch(/feature_flag_enabled\("PSYCHE_NATIVE_WORKSPACE_V2",\s*true\)/);
-    expect(mainJs).toMatch(/state\.env\.native_workspace_v2\s*===\s*false/);
-    expect(mainJs).toMatch(/assignSelectedWorktreePath\(project,\s*project\.root\)/);
+    expect(refresh).toMatch(/state\.env\.native_workspace_v2\s*===\s*false/);
+    expect(refresh).toMatch(/assignSelectedWorktreePath\(project,\s*project\.root\)/);
   });
 
   it('renders project, worktree, then pane rows and scopes new panes to selection', () => {

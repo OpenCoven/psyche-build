@@ -3,6 +3,10 @@ import { describe, expect, it, vi } from 'vitest';
 
 const mainJs = readFileSync('native/desktop/psyche-build-tauri/web/main.js', 'utf8');
 
+const { refreshProjectWorktrees } = await import(
+  new URL('../native/desktop/psyche-build-tauri/web/workspace/workspace-entry.js', import.meta.url).href
+);
+
 function functionSource(name: string): string {
   const start = mainJs.indexOf(`function ${name}(`);
   if (start === -1) throw new Error(`missing function ${name}`);
@@ -21,23 +25,25 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
+function refreshHarness(state: object, invoke: () => unknown, refreshSidebar: () => void, selection: number) {
+  const dependencies = {
+    state, invoke, refreshSidebar, worktreeRefreshGenerations: new Map(),
+    activeWorkspaceRoot: () => selection ? '/repo/linked' : '/repo',
+    mergeWorktreePresentationState: (_project: unknown, rows: object[]) => rows.map(row => ({ ...row })),
+    selectedWorktree: (project: { worktrees: object[] }) => project.worktrees[selection],
+    suspendGitRequests: vi.fn(), assignSelectedWorktreePath: vi.fn(), saveWorkspaceSoon: vi.fn(),
+    refreshStatusController: vi.fn(), refreshCovenSessions: vi.fn(),
+  };
+  return (project: object, options?: object) => refreshProjectWorktrees(project, options, dependencies);
+}
+
 describe('desktop worktree refresh ordering', () => {
   // git_worktrees runs on a worker thread, so replies can arrive out of order.
   it('keeps the newest reply when an older refresh of the same project answers last', async () => {
     const replies = [deferred<unknown[]>(), deferred<unknown[]>()];
     const invoke = vi.fn(() => replies[invoke.mock.calls.length - 1]!.promise);
     const refreshSidebar = vi.fn();
-    const refresh = Function(
-      'state', 'invoke', 'activeWorkspaceRoot', 'suspendGitRequests', 'mergeWorktreePresentationState',
-      'selectedWorktree', 'assignSelectedWorktreePath', 'refreshSidebar', 'saveWorkspaceSoon',
-      'refreshStatusController', 'refreshCovenSessions',
-      `"use strict"; var worktreeRefreshGenerations = new Map(); ${functionSource('refreshProjectWorktrees')}; return refreshProjectWorktrees;`,
-    )(
-      { activeProjectId: 'p', env: {} }, invoke, () => '/repo', vi.fn(),
-      (_project: unknown, discovered: unknown[]) => discovered,
-      (project: { worktrees: Array<{ path: string }> }) => project.worktrees[0],
-      vi.fn(), refreshSidebar, vi.fn(), vi.fn(), vi.fn(),
-    ) as (project: Record<string, unknown>) => Promise<unknown>;
+    const refresh = refreshHarness({ activeProjectId: 'p', env: {} }, invoke, refreshSidebar, 0) as (project: Record<string, unknown>) => Promise<unknown>;
 
     const project: Record<string, unknown> = { id: 'p', root: '/repo', worktrees: [] };
     const older = refresh(project);
@@ -55,17 +61,7 @@ describe('desktop worktree refresh ordering', () => {
     const replies = [deferred<unknown[]>(), deferred<unknown[]>()];
     const invoke = vi.fn(() => replies[invoke.mock.calls.length - 1]!.promise);
     const state = { activeProjectId: 'p', env: {}, workspaceRestorePending: true, workspaceNotRestored: false };
-    const refresh = Function(
-      'state', 'invoke', 'activeWorkspaceRoot', 'suspendGitRequests', 'mergeWorktreePresentationState',
-      'selectedWorktree', 'assignSelectedWorktreePath', 'refreshSidebar', 'saveWorkspaceSoon',
-      'refreshStatusController', 'refreshCovenSessions',
-      `"use strict"; var worktreeRefreshGenerations = new Map(); ${functionSource('refreshProjectWorktrees')}; return refreshProjectWorktrees;`,
-    )(
-      state, invoke, () => '/repo/linked', vi.fn(),
-      (_project: unknown, discovered: unknown[]) => discovered,
-      (project: { worktrees: Array<{ path: string }> }) => project.worktrees[1],
-      vi.fn(), vi.fn(), vi.fn(), vi.fn(), vi.fn(),
-    ) as (project: Record<string, unknown>) => Promise<unknown>;
+    const refresh = refreshHarness(state, invoke, vi.fn(), 1) as (project: Record<string, unknown>) => Promise<unknown>;
 
     const linked = [{ path: '/repo' }, { path: '/repo/linked' }];
     const project: Record<string, unknown> = {
@@ -101,18 +97,7 @@ describe('desktop worktree refresh ordering', () => {
         activeProjectId: 'p', env: {}, workspaceRestorePending: true, workspaceNotRestored: false,
         projects: [project] as Project[],
       };
-      const refresh = Function(
-        'state', 'invoke', 'activeWorkspaceRoot', 'suspendGitRequests', 'mergeWorktreePresentationState',
-        'selectedWorktree', 'assignSelectedWorktreePath', 'refreshSidebar', 'saveWorkspaceSoon',
-        'refreshStatusController', 'refreshCovenSessions',
-        `"use strict"; var worktreeRefreshGenerations = new Map(); var WORKTREE_STATUS_RETRY_MS = 15000;
-         ${functionSource('refreshProjectWorktrees')}; return refreshProjectWorktrees;`,
-      )(
-        state, invoke, () => '/repo', vi.fn(),
-        (_project: unknown, discovered: Worktree[]) => discovered.map((worktree) => ({ ...worktree })),
-        (project: Project) => project.worktrees[0],
-        vi.fn(), refreshSidebar, vi.fn(), vi.fn(), vi.fn(),
-      ) as (project: Project, options?: { deferStatus?: boolean }) => Promise<Worktree[]>;
+      const refresh = refreshHarness(state, invoke, refreshSidebar, 0) as (project: Project, options?: { deferStatus?: boolean }) => Promise<Worktree[]>;
       return { invoke, replies, refresh, refreshSidebar, state, project };
     }
     const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
