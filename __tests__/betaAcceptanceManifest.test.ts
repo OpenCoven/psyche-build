@@ -450,6 +450,15 @@ describe('beta acceptance manifest', () => {
     expect(await readFile('docs/OPERATOR-ACCEPTANCE-SLICE.md', 'utf8')).toContain('./BETA-ACCEPTANCE.md');
   });
 
+  it('reports malformed envelopes before checking candidate or release details', () => {
+    for (const validate of [validateBetaAcceptanceManifest, validateOperatorAcceptanceManifest]) {
+      expect(validate([])).toEqual(['manifest must be an object']);
+      const errors = validate({ unexpected: true });
+      expect(errors[0]).toBe('manifest contains unsupported field unexpected');
+      expect(errors).toContain('manifest is missing terminalState');
+    }
+  });
+
   it('is a separate contract: neither validator accepts the other manifest', async () => {
     const historical = JSON.parse(await readFile('docs/templates/operator-acceptance-v0.0.1.json', 'utf8'));
     expect(validateOperatorAcceptanceManifest(historical)).toEqual([]);
