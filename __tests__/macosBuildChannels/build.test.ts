@@ -15,6 +15,17 @@ import { createScratchDirectory, readAppMarker, runGit } from './fixtures.js';
 
 describe('macOS build channels', () => {
   describe('runMacosBuild', () => {
+    it('rejects a blank stable ref before running Git or creating a worktree', async () => {
+      const execute = vi.fn<Runner>();
+      const makeTemporaryDirectory = vi.fn(() => 'unused');
+      await expect(runMacosBuild(
+        { channel: 'stable', ref: '   ' },
+        { execute, makeTemporaryDirectory },
+      )).rejects.toThrow('stable builds require a nonblank Git ref');
+      expect(execute).not.toHaveBeenCalled();
+      expect(makeTemporaryDirectory).not.toHaveBeenCalled();
+    });
+
     const stableSha = 'a'.repeat(40);
     const devSha = 'b'.repeat(40);
     const builtAt = '2026-08-10T18:00:00.000Z';
