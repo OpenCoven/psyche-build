@@ -1,3 +1,4 @@
+import { createDeferred as deferred } from './utils/deferred.js';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -40,12 +41,6 @@ function compileFunction<T extends (...args: never[]) => unknown>(
   const names = Object.keys(resolvedDependencies);
   const values = Object.values(resolvedDependencies);
   return Function(...names, `"use strict"; return (${source});`)(...values) as T;
-}
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((settle) => { resolve = settle; });
-  return { promise, resolve };
 }
 
 function compilePaneFocusDependencies(

@@ -1,3 +1,4 @@
+import { createDeferred as deferred } from './utils/deferred.js';
 import { describe, expect, it, vi } from 'vitest';
 import {
   buildStressFocusOrder,
@@ -71,16 +72,6 @@ function createResource(id: string, disposed: string[]): StressResource {
       disposed.push(`force-${id}`);
     },
   };
-}
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (reason?: unknown) => void;
-  const promise = new Promise<T>((promiseResolve, promiseReject) => {
-    resolve = promiseResolve;
-    reject = promiseReject;
-  });
-  return { promise, resolve, reject };
 }
 
 describe('Tauri diagnostics stress harness', () => {

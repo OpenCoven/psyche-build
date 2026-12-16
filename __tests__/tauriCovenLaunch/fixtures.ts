@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, vi } from 'vitest';
 import { disposePtyClient } from '../../native/desktop/psyche-build-tauri/web/runtime/pty-client';
-import { withFilesScopeSelectionHelper } from '../tauriMainHarness';
+import { readShellFunction, withFilesScopeSelectionHelper } from '../tauriMainHarness';
 import { readDesktopCommandSurface } from '../support/desktopCompositionRoot.js';
 import { desktopSourceDefining } from '../support/desktopRustSurface.js';
 
@@ -47,18 +47,7 @@ const DUPLICATE_COVEN_SESSION_ID = '87654321-4321-4cba-8fed-0987654321ba';
 export const runtimeThreadIds = new Set<string>();
 
 export function functionSource(name: string) {
-  const asyncStart = mainJs.indexOf(`async function ${name}(`);
-  const syncStart = mainJs.indexOf(`function ${name}(`);
-  const start = asyncStart === -1 ? syncStart : asyncStart;
-  if (start === -1) throw new Error(`missing function ${name}`);
-  const bodyStart = mainJs.indexOf('{', start);
-  let depth = 0;
-  for (let index = bodyStart; index < mainJs.length; index += 1) {
-    if (mainJs[index] === '{') depth += 1;
-    if (mainJs[index] === '}') depth -= 1;
-    if (depth === 0) return mainJs.slice(start, index + 1);
-  }
-  throw new Error(`unterminated function ${name}`);
+  return readShellFunction(mainJs, name);
 }
 
 export function rustFunctionSource(source: string, name: string) {

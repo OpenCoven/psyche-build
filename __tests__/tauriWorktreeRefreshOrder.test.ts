@@ -1,3 +1,4 @@
+import { createDeferred as deferred } from './utils/deferred.js';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -16,13 +17,6 @@ function functionSource(name: string): string {
     if (mainJs[index] === '}' && --depth === 0) return mainJs.slice(start, index + 1);
   }
   throw new Error(`unterminated function ${name}`);
-}
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (error: unknown) => void;
-  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
-  return { promise, resolve, reject };
 }
 
 function refreshHarness(state: object, invoke: () => unknown, refreshSidebar: () => void, selection: number, refreshStatusController = vi.fn()) {
