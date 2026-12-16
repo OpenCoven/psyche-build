@@ -228,6 +228,8 @@ public actor ConnectionManager {
         }
     }
 
+    // MARK: - Connection and pairing
+
     public func connectToStoredHost() async {
         let intentEpoch = lifecycleIntentEpoch
         guard canStartStoredReconnect(intentEpoch: intentEpoch) else { return }
@@ -507,6 +509,8 @@ public actor ConnectionManager {
             }
         }
     }
+
+    // MARK: - Reader readiness and message dispatch
 
     func waitForMessageProcessorReadiness() async {
         guard let session = activeMessageSession,
@@ -1344,6 +1348,8 @@ public actor ConnectionManager {
         )
     }
 
+    // MARK: - Snapshot requests and recovery
+
     private func claimSnapshotFailure(
         for response: MobileControlResponse,
         wasHandled: Bool
@@ -1447,6 +1453,8 @@ public actor ConnectionManager {
             waiter.continuation.resume()
         }
     }
+
+    // MARK: - Connection teardown and cancellation
 
     private func tearDownActiveConnection(
         generation expectedGeneration: ConnectionGeneration? = nil,
