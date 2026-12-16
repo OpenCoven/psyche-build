@@ -20,30 +20,13 @@ const indexHtml = readFileSync(
   join(repoRoot, 'native/desktop/psyche-build-tauri/web/index.html'),
   'utf8',
 );
-/**
- * The `PsycheSessions` global the shell sees is the *bundle*, and session-entry
- * re-exports two modules into it. Standing in with only the session model made
- * the rail renderer look like it could not reach `attentionLabel` when in the
- * app it always can, so the stand-in is assembled the same way the bundle is.
- */
-const PsycheSessions = {
-  ...(await import(pathToFileURL(join(
-    repoRoot,
-    'native/desktop/psyche-build-tauri/web/sessions/session-model.mjs',
-  )).href)),
-  ...(await import(pathToFileURL(join(
-    repoRoot,
-    'native/desktop/psyche-build-tauri/web/sessions/attention.mjs',
-  )).href)),
-  ...(await import(pathToFileURL(join(
-    repoRoot,
-    'native/desktop/psyche-build-tauri/web/sessions/sidebar-model.mjs',
-  )).href)),
-  ...(await import(pathToFileURL(join(
-    repoRoot,
-    'native/desktop/psyche-build-tauri/web/sessions/project-appearance.mjs',
-  )).href)),
-};
+// Use the same exports as the shell, including the production DOM renderer.
+const PsycheSessions = await import(pathToFileURL(join(
+  repoRoot, 'native/desktop/psyche-build-tauri/web/sessions/session-entry.js',
+)).href);
+const sessionRowSource = readFileSync(join(
+  repoRoot, 'native/desktop/psyche-build-tauri/web/sessions/session-row.mjs',
+), 'utf8');
 const PsychePanes = await import(pathToFileURL(join(
   repoRoot,
   'native/desktop/psyche-build-tauri/web/panes/pane-tree.mjs',
@@ -734,7 +717,6 @@ function createRenderer(options: {
     extractFunctionSource(mainJs, 'createDisclosure'),
     extractFunctionSource(mainJs, 'createStatusIndicator'),
     extractFunctionSource(mainJs, 'createCategoryLabel'),
-    extractFunctionSource(mainJs, 'createSessionRow'),
     extractFunctionSource(mainJs, 'createBranchGroup'),
     extractFunctionSource(mainJs, 'createProjectGroup'),
     extractFunctionSource(mainJs, 'visibleSessionTreeItems'),
@@ -4373,7 +4355,7 @@ describe('Tauri Coven session project rail', () => {
     expect(rendererSource).toContain('createSessionRow');
     expect(rendererSource).not.toContain('aria-pressed');
     expect(mainJs).not.toContain('function createCovenSessionRow(');
-    const rowSource = extractFunctionSource(mainJs, 'createSessionRow');
+    const rowSource = sessionRowSource;
     const branchSource = extractFunctionSource(mainJs, 'createBranchGroup');
     expect(rowSource).toContain('document.createElement("div")');
     expect(rowSource).not.toContain('document.createElement("button")');
@@ -4391,6 +4373,6 @@ describe('Tauri Coven session project rail', () => {
     expect(rendererSource).toContain('sessionListEl.setAttribute("role", "tree")');
     expect(extractFunctionSource(mainJs, 'createProjectGroup')).toContain('aria-level", "1');
     expect(extractFunctionSource(mainJs, 'createBranchGroup')).toContain('aria-level", "2');
-    expect(extractFunctionSource(mainJs, 'createSessionRow')).toContain('aria-level", "3');
+    expect(sessionRowSource).toContain('aria-level", "3');
   });
 });

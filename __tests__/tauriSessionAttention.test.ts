@@ -668,14 +668,15 @@ describe('desktop shell wiring', () => {
   });
 
   it('marks the waiting session on the rail, the pane and the minimap', () => {
-    expect(mainJs).toMatch(/rowModel\.needsAttention \? " needs-attention" : ""/);
+    const rowSource = readFileSync("native/desktop/psyche-build-tauri/web/sessions/session-row.mjs", "utf8");
+    expect(rowSource).toMatch(/rowModel\.needsAttention \? " needs-attention" : ""/);
     expect(mainJs).toMatch(/attention\.textContent = "!" \+ (?:branchModel|projectModel)\.attentionCount/);
     expect(mainJs).toContain('label.textContent = status.label;');
     expect(mainJs).toContain('classList.toggle("needs-attention", !!thread.needsAttention)');
     expect(mainJs).toMatch(/thread\.needsAttention \? " attention" : ""/);
     // The group-head counts already existed but only ever saw Coven rows; local
     // panes reaching them is the point of all of the above.
-    expect(mainJs).toContain('rowModel.needsAttention');
+    expect(mainJs).toContain('PsycheSessions.createSessionRow(rowModel');
   });
 
   it('suppresses and restores branch status glow as attention changes', () => {

@@ -460,13 +460,13 @@ describe('Tauri project/worktree/pane rail', () => {
       'createDisclosure',
       'createStatusIndicator',
       'createCategoryLabel',
-      'createSessionRow',
       'createBranchGroup',
       'createProjectGroup',
     ]) {
       expect(mainJs).toContain(`function ${helper}(`);
     }
     const renderer = functionSource(mainJs, 'renderSessionList');
+    expect(renderer).toContain('PsycheSessions.createSessionRow(');
     expect(renderer).toContain('projectParts.disclosure.addEventListener("click"');
     expect(renderer).toContain('branchParts.disclosure.addEventListener("click"');
     expect(renderer).toContain('saveWorkspaceSoon();');
