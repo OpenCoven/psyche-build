@@ -21,6 +21,7 @@ import { resolveNotificationSoundsSelection } from '../../utils/notificationSoun
 import { SIDEBAR_PROJECT_COLOR_THEME_SETTING_KEY } from '../../utils/sidebarProjects.js';
 import { getPsycheThemeAccent } from '../../theme/colors.js';
 import { isPsycheThemeName } from '../../theme/themePalette.js';
+import { clampNumberValue, getDirectSaveScope } from './settingRules.js';
 import { POPUP_CONFIG } from './config.js';
 import {
   PopupWrapper,
@@ -46,6 +47,23 @@ interface PendingSettingUpdate {
 }
 
 type SettingsPopupValues = PsycheSettings & Record<string, unknown>;
+
+const getOptionColor = (definition: SettingDefinition, optionValue: string, isSelected: boolean): string => {
+  if (!isSelected) {
+    return 'white';
+  }
+
+  if (
+    definition.key === DEFAULT_COLOR_THEME_SETTING_KEY
+    || definition.key === SIDEBAR_PROJECT_COLOR_THEME_SETTING_KEY
+  ) {
+    return isPsycheThemeName(optionValue)
+      ? getPsycheThemeAccent(optionValue)
+      : POPUP_CONFIG.titleColor;
+  }
+
+  return POPUP_CONFIG.titleColor;
+};
 
 const SettingsPopupApp: React.FC<SettingsPopupProps> = ({
   resultFile,
@@ -77,65 +95,6 @@ const SettingsPopupApp: React.FC<SettingsPopupProps> = ({
   const currentDef = editingKey ? settingDefinitions.find(d => d.key === editingKey) : null;
 
   const isTextEditing = mode === 'edit' && currentDef?.type === 'text';
-
-  const getDirectSaveScope = (
-    definition: SettingDefinition | null | undefined
-  ): 'global' | 'project' | 'session' | null => {
-    if (!definition) {
-      return null;
-    }
-
-    if (
-      definition.scopeBehavior === 'global'
-      || definition.scopeBehavior === 'project'
-      || definition.scopeBehavior === 'session'
-    ) {
-      return definition.scopeBehavior;
-    }
-
-    return null;
-  };
-
-  const getOptionColor = (definition: SettingDefinition, optionValue: string, isSelected: boolean): string => {
-    if (!isSelected) {
-      return 'white';
-    }
-
-    if (
-      definition.key === DEFAULT_COLOR_THEME_SETTING_KEY
-      || definition.key === SIDEBAR_PROJECT_COLOR_THEME_SETTING_KEY
-    ) {
-      return isPsycheThemeName(optionValue)
-        ? getPsycheThemeAccent(optionValue)
-        : POPUP_CONFIG.titleColor;
-    }
-
-    return POPUP_CONFIG.titleColor;
-  };
-
-  const getNumberBounds = (definition: SettingDefinition): { min: number; max: number } => {
-    let min = definition.min ?? Number.MIN_SAFE_INTEGER;
-    let max = definition.max ?? Number.MAX_SAFE_INTEGER;
-
-    if (definition.key === 'maxPaneWidth' && typeof currentSettings.minPaneWidth === 'number') {
-      min = Math.max(min, currentSettings.minPaneWidth);
-    }
-
-    if (definition.key === 'minPaneWidth' && typeof currentSettings.maxPaneWidth === 'number') {
-      max = Math.min(max, currentSettings.maxPaneWidth);
-    }
-
-    if (min > max) {
-      min = max;
-    }
-
-    return { min, max };
-  };
-
-  const clampNumberValue = (value: number, definition: SettingDefinition): number => {
-    const bounds = getNumberBounds(definition);
-    return Math.max(bounds.min, Math.min(bounds.max, value));
-  };
 
   const resetEditingState = () => {
     setMode('list');
@@ -445,7 +404,7 @@ const SettingsPopupApp: React.FC<SettingsPopupProps> = ({
       const delta = isRightArrow ? 1 : -1;
       const appliedStep = isShiftArrow ? shiftStep : baseStep;
       setNumberValue((prev) => {
-        const nextValue = clampNumberValue(prev + (delta * appliedStep), currentDef);
+        const nextValue = clampNumberValue(prev + (delta * appliedStep), currentDef, currentSettings);
         if (currentDef.key === 'minPaneWidth' || currentDef.key === 'maxPaneWidth') {
           queueWidthPreviewUpdate({
             key: currentDef.key,
@@ -494,7 +453,7 @@ const SettingsPopupApp: React.FC<SettingsPopupProps> = ({
           const initialValue = typeof currentValue === 'number'
             ? currentValue
             : (typeof currentDef.min === 'number' ? currentDef.min : 0);
-          setNumberValue(clampNumberValue(initialValue, currentDef));
+          setNumberValue(clampNumberValue(initialValue, currentDef, currentSettings));
         }
       } else if (mode === 'edit') {
         // Pane-width bounds are always global - save directly

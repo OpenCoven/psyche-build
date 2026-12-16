@@ -1,6 +1,13 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Box, Text, useInput, useStdout, type Key } from 'ink';
-import stringWidth from 'string-width';
+import {
+  clipToWidth,
+  clipFromLeft,
+  clipPathToWidth,
+  getVisibleRange,
+  getTrailingRowCount,
+  renderSingleLine,
+} from './utils/fileBrowserViewport.js';
 import path from 'path';
 import { spawn } from 'child_process';
 import {
@@ -36,94 +43,6 @@ const SORT_OPTIONS: SortOption[] = [
   { id: 'filter-all', label: 'Show all files', description: 'Tracked and untracked files' },
   { id: 'filter-diffed', label: 'Show changed files only', description: 'Only files with git changes' },
 ];
-
-function clipToWidth(value: string, maxWidth: number): string {
-  if (maxWidth <= 0 || stringWidth(value) <= maxWidth) {
-    return maxWidth <= 0 ? '' : value;
-  }
-
-  let clipped = '';
-  let width = 0;
-  for (const char of value) {
-    const charWidth = stringWidth(char);
-    if (width + charWidth > Math.max(1, maxWidth - 1)) {
-      break;
-    }
-    clipped += char;
-    width += charWidth;
-  }
-
-  return `${clipped}…`;
-}
-
-function clipFromLeft(value: string, maxWidth: number): string {
-  if (maxWidth <= 0 || stringWidth(value) <= maxWidth) {
-    return maxWidth <= 0 ? '' : value;
-  }
-
-  const ellipsis = '…';
-  let clipped = '';
-
-  for (const char of Array.from(value).reverse()) {
-    if (stringWidth(`${ellipsis}${clipped}`) + stringWidth(char) > maxWidth) {
-      break;
-    }
-
-    clipped = `${char}${clipped}`;
-  }
-
-  return `${ellipsis}${clipped}`;
-}
-
-function clipPathToWidth(value: string, maxWidth: number): string {
-  if (maxWidth <= 0 || stringWidth(value) <= maxWidth) {
-    return maxWidth <= 0 ? '' : value;
-  }
-
-  const segments = value.split('/');
-  let visibleTail = segments.pop() || value;
-
-  while (segments.length > 0) {
-    const candidate = `${segments[segments.length - 1]}/${visibleTail}`;
-    if (stringWidth(`…/${candidate}`) > maxWidth) {
-      break;
-    }
-
-    visibleTail = candidate;
-    segments.pop();
-  }
-
-  const prefixed = `…/${visibleTail}`;
-  if (stringWidth(prefixed) <= maxWidth) {
-    return prefixed;
-  }
-
-  return clipFromLeft(value, maxWidth);
-}
-
-function getVisibleRange(selectedIndex: number, totalItems: number, maxVisible: number) {
-  if (totalItems <= maxVisible) {
-    return { start: 0, end: totalItems };
-  }
-
-  const half = Math.floor(maxVisible / 2);
-  let start = Math.max(0, selectedIndex - half);
-  let end = Math.min(totalItems, start + maxVisible);
-
-  if (end - start < maxVisible) {
-    start = Math.max(0, end - maxVisible);
-  }
-
-  return { start, end };
-}
-
-function getTrailingRowCount(totalRows: number, renderedRows: number): number {
-  return Math.max(0, totalRows - renderedRows);
-}
-
-function renderSingleLine(value: string): string {
-  return value.length > 0 ? value : ' ';
-}
 
 function readTerminalSize(stdout?: { columns?: number; rows?: number }) {
   return {
