@@ -14,6 +14,8 @@ Start at the repository root. Follow the [prerequisites and bootstrap](../CONTRI
 | Repository rules and contributor links | `pnpm exec vitest run agentRepositoryContract repositoryMapContract` |
 | Release workflow contracts, without publishing | `pnpm exec vitest run releaseCandidateWorkflow releaseWorkflow` |
 
+Larger suites keep the feature name on the directory. For example, `pnpm exec vitest run tauriPhysicalPanes/` exercises the full family and `pnpm exec vitest run tauriPhysicalPanes/focus.test.ts` isolates focus scenarios.
+
 A name fragment selects matching file paths. Check the list with `pnpm exec vitest list --filesOnly` when moving a suite. Use `pnpm exec vitest run path/to/file.test.ts -t 'scenario'` to narrow a failure and rerun the whole owning suite before handoff. Check references in scripts, workflows and docs when renaming files.
 
 ## What runs where
