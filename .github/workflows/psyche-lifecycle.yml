@@ -10,6 +10,11 @@ on:
       - 'pnpm-lock.yaml'
 permissions:
   contents: read
+
+# A new push supersedes the previous run for the same pull request.
+concurrency:
+  group: psyche-lifecycle-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   canary:
     strategy:
