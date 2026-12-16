@@ -715,3 +715,20 @@ describe('Vim editor bounded Ex commands', () => {
     expect(new TextEncoder().encode(machine.exHistory().join('')).byteLength).toBeLessThanOrEqual(64 * 1024);
   });
 });
+
+describe('normal command precedence', () => {
+  it('treats a digit as the argument of a pending find motion', async () => {
+    const document = new TestDocument('abc2def');
+    const machine = createEditorMachine(document);
+    await send(machine, 'd', 'f', '2');
+    expect(document.text()).toBe('def');
+  });
+
+  it('cancels an unfinished counted text object before interpreting zero as a motion', async () => {
+    const document = new TestDocument('abc def', 5);
+    const machine = createEditorMachine(document);
+    await send(machine, '2', 'd', 'i', 'Escape', '0');
+    expect(document.text()).toBe('abc def');
+    expect(document.selections()[0].head).toBe(0);
+  });
+});
