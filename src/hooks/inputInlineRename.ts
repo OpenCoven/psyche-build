@@ -1,3 +1,4 @@
+import type { Key } from "ink"
 import path from "path"
 import type { PsychePane } from "../types.js"
 import { StateManager } from "../shared/StateManager.js"
@@ -200,7 +201,7 @@ export function createInlineRenameActions(
     })
   }
 
-  const handleInlineRenameInput = async (input: string, key: any): Promise<boolean> => {
+  const handleInlineRenameInput = async (input: string, key: Key): Promise<boolean> => {
     if (!inlineRename) {
       return false
     }
