@@ -9300,6 +9300,184 @@
     return label;
   }
 
+  function wireCovenRow(project, rowModel, row) {
+    var attached = covenRowAttached(state, project.id, rowModel.id);
+    row.dataset.sessionId = rowModel.id;
+    row.setAttribute("aria-keyshortcuts", "Delete");
+    row.title = (attached ? "Focus attachment — " : "Attach — ") + row.title;
+    function activateCovenRow() {
+      settings.selectedSessionKey = rowModel.selectionKey;
+      saveSettings();
+      openCovenSession(project, rowModel.value);
+    }
+    row.addEventListener("click", activateCovenRow);
+    var covenClose = document.createElement("button");
+    covenClose.type = "button";
+    covenClose.className = "session-close";
+    covenClose.title = "Stop and close " + rowModel.title;
+    covenClose.setAttribute("aria-label", covenClose.title);
+    covenClose.setAttribute("tabindex", "-1");
+    covenClose.textContent = "×";
+    function armCovenClose() {
+      armSessionClose(row, covenClose, rowModel.title, function () {
+        return closeCovenSession(rowModel.value);
+      });
+    }
+    covenClose.addEventListener("click", function (event) {
+      event.stopPropagation();
+      armCovenClose();
+    });
+    row.addEventListener("keydown", function (event) {
+      if (event.target !== row || document.activeElement !== row) return;
+      if (event.key !== "Delete") return;
+      event.preventDefault();
+      armCovenClose();
+    });
+    row.addEventListener("contextmenu", function (event) {
+      openSessionContextMenu(event, [
+        { label: attached ? "Focus attachment" : "Attach", run: activateCovenRow },
+        { label: "Stop and close", danger: true, run: armCovenClose },
+      ]);
+    });
+    row.appendChild(covenClose);
+  }
+
+  function wireLocalRow(project, rowModel, rowParts) {
+    var row = rowParts.row;
+    var wrapper = rowParts.wrapper;
+    var thread = rowModel.value;
+    var picking = Boolean(setPicking);
+    var picked = picking && isPicked(thread.id);
+    row.dataset.threadId = thread.id;
+    row.setAttribute("aria-keyshortcuts", "Delete");
+    if (picking) {
+      row.classList.add("is-picking");
+      if (picked) row.classList.add("is-picked");
+      row.setAttribute("aria-selected", picked ? "true" : "false");
+      row.title = (picked ? "Remove " : "Include ") + thread.name + " in the set";
+    }
+    async function activateLocalRow() {
+      if (setPicking) { toggleSetPick(thread.id); return; }
+      var liveThread = findFocusableThread(thread.id);
+      if (!liveThread) return;
+      var liveProject = findProject(liveThread.projectId);
+      if (!liveProject) return;
+      var worktreePath = liveThread.worktreePath || liveProject.root;
+      if ((liveProject.id !== state.activeProjectId ||
+          activeWorkspaceRoot(liveProject) !== worktreePath) &&
+          !(await activateProjectWorktree(
+            liveProject,
+            worktreePath,
+            { refreshStatus: false }
+          ))) return;
+      liveThread = findFocusableThread(thread.id);
+      liveProject = liveThread && findProject(liveThread.projectId);
+      worktreePath = liveThread && liveProject &&
+        (liveThread.worktreePath || liveProject.root);
+      if (!liveThread || !liveProject ||
+          liveProject.id !== state.activeProjectId ||
+          activeWorkspaceRoot(liveProject) !== worktreePath) return;
+      settings.selectedSessionKey = rowModel.selectionKey;
+      saveSettings();
+      await focusThreadFromSidebar(liveThread);
+    }
+    row.addEventListener("click", activateLocalRow);
+    row.addEventListener("keydown", function (event) {
+      if (event.target !== row || document.activeElement !== row) return;
+      if (event.key !== "Delete") return;
+      event.preventDefault();
+      armLocalClose();
+    });
+    function beginSessionRename(event) {
+      event.stopPropagation();
+      editLabelInline(rowParts.title, "sidebar", {
+        initial: thread.name,
+        host: wrapper,
+        hide: row,
+        ariaLabel: "Session name",
+        onCommit: function (value) {
+          if (renameThread(rowModel.id, value) &&
+              state.activeThreadId === rowModel.id) {
+            settings.selectedSessionKey =
+              PsycheSessions.localSidebarSelectionKey(project, thread);
+            saveSettings();
+          }
+        },
+        done: function () {
+          renderSessionList();
+          var replacementRows = sessionListEl.querySelectorAll(".session-row");
+          for (var i = 0; i < replacementRows.length; i++) {
+            if (replacementRows[i].dataset.threadId === thread.id) {
+              replacementRows[i].focus();
+              break;
+            }
+          }
+        },
+      });
+    }
+    row.addEventListener("dblclick", beginSessionRename);
+    row.addEventListener("keydown", function (event) {
+      if (event.key !== "F2") return;
+      event.preventDefault();
+      beginSessionRename(event);
+    });
+    row.addEventListener("contextmenu", function (event) {
+      var memberships = setsForThread(thread);
+      openSessionContextMenu(event, localSessionContextActions(
+        thread,
+        memberships,
+        {
+          focus: activateLocalRow,
+          showSet: function () { activateFocusSet(memberships[0].id); },
+          removeSet: function () {
+            removeFromFocusSet(memberships[0].id, thread.id);
+          },
+          rename: function () {
+            beginSessionRename({ stopPropagation: function () {} });
+          },
+          duplicate: function () { duplicateThread(thread); },
+          interrupt: function () { sendToThread(thread, "\x03"); },
+          hide: function () { hideThread(thread.id); },
+          close: armLocalClose,
+        }
+      ));
+    });
+
+    var close = document.createElement("button");
+    close.type = "button";
+    close.className = "session-close";
+    close.title = sessionCloseLabel(thread);
+    close.setAttribute("aria-label", close.title);
+    close.setAttribute("tabindex", "-1");
+    close.textContent = "×";
+    function armLocalClose() {
+      var resolvesCovenRecovery = thread.launch &&
+        (thread.launch.launchKind === "coven-recovery" ||
+          thread.launch.recoveryRequired === true);
+      armSessionClose(
+        row,
+        close,
+        resolvesCovenRecovery
+          ? "inspected Coven recovery for " + thread.name
+          : thread.name,
+        function () {
+          if (thread.launch &&
+              (thread.launch.launchKind === "coven-recovery" ||
+                thread.launch.recoveryRequired === true)) {
+            return resolveCovenLaunchRecovery(thread);
+          }
+          return requestThreadClose(thread);
+        },
+        resolvesCovenRecovery ? "Resolve" : "Close"
+      );
+    }
+    close.addEventListener("click", function (event) {
+      event.stopPropagation();
+      armLocalClose();
+    });
+    row.appendChild(close);
+  }
+
   function createBranchGroup(branchModel, options) {
     var unavailableState = branchModel.worktree.virtual
       ? "sessions with no available worktree"
@@ -10053,184 +10231,6 @@
       summary.appendChild(summaryText);
       summary.appendChild(reset);
       sessionListEl.appendChild(summary);
-    }
-
-    function wireCovenRow(project, rowModel, row) {
-      var attached = covenRowAttached(state, project.id, rowModel.id);
-      row.dataset.sessionId = rowModel.id;
-      row.setAttribute("aria-keyshortcuts", "Delete");
-      row.title = (attached ? "Focus attachment — " : "Attach — ") + row.title;
-      function activateCovenRow() {
-        settings.selectedSessionKey = rowModel.selectionKey;
-        saveSettings();
-        openCovenSession(project, rowModel.value);
-      }
-      row.addEventListener("click", activateCovenRow);
-      var covenClose = document.createElement("button");
-      covenClose.type = "button";
-      covenClose.className = "session-close";
-      covenClose.title = "Stop and close " + rowModel.title;
-      covenClose.setAttribute("aria-label", covenClose.title);
-      covenClose.setAttribute("tabindex", "-1");
-      covenClose.textContent = "×";
-      function armCovenClose() {
-        armSessionClose(row, covenClose, rowModel.title, function () {
-          return closeCovenSession(rowModel.value);
-        });
-      }
-      covenClose.addEventListener("click", function (event) {
-        event.stopPropagation();
-        armCovenClose();
-      });
-      row.addEventListener("keydown", function (event) {
-        if (event.target !== row || document.activeElement !== row) return;
-        if (event.key !== "Delete") return;
-        event.preventDefault();
-        armCovenClose();
-      });
-      row.addEventListener("contextmenu", function (event) {
-        openSessionContextMenu(event, [
-          { label: attached ? "Focus attachment" : "Attach", run: activateCovenRow },
-          { label: "Stop and close", danger: true, run: armCovenClose },
-        ]);
-      });
-      row.appendChild(covenClose);
-    }
-
-    function wireLocalRow(project, rowModel, rowParts) {
-      var row = rowParts.row;
-      var wrapper = rowParts.wrapper;
-      var thread = rowModel.value;
-      var picking = Boolean(setPicking);
-      var picked = picking && isPicked(thread.id);
-      row.dataset.threadId = thread.id;
-      row.setAttribute("aria-keyshortcuts", "Delete");
-      if (picking) {
-        row.classList.add("is-picking");
-        if (picked) row.classList.add("is-picked");
-        row.setAttribute("aria-selected", picked ? "true" : "false");
-        row.title = (picked ? "Remove " : "Include ") + thread.name + " in the set";
-      }
-      async function activateLocalRow() {
-        if (setPicking) { toggleSetPick(thread.id); return; }
-        var liveThread = findFocusableThread(thread.id);
-        if (!liveThread) return;
-        var liveProject = findProject(liveThread.projectId);
-        if (!liveProject) return;
-        var worktreePath = liveThread.worktreePath || liveProject.root;
-        if ((liveProject.id !== state.activeProjectId ||
-            activeWorkspaceRoot(liveProject) !== worktreePath) &&
-            !(await activateProjectWorktree(
-              liveProject,
-              worktreePath,
-              { refreshStatus: false }
-            ))) return;
-        liveThread = findFocusableThread(thread.id);
-        liveProject = liveThread && findProject(liveThread.projectId);
-        worktreePath = liveThread && liveProject &&
-          (liveThread.worktreePath || liveProject.root);
-        if (!liveThread || !liveProject ||
-            liveProject.id !== state.activeProjectId ||
-            activeWorkspaceRoot(liveProject) !== worktreePath) return;
-        settings.selectedSessionKey = rowModel.selectionKey;
-        saveSettings();
-        await focusThreadFromSidebar(liveThread);
-      }
-      row.addEventListener("click", activateLocalRow);
-      row.addEventListener("keydown", function (event) {
-        if (event.target !== row || document.activeElement !== row) return;
-        if (event.key !== "Delete") return;
-        event.preventDefault();
-        armLocalClose();
-      });
-      function beginSessionRename(event) {
-        event.stopPropagation();
-        editLabelInline(rowParts.title, "sidebar", {
-          initial: thread.name,
-          host: wrapper,
-          hide: row,
-          ariaLabel: "Session name",
-          onCommit: function (value) {
-            if (renameThread(rowModel.id, value) &&
-                state.activeThreadId === rowModel.id) {
-              settings.selectedSessionKey =
-                PsycheSessions.localSidebarSelectionKey(project, thread);
-              saveSettings();
-            }
-          },
-          done: function () {
-            renderSessionList();
-            var replacementRows = sessionListEl.querySelectorAll(".session-row");
-            for (var i = 0; i < replacementRows.length; i++) {
-              if (replacementRows[i].dataset.threadId === thread.id) {
-                replacementRows[i].focus();
-                break;
-              }
-            }
-          },
-        });
-      }
-      row.addEventListener("dblclick", beginSessionRename);
-      row.addEventListener("keydown", function (event) {
-        if (event.key !== "F2") return;
-        event.preventDefault();
-        beginSessionRename(event);
-      });
-      row.addEventListener("contextmenu", function (event) {
-        var memberships = setsForThread(thread);
-        openSessionContextMenu(event, localSessionContextActions(
-          thread,
-          memberships,
-          {
-            focus: activateLocalRow,
-            showSet: function () { activateFocusSet(memberships[0].id); },
-            removeSet: function () {
-              removeFromFocusSet(memberships[0].id, thread.id);
-            },
-            rename: function () {
-              beginSessionRename({ stopPropagation: function () {} });
-            },
-            duplicate: function () { duplicateThread(thread); },
-            interrupt: function () { sendToThread(thread, "\x03"); },
-            hide: function () { hideThread(thread.id); },
-            close: armLocalClose,
-          }
-        ));
-      });
-
-      var close = document.createElement("button");
-      close.type = "button";
-      close.className = "session-close";
-      close.title = sessionCloseLabel(thread);
-      close.setAttribute("aria-label", close.title);
-      close.setAttribute("tabindex", "-1");
-      close.textContent = "×";
-      function armLocalClose() {
-        var resolvesCovenRecovery = thread.launch &&
-          (thread.launch.launchKind === "coven-recovery" ||
-            thread.launch.recoveryRequired === true);
-        armSessionClose(
-          row,
-          close,
-          resolvesCovenRecovery
-            ? "inspected Coven recovery for " + thread.name
-            : thread.name,
-          function () {
-            if (thread.launch &&
-                (thread.launch.launchKind === "coven-recovery" ||
-                  thread.launch.recoveryRequired === true)) {
-              return resolveCovenLaunchRecovery(thread);
-            }
-            return requestThreadClose(thread);
-          },
-          resolvesCovenRecovery ? "Resolve" : "Close"
-        );
-      }
-      close.addEventListener("click", function (event) {
-        event.stopPropagation();
-        armLocalClose();
-      });
-      row.appendChild(close);
     }
 
     var sessionRenderRowIndex = 0;

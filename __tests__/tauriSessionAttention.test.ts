@@ -567,7 +567,7 @@ describe('desktop shell wiring', () => {
     expect(functionSource('localSessionContextActions')).toContain(
       'actions.push({ label: "Interrupt", run: callbacks.interrupt });',
     );
-    expect(functionSource('renderSessionList')).toContain(
+    expect(functionSource('wireLocalRow')).toContain(
       'interrupt: function () { sendToThread(thread, "\\x03"); }',
     );
   });

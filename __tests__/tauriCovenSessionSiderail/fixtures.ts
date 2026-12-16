@@ -747,6 +747,8 @@ export function createRenderer(options: {
     // Tree motion is exercised in tauriBranchedTree.test.ts.
     'function captureSessionTreeMotion() { return null; }',
     'function settleSessionTreeMotion() {}',
+    extractFunctionSource(mainJs, 'wireLocalRow'),
+    extractFunctionSource(mainJs, 'wireCovenRow'),
     extractFunctionSource(mainJs, 'renderSessionList'),
   ];
   const harness = Function(

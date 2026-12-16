@@ -473,8 +473,12 @@ describe('Tauri project/worktree/pane rail', () => {
     expect(renderer).toContain('projectParts.disclosure.addEventListener("click"');
     expect(renderer).toContain('branchParts.disclosure.addEventListener("click"');
     expect(renderer).toContain('saveWorkspaceSoon();');
-    expect(renderer).toContain('settings.selectedSessionKey = rowModel.selectionKey;');
-    expect(renderer).toContain('saveSettings();');
+    for (const handler of ['wireLocalRow', 'wireCovenRow']) {
+      expect(renderer).toContain(handler + '(');
+      const source = functionSource(mainJs, handler);
+      expect(source).toContain('settings.selectedSessionKey = rowModel.selectionKey;');
+      expect(source).toContain('saveSettings();');
+    }
   });
 
   it('scopes browser tabs to the selected worktree and migrates project browser state', () => {
@@ -559,15 +563,15 @@ describe('Tauri project/worktree/pane rail', () => {
     );
     expect(styles).not.toMatch(/\.session-close:focus-visible\s*\{[^}]*opacity:/);
 
-    const renderSessionList = functionSource(mainJs, 'renderSessionList');
-    expect(renderSessionList).toContain('function armLocalClose()');
-    expect(renderSessionList).toContain('armSessionClose(');
-    expect(renderSessionList).toContain('"inspected Coven recovery for " + thread.name');
-    expect(renderSessionList).toContain('return requestThreadClose(thread);');
-    expect(renderSessionList).toContain('return resolveCovenLaunchRecovery(thread);');
-    expect(renderSessionList).toContain('resolvesCovenRecovery ? "Resolve" : "Close"');
-    expect(renderSessionList).toContain('localSessionContextActions(');
-    expect(renderSessionList).toContain('hide: function () { hideThread(thread.id); }');
+    const localRow = functionSource(mainJs, 'wireLocalRow');
+    expect(localRow).toContain('function armLocalClose()');
+    expect(localRow).toContain('armSessionClose(');
+    expect(localRow).toContain('"inspected Coven recovery for " + thread.name');
+    expect(localRow).toContain('return requestThreadClose(thread);');
+    expect(localRow).toContain('return resolveCovenLaunchRecovery(thread);');
+    expect(localRow).toContain('resolvesCovenRecovery ? "Resolve" : "Close"');
+    expect(localRow).toContain('localSessionContextActions(');
+    expect(localRow).toContain('hide: function () { hideThread(thread.id); }');
   });
 
   it('wires persisted sidebar filters and summaries without the removed search chrome', () => {
