@@ -2,6 +2,37 @@
 
 ## Unreleased
 
+## [0.0.4] - 2026-12-17
+
+**macOS public beta for Apple silicon.** This patch fixes a launch freeze in 0.0.3 when restoring projects with many Git worktrees. Keep your saved workspace in place when upgrading.
+
+### Fixed
+
+- The window stays responsive while Git lists worktrees. You can use the restored workspace while Git checks for local changes in the background. The ± badges can take longer to appear on large repositories (#646, #650).
+- The app now runs terminal discovery, terminal capture and agent skill discovery in the background during startup (#650).
+
+### Changed
+
+- The compact title bar has a switch between Sessions and Files. Use the project row to show or hide panes. Agent controls are in the composer (#647).
+
+### Security
+
+- The bridge withholds the project name until authentication and keeps host error details out of client responses. It stops on unreadable identity or device records instead of treating them as missing (#630, #632).
+
+### Upgrade and rollback
+
+Save your work and quit the previous app before opening 0.0.4. Keep a backup of the workspace. If you need to roll back, verify the previous DMG against its published checksums and replace only the app. Version 0.0.3 can freeze again on large workspaces. Intel qualification is pending.
+
+### Known Limitations
+
+- For `claude`, `opencode`, `codex`, `gemini`, `qwen`, `pi`, `cursor`, and `copilot`, other processes running as the same macOS user can read the initial prompt on the command line. Do not put a secret in an initial prompt for these agents. See [Agent prompt transport](https://github.com/OpenCoven/psyche-build/blob/v0.0.4/docs/AGENT-PROMPT-TRANSPORT.md#known-limitation-in-the-macos-public-beta) (#523).
+- The macOS app does not check for updates. It has no update signing key, so it makes no update request and shows no update notice. Run `brew upgrade --cask psyche-build` or download the DMG and verify it against the release’s `SHA256SUMS` (#477).
+- Creating a support bundle from Settings requires Node.js. The bundle omits terminal content and authoritative receipt data. Its snapshots are unverified (#476).
+
+### TestFlight: What to Test
+
+This patch targets macOS. There is no new iOS test scope.
+
 ## [0.0.3] - 2026-11-16
 
 **macOS public beta for Apple silicon.** The heading retains the date of the November changelog update (#589). Intel qualification is deferred. Automatic update checks are disabled.
