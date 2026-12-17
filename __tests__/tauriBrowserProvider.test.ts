@@ -206,6 +206,26 @@ describe('Tauri browser control provider contract', () => {
         `fn ${command}\\([\\s\\S]{0,380}webview: tauri::Webview[\\s\\S]{0,320}\\{\\n\\s*ensure_trusted_browser_caller\\(webview.label\\(\\)\\)\\?;`,
       ));
     }
+    // Commands in their own modules hold to the same rule: the main webview,
+    // checked before anything else.
+    const source = (file: string) => readFileSync(new URL(
+      `../native/desktop/psyche-build-tauri/src-tauri/src/${file}`,
+      import.meta.url,
+    ), 'utf8');
+    for (const [file, command, guard] of [
+      ['browser_document.rs', 'browser_adopt_document', 'crate::ensure_trusted_browser_caller'],
+      ['session_activity.rs', 'native_session_activity', 'crate::native_sessions::ensure_trusted_caller'],
+      ['project_sources.rs', 'native_project_init', 'ensure_trusted_project_caller'],
+      ['project_sources.rs', 'native_project_location', 'ensure_trusted_project_caller'],
+      ['project_sources.rs', 'native_project_clone', 'ensure_trusted_project_caller'],
+      ['project_sources.rs', 'native_project_clone_cancel', 'ensure_trusted_project_caller'],
+    ] as const) {
+      const text = source(file);
+      const start = text.indexOf(`async fn ${command}(`);
+      expect(start, command).toBeGreaterThan(-1);
+      const body = text.slice(text.indexOf('{', text.indexOf(')', start)) + 1);
+      expect(body.trimStart().startsWith(`${guard}(webview.label())?;`), command).toBe(true);
+    }
     // The negative case lives in a private Rust test module. Keep it
     // separate from the production command checks above.
     const runtimeTests = readFileSync(new URL(

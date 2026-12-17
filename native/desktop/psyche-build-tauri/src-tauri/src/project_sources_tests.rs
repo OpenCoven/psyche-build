@@ -428,20 +428,125 @@ fn failures_say_what_to_do_next() {
 }
 
 #[test]
-fn a_pick_belongs_to_the_document_that_asked_for_it() {
+fn a_pick_belongs_to_the_document_that_asked_for_it_and_is_used_once() {
     let sources = ProjectSources::default();
     let path = PathBuf::from("/picked");
-    assert!(!sources.holds_folder(&path, 1));
+    assert!(!sources.take_folder(&path, 1));
     assert_eq!(sources.location(1), None);
 
     sources.hold_folder(path.clone(), 1);
     sources.hold_location(path.clone(), 1);
-    assert!(sources.holds_folder(&path, 1));
-    assert!(!sources.holds_folder(Path::new("/other"), 1));
-    assert_eq!(sources.location(1), Some(path.clone()));
-
-    assert!(!sources.holds_folder(&path, 2));
+    assert!(!sources.take_folder(Path::new("/other"), 1));
+    assert!(!sources.take_folder(&path, 2));
     assert_eq!(sources.location(2), None);
+    assert!(sources.take_folder(&path, 1));
+    assert!(!sources.take_folder(&path, 1));
+    assert_eq!(sources.location(1), Some(path));
+}
+
+fn reconciled_authority() -> NativeProjectAuthority {
+    let authority = NativeProjectAuthority::default();
+    authority.reconcile_startup_roots(&[]).unwrap();
+    authority
+}
+
+#[test]
+fn git_is_set_up_only_in_a_folder_picked_for_this_page_and_only_once() {
+    let tree = tempfile::tempdir().unwrap();
+    let root = folder(tree.path(), "plain").canonicalize().unwrap();
+    let text = root.to_string_lossy().into_owned();
+    let authority = reconciled_authority();
+    let sources = ProjectSources::default();
+    let document = authority.main_document();
+
+    assert_eq!(
+        init_project(&authority, &sources, &text, document),
+        Err("Choose this folder again to set up Git in it.".to_string())
+    );
+    sources.hold_folder(root.clone(), document);
+    assert_eq!(
+        init_project(&authority, &sources, &text, document + 1),
+        Err(OPEN_DOCUMENT_REPLACED.to_string())
+    );
+    assert!(!root.join(".git").exists());
+
+    assert_eq!(
+        init_project(&authority, &sources, &text, document),
+        Ok(text.clone())
+    );
+    assert!(root.join(".git").is_dir());
+    // Closed again, the folder needs a new pick: the first one is used up.
+    assert_eq!(authority.revoke_native_open(&root), Ok(true));
+    assert_eq!(
+        init_project(&authority, &sources, &text, document),
+        Err("Choose this folder again to set up Git in it.".to_string())
+    );
+}
+
+#[test]
+fn an_open_project_gets_git_without_a_new_grant() {
+    let tree = tempfile::tempdir().unwrap();
+    let root = folder(tree.path(), "open").canonicalize().unwrap();
+    let text = root.to_string_lossy().into_owned();
+    let authority = reconciled_authority();
+    let sources = ProjectSources::default();
+    let document = authority.main_document();
+    authority
+        .authorize_native_open_for(&root, document)
+        .unwrap();
+
+    assert_eq!(
+        init_project(&authority, &sources, &text, document),
+        Ok(text.clone())
+    );
+    assert!(root.join(".git").is_dir());
+    assert_eq!(authority.open_project_roots(), [root.clone()]);
+    // Closing it takes the grant away, and setting up Git does not bring it back.
+    assert_eq!(authority.revoke_native_open(&root), Ok(true));
+    assert!(init_project(&authority, &sources, &text, document).is_err());
+    assert!(authority.open_project_roots().is_empty());
+}
+
+#[test]
+fn a_pick_survives_a_set_up_that_fails() {
+    let tree = tempfile::tempdir().unwrap();
+    let root = folder(tree.path(), "plain").canonicalize().unwrap();
+    let text = root.to_string_lossy().into_owned();
+    // Startup reconciliation has not run, so opening is refused after Git is set up.
+    let authority = NativeProjectAuthority::default();
+    let sources = ProjectSources::default();
+    let document = authority.main_document();
+    sources.hold_folder(root.clone(), document);
+    assert!(init_project(&authority, &sources, &text, document).is_err());
+    assert!(sources.take_folder(&root, document));
+}
+
+#[test]
+fn a_copy_needs_the_current_page_a_real_name_and_a_picked_location() {
+    let authority = reconciled_authority();
+    let sources = ProjectSources::default();
+    let document = authority.main_document();
+    let location = PathBuf::from("/projects");
+    let refusal = |owner: &str, document: u64| {
+        clone_request(&authority, &sources, owner, "widget", document).map(|_| ())
+    };
+    assert_eq!(
+        refusal("OpenCoven", document),
+        Err("Choose where to save the project first.".to_string())
+    );
+    sources.hold_location(location.clone(), document);
+    assert_eq!(
+        refusal("OpenCoven", document + 1),
+        Err(OPEN_DOCUMENT_REPLACED.to_string())
+    );
+    assert_eq!(
+        refusal("-OpenCoven", document),
+        Err("That isn't a GitHub repository name.".to_string())
+    );
+    let (repository, picked) =
+        clone_request(&authority, &sources, "OpenCoven", "widget", document).unwrap();
+    assert_eq!(repository, widget());
+    assert_eq!(picked, location);
 }
 
 #[test]

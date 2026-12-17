@@ -64,12 +64,17 @@ impl ProjectSources {
         self.picks.lock().folder = Some(Picked { path, document });
     }
 
-    fn holds_folder(&self, path: &Path, document: u64) -> bool {
-        self.picks
-            .lock()
+    /// Use up the pick of this folder, so one pick sets up Git once.
+    fn take_folder(&self, path: &Path, document: u64) -> bool {
+        let mut picks = self.picks.lock();
+        let held = picks
             .folder
             .as_ref()
-            .is_some_and(|picked| picked.document == document && picked.path == path)
+            .is_some_and(|picked| picked.document == document && picked.path == path);
+        if held {
+            picks.folder = None;
+        }
+        held
     }
 
     fn hold_location(&self, path: PathBuf, document: u64) {
@@ -772,17 +777,38 @@ pub(crate) async fn native_project_init(
     ensure_trusted_project_caller(webview.label())?;
     let authority = authority.inner().clone();
     let sources = sources.inner().clone();
-    off_main_thread(move || {
-        ensure_current_document(&authority, document)?;
-        let root = canonical_project_root(&root)?;
-        if !sources.holds_folder(&root, document) && !authority.open_project_roots().contains(&root)
-        {
-            return Err("Choose this folder again to set up Git in it.".to_string());
+    off_main_thread(move || init_project(&authority, &sources, &root, document)).await
+}
+
+/// Only a folder the person picked for this page, or a project already open,
+/// can have Git set up in it. A pick is used once.
+fn init_project(
+    authority: &NativeProjectAuthority,
+    sources: &ProjectSources,
+    root: &str,
+    document: u64,
+) -> Result<String, String> {
+    ensure_current_document(authority, document)?;
+    let root = canonical_project_root(root)?;
+    let picked = sources.take_folder(&root, document);
+    if !picked && !authority.open_project_roots().contains(&root) {
+        return Err("Choose this folder again to set up Git in it.".to_string());
+    }
+    let opened = set_up_git(&root).and_then(|()| {
+        if picked {
+            authority.authorize_native_open_for(&root, document)
+        } else if authority.open_project_roots().contains(&root) {
+            // Already open: Git grants it nothing new.
+            Ok(root.to_string_lossy().into_owned())
+        } else {
+            // Closed while Git was being set up; it stays closed.
+            Err("The project was closed before Git was set up.".to_string())
         }
-        set_up_git(&root)?;
-        authority.authorize_native_open_for(&root, document)
-    })
-    .await
+    });
+    if opened.is_err() && picked {
+        sources.hold_folder(root, document);
+    }
+    opened
 }
 
 /// Ask where projects go. Picking a location opens nothing.
@@ -840,12 +866,7 @@ pub(crate) async fn native_project_clone(
     ensure_trusted_project_caller(webview.label())?;
     let authority = authority.inner().clone();
     let sources = sources.inner().clone();
-    ensure_current_document(&authority, document)?;
-    let repository = Repository::new(&owner, &name)
-        .ok_or_else(|| "That isn't a GitHub repository name.".to_string())?;
-    let location = sources
-        .location(document)
-        .ok_or_else(|| "Choose where to save the project first.".to_string())?;
+    let (repository, location) = clone_request(&authority, &sources, &owner, &name, document)?;
     let job = sources.begin_clone();
     off_main_thread(move || {
         let report = |percent: u8| {
@@ -866,7 +887,18 @@ pub(crate) async fn native_project_clone(
         sources.end_clone(&job);
         let (status, root) = match copy {
             Ok(Copy::Made(root)) => (CloneStatus::Cloned, root),
-            Ok(Copy::Found(root)) => (CloneStatus::Existing, root),
+            // Picking the location allowed new copies in it, not opening the
+            // folders already there: the person says so for this one.
+            Ok(Copy::Found(root)) => {
+                if !confirm_existing(&app, &repository, &root) {
+                    return Ok(ClonedProject {
+                        status: CloneStatus::Cancelled,
+                        root: None,
+                    });
+                }
+                ensure_current_document(&authority, document)?;
+                (CloneStatus::Existing, root)
+            }
             Err(CloneFailure::Cancelled) => {
                 return Ok(ClonedProject {
                     status: CloneStatus::Cancelled,
@@ -883,6 +915,54 @@ pub(crate) async fn native_project_clone(
             })
     })
     .await
+}
+
+/// The page that asks must be the current one, name a real GitHub repository,
+/// and have had a location picked for it.
+fn clone_request(
+    authority: &NativeProjectAuthority,
+    sources: &ProjectSources,
+    owner: &str,
+    name: &str,
+    document: u64,
+) -> Result<(Repository, PathBuf), String> {
+    ensure_current_document(authority, document)?;
+    let repository = Repository::new(owner, name)
+        .ok_or_else(|| "That isn't a GitHub repository name.".to_string())?;
+    let location = sources
+        .location(document)
+        .ok_or_else(|| "Choose where to save the project first.".to_string())?;
+    Ok((repository, location))
+}
+
+#[cfg(desktop)]
+fn confirm_existing(app: &AppHandle, repository: &Repository, root: &Path) -> bool {
+    use tauri_plugin_dialog::{MessageDialogButtons, MessageDialogKind};
+    let folder = root
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| repository.name.clone());
+    let location = root
+        .parent()
+        .map(|parent| parent.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    app.dialog()
+        .message(format!(
+            "{}/{} is already in \"{folder}\" in {location}. Open that copy?",
+            repository.owner, repository.name
+        ))
+        .title("Open the copy you have?")
+        .kind(MessageDialogKind::Info)
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            "Open".to_string(),
+            "Cancel".to_string(),
+        ))
+        .blocking_show()
+}
+
+#[cfg(mobile)]
+fn confirm_existing(_app: &AppHandle, _repository: &Repository, _root: &Path) -> bool {
+    false
 }
 
 #[tauri::command]

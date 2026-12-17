@@ -4,7 +4,7 @@
 //! further: the page gets a name from a fixed list.
 
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::process::Command;
 
@@ -71,33 +71,66 @@ fn build_terminals_args(socket: &Path) -> Vec<String> {
         "list-panes".into(),
         "-a".into(),
         "-F".into(),
-        "#{session_name} #{window_active}#{pane_active} #{pane_in_mode} #{pane_tty} #{pane_current_path}"
+        // The path comes last, after its length in bytes: a folder's name can
+        // hold a newline or a space, and must not read as another record.
+        "#{session_name} #{window_active}#{pane_active} #{pane_in_mode} #{pane_tty} #{n:pane_current_path} #{pane_current_path}"
             .into(),
     ]
 }
 
-fn parse_terminals(output: &str) -> Vec<Terminal> {
-    output
-        .lines()
-        .filter_map(|line| {
-            let mut fields = line.splitn(5, ' ');
-            let id = crate::native_sessions::session_id_from_name(fields.next()?)?;
-            if fields.next()? != "11" {
-                return None;
-            }
-            let browsing = fields.next()? != "0";
-            let tty = fields.next()?.strip_prefix("/dev/")?.to_string();
-            let name = tty
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'/');
-            (name && !tty.is_empty()).then(|| Terminal {
-                id,
-                tty,
-                cwd: fields.next().unwrap_or_default().to_string(),
-                browsing,
-            })
-        })
-        .collect()
+fn parse_terminals(output: &[u8]) -> Vec<Terminal> {
+    let mut terminals = Vec::new();
+    let mut rest = output;
+    while !rest.is_empty() {
+        // After a record that does not parse, nothing shows where the next one
+        // starts, so none of the rest is trusted.
+        let Some((terminal, tail)) = next_terminal(rest) else {
+            break;
+        };
+        terminals.extend(terminal);
+        rest = tail;
+    }
+    terminals
+}
+
+/// Five fields, the last of them the length of the path that follows, then
+/// the path and a newline.
+fn next_terminal(input: &[u8]) -> Option<(Option<Terminal>, &[u8])> {
+    let mut fields = [""; 5];
+    let mut rest = input;
+    for field in &mut fields {
+        let end = rest.iter().position(|&byte| byte == b' ')?;
+        let value = &rest[..end];
+        if value.contains(&b'\n') {
+            return None;
+        }
+        *field = std::str::from_utf8(value).ok()?;
+        rest = &rest[end + 1..];
+    }
+    let length: usize = fields[4].parse().ok()?;
+    if rest.get(length) != Some(&b'\n') {
+        return None;
+    }
+    let path = &rest[..length];
+    Some((terminal_from(&fields, path), &rest[length + 1..]))
+}
+
+fn terminal_from(fields: &[&str; 5], path: &[u8]) -> Option<Terminal> {
+    let id = crate::native_sessions::session_id_from_name(fields[0])?;
+    if fields[1] != "11" {
+        return None;
+    }
+    let browsing = fields[2] != "0";
+    let tty = fields[3].strip_prefix("/dev/")?.to_string();
+    let name = tty
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'/');
+    (name && !tty.is_empty()).then(|| Terminal {
+        id,
+        tty,
+        cwd: String::from_utf8(path.to_vec()).unwrap_or_default(),
+        browsing,
+    })
 }
 
 fn parse_processes(output: &str) -> Vec<Process> {
@@ -239,18 +272,30 @@ fn describe(terminals: Vec<Terminal>, processes: &[Process]) -> Vec<NativeSessio
         .collect()
 }
 
+/// Every process, kept only when it runs on one of these terminals. Asking `ps`
+/// for the terminals by name fails as a whole when one of them has just
+/// closed, which would hide all the others.
 #[cfg(unix)]
 fn processes_in(terminals: &[Terminal]) -> Result<Vec<Process>, String> {
+    let output = Command::new("/bin/ps")
+        .args(["-A", "-ww", "-o", "pid=,pgid=,tpgid=,tty=,command="])
+        .output()
+        .map_err(|error| format!("failed to list session processes: {error}"))?;
+    Ok(processes_on(
+        &String::from_utf8_lossy(&output.stdout),
+        terminals,
+    ))
+}
+
+fn processes_on(output: &str, terminals: &[Terminal]) -> Vec<Process> {
     let ttys = terminals
         .iter()
         .map(|terminal| terminal.tty.as_str())
-        .collect::<Vec<_>>()
-        .join(",");
-    let output = Command::new("/bin/ps")
-        .args(["-ww", "-o", "pid=,pgid=,tpgid=,tty=,command=", "-t", &ttys])
-        .output()
-        .map_err(|error| format!("failed to list session processes: {error}"))?;
-    Ok(parse_processes(&String::from_utf8_lossy(&output.stdout)))
+        .collect::<HashSet<_>>();
+    parse_processes(output)
+        .into_iter()
+        .filter(|process| ttys.contains(process.tty.as_str()))
+        .collect()
 }
 
 #[cfg(not(unix))]
@@ -263,7 +308,7 @@ fn read_session_activity() -> Result<Vec<NativeSessionActivity>, String> {
     let output = crate::native_sessions::tmux_output(build_terminals_args(&socket))?;
     // No server means no sessions, which is an answer too.
     let terminals = if output.status.success() {
-        parse_terminals(&String::from_utf8_lossy(&output.stdout))
+        parse_terminals(&output.stdout)
     } else {
         Vec::new()
     };
@@ -373,14 +418,24 @@ mod tests {
         crate::native_sessions::session_name(id).unwrap()
     }
 
+    fn record(session: &str, active: &str, mode: &str, tty: &str, path: &str) -> String {
+        format!("{session} {active} {mode} {tty} {} {path}\n", path.len())
+    }
+
     #[test]
     fn describes_each_session_by_what_is_in_front() {
-        let terminals = parse_terminals(&format!(
-            "{} 11 0 /dev/ttys001 /Users/sam/My Café\n{} 11 0 /dev/ttys002 /work\n{} 11 0 /dev/ttys003 /work\n\
-             {} 11 0 /dev/ttys004 \n{} 01 0 /dev/ttys005 /hidden\nother 11 0 /dev/ttys006 /work\n\
-             {} 11 0 /dev/ttys1;ls /work\n{} 11 1 /dev/ttys007 /work\n",
-            named("a"), named("b"), named("c"), named("d"), named("e"), named("f"), named("g"),
-        ));
+        let output = [
+            record(&named("a"), "11", "0", "/dev/ttys001", "/Users/sam/My Café"),
+            record(&named("b"), "11", "0", "/dev/ttys002", "/work"),
+            record(&named("c"), "11", "0", "/dev/ttys003", "/work"),
+            record(&named("d"), "11", "0", "/dev/ttys004", ""),
+            record(&named("e"), "01", "0", "/dev/ttys005", "/hidden"),
+            record("other", "11", "0", "/dev/ttys006", "/work"),
+            record(&named("f"), "11", "0", "/dev/ttys1;ls", "/work"),
+            record(&named("g"), "11", "1", "/dev/ttys007", "/work"),
+        ]
+        .concat();
+        let terminals = parse_terminals(output.as_bytes());
         let processes = parse_processes(
             "  35173 35173 35173 ttys001  /bin/zsh -l\n\
              90 90 120 ttys002 -zsh\n\
@@ -411,6 +466,68 @@ mod tests {
         let sent = serde_json::to_string(&sessions).unwrap();
         assert!(!sent.contains("hunter2"));
         assert!(sent.contains(r#""atPrompt":true"#));
+    }
+
+    #[test]
+    fn a_folder_name_cannot_add_a_session_or_cut_a_path_short() {
+        let forged = format!("/work/a\n{} 11 0 /dev/ttys044 /x", named("b"));
+        let output = [
+            record(&named("a"), "11", "0", "/dev/ttys001", &forged),
+            record(&named("c"), "11", "0", "/dev/ttys003", "/work/a b"),
+        ]
+        .concat();
+        let terminals = parse_terminals(output.as_bytes());
+        let found = terminals
+            .iter()
+            .map(|terminal| (terminal.id.as_str(), terminal.cwd.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(found, [("a", forged.as_str()), ("c", "/work/a b")]);
+    }
+
+    #[test]
+    fn nothing_after_a_record_that_does_not_parse_is_trusted() {
+        let good = record(&named("a"), "11", "0", "/dev/ttys001", "/work");
+        for broken in [
+            // A length that does not match the path.
+            format!("{} 11 0 /dev/ttys002 9 /work\n", named("b")),
+            // No length, as from a tmux that does not know the modifier.
+            format!("{} 11 0 /dev/ttys002  /work\n", named("b")),
+            format!("{} 11 0\n", named("b")),
+        ] {
+            let output = [good.clone(), broken, good.replace("ttys001", "ttys003")].concat();
+            let terminals = parse_terminals(output.as_bytes());
+            assert_eq!(terminals.len(), 1, "{output:?}");
+            assert_eq!(terminals[0].tty, "ttys001");
+        }
+    }
+
+    #[test]
+    fn a_closed_terminal_hides_no_other_terminal() {
+        let terminals = [
+            Terminal {
+                id: "a".into(),
+                tty: "ttys001".into(),
+                cwd: "/".into(),
+                browsing: false,
+            },
+            Terminal {
+                id: "gone".into(),
+                tty: "ttys99999".into(),
+                cwd: "/".into(),
+                browsing: false,
+            },
+        ];
+        let processes = processes_on(
+            "  10 10 10 ttys001 -zsh\n  20 20 20 ttys002 vim\n  30 30 30 ?? launchd\n",
+            &terminals,
+        );
+        assert_eq!(
+            processes
+                .iter()
+                .map(|process| process.pid)
+                .collect::<Vec<_>>(),
+            [10]
+        );
     }
 
     #[test]
