@@ -1,3 +1,4 @@
+import { createDeferred as deferred } from './utils/deferred.js';
 import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -119,12 +120,6 @@ function compileSessionSearchPick<T extends (...args: never[]) => unknown>(
       return (${functionSource(mainJs, 'runSessionSearchPick')});
     `,
   )(...values) as T;
-}
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((settle) => { resolve = settle; });
-  return { promise, resolve };
 }
 
 function listenerSource(source: string, eventName: string) {

@@ -25,3 +25,4 @@ export {
   spanLayout,
   splitOrientation,
 } from "./pane-tree.mjs";
+export * as browserNavigation from "./browser-navigation.mjs";

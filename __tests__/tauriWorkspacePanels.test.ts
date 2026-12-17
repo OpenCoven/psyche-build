@@ -1,3 +1,4 @@
+import { createDeferred as deferred } from './utils/deferred.js';
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -136,16 +137,6 @@ function compileCloseThreadPaneDependencies(
     paneSurfaceFocusEligible,
     resolvePaneFocusSuccessor,
   };
-}
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (reason?: unknown) => void;
-  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
-    resolve = resolvePromise;
-    reject = rejectPromise;
-  });
-  return { promise, resolve, reject };
 }
 
 describe('Tauri workspace panels', () => {
@@ -1416,7 +1407,7 @@ describe('Tauri workspace panels', () => {
     expect(attributes.get('aria-label')).toBe('Close Git pane');
 
     expect(functionSource('closeToolPane')).toContain('closeThread(thread.id)');
-    expect(functionSource('renderSessionList')).toContain('requestThreadClose(thread)');
+    expect(functionSource('wireLocalRow')).toContain('requestThreadClose(thread)');
     expect(functionSource('requestThreadClose')).toContain('closeThread(thread.id)');
     expect(mainJs).toMatch(
       /cmd: "\/close"[\s\S]{0,180}requestThreadClose\(findThread\(state\.activeThreadId\)\)/,

@@ -1,3 +1,4 @@
+import { readShellFunction } from './tauriMainHarness.js';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -17,18 +18,7 @@ const workspaceModel = readFileSync(
 );
 
 function functionSource(name: string) {
-  const asyncStart = mainJs.indexOf(`async function ${name}(`);
-  const syncStart = mainJs.indexOf(`function ${name}(`);
-  const start = asyncStart === -1 ? syncStart : asyncStart;
-  if (start === -1) throw new Error(`missing function ${name}`);
-  const bodyStart = mainJs.indexOf('{', start);
-  let depth = 0;
-  for (let index = bodyStart; index < mainJs.length; index += 1) {
-    if (mainJs[index] === '{') depth += 1;
-    if (mainJs[index] === '}') depth -= 1;
-    if (depth === 0) return mainJs.slice(start, index + 1);
-  }
-  throw new Error(`unterminated function ${name}`);
+  return readShellFunction(mainJs, name);
 }
 
 function compileFunction<T extends (...args: never[]) => unknown>(

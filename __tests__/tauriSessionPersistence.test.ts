@@ -1456,6 +1456,7 @@ describe('Tauri workspace persistence model', () => {
       'importWorkspaceV2',
       'isSafeCovenAttachmentId',
       'reconcileSessions',
+      'refreshProjectWorktrees',
       'sanitizePaneTree',
       'sanitizeSessionDescriptor',
       'sanitizeWorkspaceV3',
@@ -2124,13 +2125,12 @@ describe('Tauri workspace persistence model', () => {
         root: '/repo', selectedWorktreePath: linked ? '/linked' : '/repo',
         worktrees: [{ path: '/repo' }, ...(linked ? [{ path: '/linked', collapsed: true }] : [])],
       };
-      const refresh = compileFunction<(project: object) => Promise<unknown>>(functionSource('refreshProjectWorktrees'), {
+      await workspaceEntry.refreshProjectWorktrees(project, undefined, {
         state, activeWorkspaceRoot: () => '/repo', refreshSidebar: vi.fn(), refreshCovenSessions: vi.fn(),
         worktreeRefreshGenerations: new Map(),
         invoke: async () => { throw new Error('transient git failure'); },
         assignSelectedWorktreePath: vi.fn(), mergeWorktreePresentationState: compileFunction(functionSource('mergeWorktreePresentationState')),
       });
-      await refresh(project);
       expect(state.workspaceNotRestored).toBe(linked);
     });
 

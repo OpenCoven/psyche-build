@@ -6,6 +6,8 @@ private let testCertificateFingerprint = String(repeating: "a", count: 64)
 @MainActor
 final class ConnectionManagerTests: XCTestCase {
 
+    // MARK: - Version negotiation
+
     /// Fails cleanly instead of trapping when a message list is shorter than a
     /// test expects. XCTAssertEqual on `.count` does not halt execution, so the
     /// following subscript would still crash the whole test process and take
@@ -339,6 +341,8 @@ final class ConnectionManagerTests: XCTestCase {
             return XCTFail("Expected failed state")
         }
     }
+
+    // MARK: - Pairing and persistence
 
     func testPairRegistersItsWaiterBeforeSendingAndReturnsPersistedHostBeforeSnapshot() async throws {
         let fake = FakeTransport()
@@ -776,6 +780,8 @@ final class ConnectionManagerTests: XCTestCase {
         XCTAssertEqual(hellos.count, 2)
         XCTAssertEqual(hellos.last?.token, "original-token")
     }
+
+    // MARK: - Stored hosts and selection rollback
 
     func testStoredHostReconnectRestoresClientIdentityAndToken() async throws {
         let fake = FakeTransport()
@@ -1349,6 +1355,8 @@ final class ConnectionManagerTests: XCTestCase {
         }
     }
 
+    // MARK: - Credential replacement and reconnect races
+
     func testPairOverridePersistsAndReconnectsWithRequestIdentityAndToken() async throws {
         let fake = FakeTransport()
         let composition = makeComposition(
@@ -1740,6 +1748,8 @@ final class ConnectionManagerTests: XCTestCase {
         }
     }
 
+    // MARK: - Stream closure and revocation
+
     func testReconnectCancelsPriorReaderBeforeProcessingNewStream() async throws {
         let fake = FakeTransport()
         let manager = makeComposition(transport: fake, token: "token").manager
@@ -1979,7 +1989,7 @@ final class ConnectionManagerTests: XCTestCase {
         )
     }
 
-    // MARK: - Review follow-ups from #4
+    // MARK: - Concurrent connect, teardown and cancellation (#4)
 
     // The guard used to allow re-entry while .authenticating. Because connect()
     // keeps awaiting past that transition, a second call tore down the first
@@ -2459,6 +2469,8 @@ final class ConnectionManagerTests: XCTestCase {
         _ = await pairing.value
     }
 
+    // MARK: - Snapshot recovery and ordered events
+
     func testControlSnapshotAndOrderedWorkspaceEventsUpdateSharedStore() async throws {
         let fake = FakeTransport()
         let composition = makeComposition(transport: fake, token: "token")
@@ -2901,7 +2913,7 @@ final class ConnectionManagerTests: XCTestCase {
         }
     }
 
-    // MARK: - Host readiness composition (issue #241)
+    // MARK: - Identity and workspace visibility (#241)
 
     func testStoredHostReconnectCommitsIdentityBeforeAnyWorkspaceBecomesVisible() async throws {
         let fake = FakeTransport()
@@ -3447,6 +3459,8 @@ final class ConnectionManagerTests: XCTestCase {
 
 }
 
+// MARK: - Composition and scheduling fixtures
+
 private struct TestComposition {
     let manager: ConnectionManager
     let workspaceStore: WorkspaceStore
@@ -3700,6 +3714,8 @@ private actor SuspendedDisconnectTransport: PsycheTransport {
     }
 }
 
+// MARK: - Secure store fixtures
+
 private final class BlockingReadSecureStore: SecureStore, @unchecked Sendable {
     private let condition = NSCondition()
     private let readBeganSignal = BoundedAsyncSignal()
@@ -3901,6 +3917,8 @@ private final class CancellationOnceSecureStore: SecureStore, @unchecked Sendabl
         }
     }
 }
+
+// MARK: - Reader startup fixture
 
 private actor MessageProcessorStartGate {
     private var isReleased = false

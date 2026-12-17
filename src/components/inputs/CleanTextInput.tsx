@@ -127,68 +127,6 @@ const CleanTextInput: React.FC<CleanTextInputProps> = ({
     };
   }, [isFocused, pasteTimeout]);
 
-  // Preprocess pasted content to remove formatting artifacts
-  const preprocessPastedContent = (input: string): string => {
-    // Remove ANSI escape sequences (colors, cursor movements, etc)
-    let cleaned = input.replace(/\x1b\[[0-9;]*m/g, ''); // Remove color codes
-    cleaned = cleaned.replace(/\x1b\[[\d;]*[A-Za-z]/g, ''); // Remove cursor movements
-    
-    // Normalize line endings
-    cleaned = cleaned.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
-    
-    // Check if this looks like code/JSON (has braces, brackets, or consistent indentation)
-    const looksLikeCode = cleaned.match(/[{}\[\]]/) || 
-                         cleaned.split('\n').some(line => line.startsWith('  ') || line.startsWith('\t'));
-    
-    if (looksLikeCode) {
-      // For code/JSON, preserve formatting exactly
-      return cleaned;
-    }
-    
-    // For regular text, do more aggressive cleaning
-    // Remove box drawing characters
-    const boxChars = /[╭╮╰╯│─┌┐└┘├┤┬┴┼━┃┏┓┗┛┣┫┳┻╋]/g;
-    cleaned = cleaned.replace(boxChars, '');
-    
-    // Split into lines for processing
-    let lines = cleaned.split('\n');
-    
-    // Remove common prompt patterns and clean each line
-    lines = lines.map(line => {
-      // Remove leading prompt indicators
-      line = line.replace(/^[>$#]\s+/, '');
-      // Trim whitespace
-      return line.trim();
-    });
-    
-    // Remove empty lines at start and end
-    while (lines.length > 0 && lines[0] === '') lines.shift();
-    while (lines.length > 0 && lines[lines.length - 1] === '') lines.pop();
-    
-    // Handle wrapped lines (lines that were split by terminal width)
-    const unwrappedLines: string[] = [];
-    for (let i = 0; i < lines.length; i++) {
-      const currentLine = lines[i];
-      const nextLine = lines[i + 1];
-      
-      // If current line doesn't end with punctuation and next line starts lowercase,
-      // it's likely a wrapped line
-      if (nextLine && 
-          currentLine.length > 0 &&
-          !currentLine.match(/[.!?;:,]$/) && 
-          nextLine[0] && 
-          nextLine[0] === nextLine[0].toLowerCase()) {
-        // Join wrapped lines
-        unwrappedLines.push(currentLine + ' ' + nextLine);
-        i++; // Skip next line since we merged it
-      } else {
-        unwrappedLines.push(currentLine);
-      }
-    }
-    
-    return unwrappedLines.join('\n');
-  };
-
   // Expand paste references to their actual content
   const expandPasteReferences = (text: string): string => {
     let expanded = text;

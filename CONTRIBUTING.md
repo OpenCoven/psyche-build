@@ -220,6 +220,17 @@ Do not publish tokens, passwords, private keys, signing material, raw private pr
 - Community surfaces and the GitHub community-health measurement: use [docs/COMMUNITY-HEALTH.md](docs/COMMUNITY-HEALTH.md).
 - Historical design context: use [`docs/superpowers/README.md`](docs/superpowers/README.md); dated records are not an executable backlog.
 
+## Choosing a macOS build path
+
+| Purpose | Source and result | Verification |
+| --- | --- | --- |
+| Iterate locally | [Dev channel](scripts/build-macos-app.mjs) snapshots the working tree and checks for changes during the build. | `pnpm exec vitest run macosBuildChannels/snapshot` |
+| Install a tested ref locally | [Stable channel](scripts/build-macos-app.mjs) uses a detached commit, validates the bundle and runs startup smoke before replacement. | `pnpm exec vitest run macosBuildChannels/build` |
+| Qualify a candidate | [Candidate workflow](.github/workflows/release-candidate.yml) checks a commit on main and requires the release tag to remain absent. It produces candidate artifacts for [operator observations](docs/BETA-ACCEPTANCE.md). | `pnpm exec vitest run releaseCandidateWorkflow betaAcceptanceManifest` |
+| Publish a release | [Release workflow](.github/workflows/release.yml) verifies a signed tag and builds both macOS architectures. An explicit desktop-only dispatch skips the iOS path. Publication precedes the Homebrew PR. | `pnpm exec vitest run releaseWorkflow releaseDocs` |
+
+The last column runs local tests. To inspect an actual candidate, compare its source, checksums and provenance with the acceptance record. The beta validator checks consistency of those inputs. The [older operator validator](docs/OPERATOR-ACCEPTANCE-SLICE.md) remains tied to the published v0.0.1 artifacts.
+
 ## Local macOS app channels
 
 Build a protected daily-use app from an explicit tested Git ref:

@@ -1,3 +1,4 @@
+import { readShellFunction } from './tauriMainHarness.js';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -7,18 +8,7 @@ const mainJs = readFileSync(join(root, 'native/desktop/psyche-build-tauri/web/ma
 const styles = readFileSync(join(root, 'native/desktop/psyche-build-tauri/web/styles.css'), 'utf8');
 
 function functionSource(name: string) {
-  const asyncStart = mainJs.indexOf(`async function ${name}(`);
-  const syncStart = mainJs.indexOf(`function ${name}(`);
-  const start = asyncStart === -1 ? syncStart : asyncStart;
-  if (start === -1) throw new Error(`missing function ${name}`);
-  const bodyStart = mainJs.indexOf('{', start);
-  let depth = 0;
-  for (let index = bodyStart; index < mainJs.length; index += 1) {
-    if (mainJs[index] === '{') depth += 1;
-    if (mainJs[index] === '}') depth -= 1;
-    if (depth === 0) return mainJs.slice(start, index + 1);
-  }
-  throw new Error(`unterminated function ${name}`);
+  return readShellFunction(mainJs, name);
 }
 
 function compileFunction<T extends (...args: never[]) => unknown>(
@@ -591,6 +581,10 @@ function compileRenderSessionListFocusHarness(initial: {
     'seedThreads',
     'seedActiveProjectId',
     'seedSessionTreeFocusKey',
+    'createProjectGroup',
+    'createDisclosure',
+    'appendHighlightedText',
+    'attachTooltip',
     `"use strict";
     var editingContext = null;
     var projectAppearancePopover = null;
@@ -627,34 +621,9 @@ function compileRenderSessionListFocusHarness(initial: {
     function activateProjectWorktree() { return Promise.resolve(true); }
     function captureSessionTreeMotion() { return null; }
     function settleSessionTreeMotion() {}
-    function createProjectGroup(projectModel, options) {
-      var group = document.createElement("div");
-      group.className = "session-project" + (options.current ? " is-current" : "");
-      group.dataset.treeItem = "project";
-      group.dataset.treeKey = projectModel.key;
-      group.dataset.projectId = projectModel.project.id;
-      var head = document.createElement("div");
-      head.className = "session-project-head";
-      var disclosure = document.createElement("button");
-      disclosure.className = "session-disclosure";
-      var panes = document.createElement("button");
-      panes.className = "session-project-panes";
-      panes.dataset.projectPanes = projectModel.project.id;
-      panes.textContent = "Hide";
-      head.appendChild(disclosure);
-      head.appendChild(panes);
-      var children = document.createElement("div");
-      children.className = "session-project-children";
-      group.appendChild(head);
-      return {
-        group: group,
-        head: head,
-        disclosure: disclosure,
-        panes: panes,
-        children: children,
-      };
-    }
+    function projectPaneCounts() { return { shown: 1, hidden: 0 }; }
     var PsycheSessions = {
+      createProjectGroup,
       buildSidebarProjectModel: function (options) {
         return {
           key: "project:" + options.project.id,
@@ -698,12 +667,36 @@ function compileRenderSessionListFocusHarness(initial: {
     seedThreads,
     initial.activeProjectId ?? '',
     initial.sessionTreeFocusKey ?? '',
+    sessions.createProjectGroup,
+    () => documentRef.createElement('button'),
+    (element: FakeElement, title: string) => { element.textContent = title; },
+    () => undefined,
   ) as {
     renderSessionList: (options?: Record<string, unknown>) => void;
     projectPanesButtons: () => FakeElement[];
     treeItems: () => FakeElement[];
     sessionTreeFocusKey: () => string;
   };
+}
+
+const sessions = await import(
+  new URL('../native/desktop/psyche-build-tauri/web/sessions/session-entry.js', import.meta.url).href
+);
+
+function projectGroupRenderer(document = new FakeDocument()) {
+  return (model: object, options: object): {
+    group: FakeElement;
+    head: FakeElement;
+    disclosure: FakeElement;
+    panes: FakeElement | null;
+  } => sessions.createProjectGroup(model, options, {
+    document,
+    createDisclosure: () => document.createElement('button'),
+    appendHighlightedText: (element: FakeElement, value: string) => {
+      element.textContent = value;
+    },
+    attachTooltip: () => undefined,
+  });
 }
 
 describe('project Files sidebar navigation', () => {
@@ -834,29 +827,7 @@ describe('project Files sidebar navigation', () => {
   });
 
   it('labels the project pane button Show N, Hide, or leaves it out', () => {
-    const createProjectGroup = compileFunction<
-      (projectModel: Record<string, unknown>, options: Record<string, unknown>) => {
-        head: FakeElement;
-        panes: FakeElement | null;
-      }
-    >('createProjectGroup', {
-      document: {
-        createElement: (tagName: string) => new FakeElement(tagName),
-      },
-      PsycheSessions: {
-        resolveProjectAppearance: () => ({
-          accent: { id: 'violet', rgb: '120 90 200' },
-          customized: false,
-          glyph: null,
-        }),
-      },
-      projectAppearances: {},
-      createDisclosure: () => new FakeElement('button'),
-      appendHighlightedText: (element: FakeElement, value: string) => {
-        element.textContent = value;
-      },
-      attachTooltip: () => undefined,
-    });
+    const createProjectGroup = projectGroupRenderer();
     const group = (paneCounts?: { hidden: number; shown: number }) => createProjectGroup({
       key: 'project:1',
       title: 'Potion Lab',
@@ -889,29 +860,7 @@ describe('project Files sidebar navigation', () => {
   });
 
   it('keeps project titles ahead of fixed count and pane controls so narrow sidebars can truncate them', () => {
-    const createProjectGroup = compileFunction<
-      (projectModel: Record<string, unknown>, options: Record<string, unknown>) => {
-        head: FakeElement;
-        panes: FakeElement | null;
-      }
-    >('createProjectGroup', {
-      document: {
-        createElement: (tagName: string) => new FakeElement(tagName),
-      },
-      PsycheSessions: {
-        resolveProjectAppearance: () => ({
-          accent: { id: 'violet', rgb: '120 90 200' },
-          customized: false,
-          glyph: null,
-        }),
-      },
-      projectAppearances: {},
-      createDisclosure: () => new FakeElement('button'),
-      appendHighlightedText: (element: FakeElement, value: string) => {
-        element.textContent = value;
-      },
-      attachTooltip: () => undefined,
-    });
+    const createProjectGroup = projectGroupRenderer();
 
     const projectGroup = createProjectGroup({
       key: 'project:1',
@@ -984,29 +933,7 @@ describe('project Files sidebar navigation', () => {
       attentionCount: 0,
       project,
     };
-    const createProjectGroup = compileFunction<
-      (projectModel: ProjectGroupModel, options: Record<string, unknown>) => {
-        group: FakeElement;
-        head: FakeElement;
-        disclosure: FakeElement;
-        panes: FakeElement;
-      }
-    >('createProjectGroup', {
-      document,
-      PsycheSessions: {
-        resolveProjectAppearance: () => ({
-          accent: { id: 'violet', rgb: '120 90 200' },
-          customized: false,
-          glyph: null,
-        }),
-      },
-      projectAppearances: {},
-      createDisclosure: () => new FakeElement('button'),
-      appendHighlightedText: (element: FakeElement, value: string) => {
-        element.textContent = value;
-      },
-      attachTooltip: () => undefined,
-    });
+    const createProjectGroup = projectGroupRenderer(document);
     const projectParts = createProjectGroup(projectModel, {
       current: false,
       tabindex: '-1',
@@ -1029,6 +956,7 @@ describe('project Files sidebar navigation', () => {
       toggleProjectPanes,
     });
 
+    if (!projectParts.panes) throw new Error("missing project pane button");
     const pointerdown = await projectParts.panes.emit('pointerdown');
     expect(pointerdown.propagationStopped).toBe(true);
     expect(pointerdown.defaultPrevented).toBe(false);

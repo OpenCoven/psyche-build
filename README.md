@@ -318,7 +318,7 @@ For optional agent and local-session boundaries, see
 
 ## Contributing
 
-See **[CONTRIBUTING.md](./CONTRIBUTING.md)** for the recommended local "Psyche-on-Psyche" development loop, hook setup, and PR workflow.
+Start with the [contributor guide](./CONTRIBUTING.md) for setup, local checks and PR workflow. To change a product behavior, [trace it to the owning code](https://github.com/OpenCoven/psyche-build/blob/main/docs/REPOSITORY-MAP.md#follow-a-user-action) and choose a [focused test](https://github.com/OpenCoven/psyche-build/blob/main/__tests__/README.md).
 
 ## License
 

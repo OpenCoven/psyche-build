@@ -1,4 +1,13 @@
-/* psyche Tauri prototype — workspace shell (premium pass) */
+/* Psyche Build workspace
+   Base layout and component states come first. Search for the section
+   headings below before editing an override with the same specificity.
+   - Sessions rail and tree items
+   - Pane canvas and frame
+   - Command composer and footer status
+   - Browser, files, diffs and Git
+   - Window controls and overlays
+   - Coven shell and branched trees (last for cascade precedence)
+*/
 
 :root {
   color-scheme: dark;
@@ -78,7 +87,10 @@
   --command-h: 46px;
   --composer-h: 36px;
   --status-h: 26px;
+  /* renderSessionList reads this for scroll offsets and virtual spacers.
+     The branched tree also uses it to position the last connector. */
   --session-row-h: 44px;
+  --session-close-space: 32px; /* 16px button plus 8px on either side */
   --file-row-h: 26px;
   --status-detail-row-h: 68px;
   --pane-head-h: 32px;
@@ -148,7 +160,7 @@ kbd {
 .app[data-sidebar="collapsed"] .workbench { grid-template-columns: 0 minmax(0, 1fr); }
 .app[data-sidebar="collapsed"] .sidebar { display: none; }
 
-/* -------- Sessions sidebar --------
+/* -------- Sessions rail and resizing --------
    The sidebar lives outside .detail on purpose: the browser preview is a
    native child webview positioned from preview.getBoundingClientRect(), so
    keeping chrome out of that subtree lets the existing bounds sync stay
@@ -189,7 +201,7 @@ kbd {
 .sidebar-resize:hover,
 .sidebar-resize.dragging { background: rgba(var(--rgb-accent), 0.12); }
 
-/* -------- Sessions sidebar --------
+/* -------- Session groups and tree items --------
    Rows are threads (state.threads) grouped under their project. Rendered by
    renderSessionList(), which refreshSidebar() already calls from every thread
    create / exit / focus / project-switch path. */
@@ -577,21 +589,21 @@ kbd {
 /* Border-box 44px: the row is a fixed rhythm the eye can scan down, and the
    two-line text column is what sets it. */
 .session-row { min-height: var(--session-row-h); }
-.session-row:hover { background: var(--surface-2); color: var(--text); }
 .session-row-wrap {
   position: relative;
 }
-.session-row-wrap .session-row { padding-right: 32px; }
+.session-row-wrap .session-row { padding-right: var(--session-close-space); }
 .session-row.inline-edit-hidden { visibility: hidden; }
 .session-row-wrap > .inline-edit {
   position: absolute;
   z-index: 1;
   top: 50%;
-  right: 32px;
+  right: var(--session-close-space);
   left: 8px;
   width: auto;
   transform: translateY(-50%);
 }
+.session-row:hover,
 .session-row-wrap:hover .session-row:not(.active) { background: var(--surface-2); color: var(--text); }
 
 /* Selection is deliberately colourless — a neutral raised fill (bg/3). The
@@ -700,8 +712,7 @@ kbd {
 @media (prefers-reduced-motion: reduce) {
   .session-row.starting .session-dot { animation: none; }
 }
-/* -------- Sidebar design pass, second round --------
-   Additive again; the row treatment stays as designed. */
+/* -------- Group hover and scroll indicators -------- */
 
 /* Group heads are buttons, so they should answer the pointer. The wash is an
    inset shadow rather than a background, because the background is doing the
@@ -726,9 +737,7 @@ kbd {
   mask-image: linear-gradient(180deg, #000 calc(100% - 22px), transparent 100%);
 }
 
-/* -------- Sidebar design pass --------
-   Additive only: the row's colourless-selection-plus-violet-bar language is
-   deliberate and left alone. */
+/* -------- Sticky headers and category labels -------- */
 
 /* A long list scrolls *under* its project header rather than past it, so you
    never lose track of which project the rows below belong to. */
@@ -1367,7 +1376,7 @@ kbd {
   outline-offset: -2px;
 }
 
-/* -------- Pane frame, design pass --------
+/* -------- Pane frame and container sizing --------
    The canvas geometry belongs to the pane tree (PsychePanes); these rules only
    restyle the frames it lays out to match the workspace redesign. */
 
@@ -1542,7 +1551,7 @@ kbd {
 .terminal-pane-max:hover,
 .terminal-pane-close:hover { background: var(--surface-3); color: var(--text); }
 
-/* -------- Pane chrome design pass (additive) --------
+/* -------- Pane controls on hover and focus --------
 
    Three buttons at 22px each is a third of a 200px pane's header spent on
    controls you are not using. They now rest at zero opacity and appear on
@@ -3686,7 +3695,7 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
   background: rgba(184,157,255,0.10);
 }
 
-/* -------- Native/window + hierarchy polish -------- */
+/* -------- Window controls and overlays -------- */
 .titlebar,
 .titlebar-sidebar,
 .titlebar-workspace {
@@ -3801,7 +3810,7 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
 .preview-placeholder.loading .preview-empty {
   opacity: 0;
 }
-/* -------- Thin modern browser tabs + full-width drag polish -------- */
+/* -------- Browser tab strip and drag regions -------- */
 .titlebar {
   align-items: center;
   min-height: var(--titlebar-h);
