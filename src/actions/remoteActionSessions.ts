@@ -204,6 +204,18 @@ function cancelAction(result: ActionResult): Promise<ActionResult> | ActionResul
     : { type: 'info', message: 'Action cancelled', dismissable: true };
 }
 
-function actionSessionError(code: string, message: string): Error & { code: string } {
-  return Object.assign(new Error(message), { code });
+/**
+ * A refusal raised by the session store itself. Its message is one of the
+ * fixed strings in this file, which is why the mobile gateway may send it to
+ * a client. An error merely carrying one of these codes is not one of these.
+ */
+export class RemoteActionSessionError extends Error {
+  constructor(readonly code: string, message: string) {
+    super(message);
+    this.name = 'RemoteActionSessionError';
+  }
+}
+
+function actionSessionError(code: string, message: string): RemoteActionSessionError {
+  return new RemoteActionSessionError(code, message);
 }

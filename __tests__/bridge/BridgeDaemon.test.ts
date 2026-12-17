@@ -151,7 +151,9 @@ describe("BridgeDaemon", () => {
         serverId: "test-srv",
         serverName: "test",
         protocolVersion: LEGACY_PROTOCOL_VERSION,
-        projectName: "psyche",
+        // The daemon is configured with "psyche"; a peer that has not
+        // authenticated is not told (#506 item 2).
+        projectName: null,
         supportedVersions: [...SUPPORTED_PROTOCOL_VERSIONS],
       },
     }]);
@@ -776,7 +778,9 @@ describe("BridgeDaemon", () => {
         type: "error",
         requestId: "workspace-fail",
         code: "internal_error",
-        message: "workspace exploded",
+        // The provider's own text ("workspace exploded") stays on the host
+        // (#506 item 3).
+        message: "control request failed",
       },
     });
 
