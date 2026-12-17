@@ -3360,13 +3360,18 @@
   }
   async function refreshSessionActivity() {
     sessionActivityAt = Date.now();
+    // Enter or the tmux prefix after this poll began makes its answer stale.
+    var asked = new Map(state.threads.map(function (thread) {
+      return [thread.id, thread.promptTurn || 0];
+    }));
     var sessions = await invoke("native_session_activity");
     if (!Array.isArray(sessions)) return false;
     var changed = false;
     sessions.forEach(function (session) {
       var thread = session && findThread(session.id);
       if (!thread) return;
-      thread.atPrompt = session.atPrompt === true;
+      var current = asked.get(thread.id) === (thread.promptTurn || 0);
+      thread.atPrompt = current && session.atPrompt === true;
       thread.promptCwd = typeof session.cwd === "string" ? session.cwd : "";
       if (thread.atPrompt) scheduleShellSuggestion(thread);
       var mark = PsycheSessions.agentMark(session.agent);
@@ -3513,7 +3518,9 @@
       ? { text: history, count: 1, source: "history" }
       : await shellCompletion(thread, typed);
     if (request !== suggestion.request) return false;
-    if (!found || !found.text) return hideShellSuggestion(thread);
+    if (!found || !found.text || !PsycheTerminalInput.isPlainText(found.text)) {
+      return hideShellSuggestion(thread);
+    }
     var room = PsycheTerminalInput.roomAfterCursor(line, cursor.x, term.cols);
     suggestion.remainder = found.text;
     suggestion.count = found.count;
@@ -3569,10 +3576,15 @@
   function noteShellInput(thread, data) {
     if (!isShellThread(thread) || !thread.term || PsycheTerminalInput.isTerminalReport(data)) return;
     var suggestion = shellSuggestionState(thread);
-    if (/[\r\x03\x04]/.test(data)) {
+    // Ctrl+B is tmux's prefix: the keys after it, copy mode's say, go to tmux,
+    // not the shell, until the next look at the pane says otherwise.
+    if (/[\r\x03\x04\x02]/.test(data)) {
       // Only a lone Enter: keys sent with it, as in a paste, aren't on screen yet.
-      var typed = data === "\r" && thread.atPrompt === true ? shellTypedNow(thread) : null;
+      var typed = data === "\r" && thread.atPrompt === true && settings.shellSuggestions !== false
+        ? shellTypedNow(thread)
+        : null;
       if (typed) shellHistoryFor(thread.projectId).add(typed, thread.promptCwd || "");
+      thread.promptTurn = (thread.promptTurn || 0) + 1;
       suggestion.awaiting = true;
       suggestion.anchor = null;
       thread.atPrompt = false;
@@ -3601,10 +3613,10 @@
     } else if (event.key === "ArrowRight" && event.altKey && !event.ctrlKey) {
       text = PsycheTerminalInput.nextWord(suggestion.remainder);
     } else if (event.key === "Tab" && !event.ctrlKey && !event.altKey &&
-        (suggestion.source !== "path" || suggestion.count === 1)) {
+        suggestion.source === "path" && suggestion.count === 1) {
       text = suggestion.remainder;
     }
-    if (!text) return false;
+    if (!text || !PsycheTerminalInput.isPlainText(text)) return false;
     event.preventDefault();
     hideShellSuggestion(thread);
     routeTerminalData(thread, text);
@@ -9819,10 +9831,12 @@
 
   // The project on the canvas is always listed, and a closed one is forgotten.
   function syncSidebarProjectFilter() {
-    if (isRestoringWorkspace) return;
+    // Projects come back one at a time while a restore runs.
+    if (state.workspaceRestorePending) return;
     var project = activeProject();
     var filter = PsycheSessions.syncProjectFilter(
-      state.projects, settings.projectFilter, project && project.root
+      state.projects, settings.projectFilter, project && project.root,
+      { keepClosed: state.workspaceNotRestored === true }
     );
     if (filter === settings.projectFilter) return;
     settings.projectFilter = filter;
@@ -13716,6 +13730,9 @@
   // A page that sends the browser on within this long of arriving is a redirect,
   // and Back skips it. A person has to read a page before following a link.
   var BROWSER_REDIRECT_MS = 1000;
+  // A page that keeps moving, a redirect loop say, is claimed this many times
+  // in a row at most; the next load event claims it again.
+  var BROWSER_ADOPT_ATTEMPTS = 8;
   // The page in a tab moved to another document by itself: a link was followed,
   // a form sent, or the page redirected. The view already shows the new document
   // and stays as it is. What changes is the authority held for it, in this order:
@@ -13767,7 +13784,9 @@
       var generation = 0;
       var navigationToken = null;
       var adopted = null;
+      var attempts = 0;
       do {
+        attempts += 1;
         operation.again = false;
         generation = beginBrowserNavigation(pair.tab);
         navigationToken = generation + ":" + (globalThis.crypto && globalThis.crypto.randomUUID ? globalThis.crypto.randomUUID() : Date.now() + ":" + Math.random());
@@ -13784,7 +13803,7 @@
           adopted = null;
         }
         if (!isCurrent()) return false;
-      } while (operation.again);
+      } while (operation.again && attempts < BROWSER_ADOPT_ATTEMPTS);
       var url = adopted && browserNativeUrl(adopted.url) || reportedNativeUrl;
       lifecycle.liveGeneration = generation;
       lifecycle.liveUrl = url;
@@ -15148,7 +15167,11 @@
   }
   syncFullscreenState();
   if (currentWindow && typeof currentWindow.onResized === "function") {
-    currentWindow.onResized(syncFullscreenState).catch(function () {});
+    var fullscreenCheck = 0;
+    currentWindow.onResized(function () {
+      clearTimeout(fullscreenCheck);
+      fullscreenCheck = setTimeout(syncFullscreenState, 120);
+    }).catch(function () {});
   }
   // The macOS traffic lights float over the sidebar's top row; with the sidebar
   // collapsed they leave with it. The toggle keeps its place, so a second click
@@ -15509,6 +15532,7 @@
     if (open) { renderHelpRows(); renderProjectsLocation(); }
     helpModalController.setOpen(open);
   }
+  var shellSuggestionsEl = document.getElementById("shell-suggestions");
   var helpModalController = window.PsycheSupport.createHelpModalController({
     dialog: helpOverlayEl, trigger: document.getElementById("help-toggle"), action: document.getElementById("support-bundle-open"),
     close: document.getElementById("help-close"), getActiveElement: function () { return document.activeElement; },
@@ -15517,7 +15541,6 @@
     onVisibilityChange: scheduleBrowserBounds,
   });
 
-  var shellSuggestionsEl = document.getElementById("shell-suggestions");
   if (shellSuggestionsEl) {
     shellSuggestionsEl.checked = settings.shellSuggestions !== false;
     shellSuggestionsEl.addEventListener("change", function () {

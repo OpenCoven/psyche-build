@@ -134,6 +134,7 @@ function browser(options: { maxTabs?: number; connected?: boolean; connectedLate
     var browserControlProviders = new Map(), browserAutomationSnapshotRefs = new Map(), browserCreationFlights = new Map();
     var urlDraftTabId = null, urlInput = { value: "" }, preview = null, previewClass = null;
     ${mainJs.match(/var BROWSER_REDIRECT_MS = \d+;/)![0]}
+    ${mainJs.match(/var BROWSER_ADOPT_ATTEMPTS = \d+;/)![0]}
     ${mainJs.match(/var BROWSER_NEW_WINDOW_LIMIT = [\s\S]*?var browserNewWindowTimes = \[\];/)![0]}
     function activeProject() { return state.projects.find(function (p) { return p.id === state.activeProjectId; }) || null; }
     function findProject(id) { return state.projects.find(function (p) { return p.id === id; }) || null; }
@@ -245,6 +246,23 @@ describe('a page that goes to another page by itself', () => {
     await web.arrive(tab, 'https://three.example/');
     expect(tab.url).toBe('https://four.example/');
     expect(web.viewOf(tab).identity).toMatchObject({ url: 'https://four.example/', generation: web.lifecycle(tab).liveGeneration });
+  });
+
+  it('stops claiming a page that never stops moving, so an address typed next still loads', async () => {
+    const web = browser();
+    const tab = await web.open();
+    let claims = 0;
+    web.hooks.browser_adopt_document = (args) => {
+      claims += 1;
+      const view = web.viewOf(tab);
+      view.identity = { generation: args.generation, token: args.navigationToken, url: view.url };
+      const answer = { url: view.url, loading: true };
+      web.arrive(tab, `https://loop.example/${claims}`);
+      return answer;
+    };
+    await web.arrive(tab, 'https://loop.example/0');
+    expect(claims).toBe(8);
+    expect(web.lifecycle(tab).replacementOperation).toBeNull();
   });
 
   it('keeps the title the page gave itself when it finishes', async () => {

@@ -101,6 +101,23 @@ describe('what to suggest', () => {
     expect(input.completeFromWords(['status', 'switch', 'show'], 's')).toEqual({ text: 'tatus', count: 3 });
   });
 
+  it('never offers a name that would type more than it shows', () => {
+    // Ctrl+U cuts the line, Ctrl+B and Ctrl+H edit it, Ctrl+O runs it: a file
+    // named with them could rebuild and run a command when its name is taken.
+    const forged = 'README\x15touch\\ x\x02\x08\x06\x0f';
+    const entries = [
+      { name: forged, isDir: false }, { name: 'RE\u202etxt.exe', isDir: false },
+      { name: 'REdo\u200b', isDir: false }, { name: 'RE\x1b[2J', isDir: false }, { name: 'RE\x9b', isDir: false },
+      { name: 'README.md', isDir: false },
+    ];
+    expect(input.completeFromEntries(entries, { prefix: 'RE', directoriesOnly: false }))
+      .toEqual({ text: 'ADME.md', count: 1 });
+    expect(input.completeFromEntries(entries.slice(0, 5), { prefix: 'RE', directoriesOnly: false }))
+      .toEqual({ text: '', count: 0 });
+    for (const text of [forged, 'a\u2066b', 'a\ufeff', 'a\x7f']) expect(input.isPlainText(text), JSON.stringify(text)).toBe(false);
+    for (const text of ['ADME.md', 'tes\\ \\(old\\).md', 'café/', '日本語']) expect(input.isPlainText(text), text).toBe(true);
+  });
+
   it('reads package scripts, and nothing from a broken file', () => {
     expect(input.packageScripts('{"scripts":{"dev":"vite","test:unit":"vitest","bad name":"x"}}')).toEqual(['dev', 'test:unit']);
     for (const broken of ['{', '{"scripts":"dev"}', 'null', '{}']) expect(input.packageScripts(broken)).toEqual([]);
@@ -357,9 +374,62 @@ describe('suggestions in a shell pane', () => {
     expect(pane.ghost()).toBe('ev');
     await pane.type('\x7f\x7f\x7f\x7f\x7f\x7fcargo cl');
     expect(pane.ghost()).toBe('ippy');
-    await pane.press('Tab');
+    // Tab is the shell's own completion unless exactly one file fits.
+    expect(await pane.press('Tab')).toBe(true);
+    expect(pane.sent.at(-1)).toBe('l');
+    expect(await pane.press('ArrowRight')).toBe(false);
     expect(pane.sent.at(-1)).toBe('ippy');
   });
+
+  it('leaves Tab to the shell for a line run before', async () => {
+    const pane = page();
+    await pane.type('git push origin main\r');
+    pane.atPrompt();
+    await pane.type('git p');
+    expect(pane.ghost()).toBe('ush origin main');
+    expect(await pane.press('Tab')).toBe(true);
+    expect(pane.sent.at(-1)).toBe('p');
+  });
+
+  it('takes nothing that would type more than it shows, whatever is drawn', async () => {
+    const pane = page();
+    await pane.type('ls\r');
+    pane.atPrompt();
+    await pane.type('l');
+    expect(pane.ghost()).toBe('s');
+    pane.thread.shellSuggestion.remainder = 's\x15rm -rf ~\x0f';
+    expect(await pane.press('ArrowRight')).toBe(true);
+    expect(await pane.press('e', { ctrlKey: true })).toBe(true);
+    expect(pane.sent.at(-1)).toBe('l');
+  });
+
+  it('stops at the tmux prefix until the pane is looked at again', async () => {
+    const pane = page();
+    await pane.type('ls -la\r');
+    pane.atPrompt();
+    await pane.type('ls');
+    expect(pane.ghost()).toBe(' -la');
+    const turn = pane.thread.promptTurn;
+    await pane.typeChunk('\x02');
+    expect(pane.thread.promptTurn).toBe(turn + 1);
+    expect(pane.thread.atPrompt).toBe(false);
+    expect(pane.ghost()).toBe('');
+    expect(pane.scheduleSessionActivity).toHaveBeenLastCalledWith(true);
+    await pane.type('[');
+    expect(pane.ghost()).toBe('');
+    expect(await pane.press('ArrowRight')).toBe(true);
+  });
+
+  it('remembers nothing while switched off', async () => {
+    const pane = page();
+    pane.settings.shellSuggestions = false;
+    await pane.type('echo quiet\r');
+    pane.settings.shellSuggestions = true;
+    pane.atPrompt();
+    await pane.type('echo q');
+    expect(pane.ghost()).toBe('');
+  });
+
 
   it('lists nothing outside the project', async () => {
     const pane = page({ listing: { '/repo': [], '/etc': [{ name: 'passwd', is_dir: false }] } });
@@ -498,6 +568,9 @@ describe('suggestions in a shell pane', () => {
     expect(mainJs).toContain('["Take the shell suggestion", "→ · ⌥→ a word"],');
     expect(indexHtml).toMatch(/<input id="shell-suggestions" type="checkbox" checked \/>\s*<span>Suggest as you type<\/span>/);
     expect(mainJs).toMatch(/controls: \[projectsLocationChooseEl, projectsLocationClearEl, shellSuggestionsEl,/);
+    // Looked up before the dialog collects its controls, or Tab never reaches it.
+    expect(mainJs.indexOf('var shellSuggestionsEl = document.getElementById("shell-suggestions");'))
+      .toBeLessThan(mainJs.indexOf('var helpModalController = window.PsycheSupport.createHelpModalController({'));
     const ghost = stylesCss.slice(stylesCss.indexOf('.shell-ghost {'), stylesCss.indexOf('}', stylesCss.indexOf('.shell-ghost {')));
     expect(ghost).toContain('pointer-events: none;');
     expect(ghost).toContain('position: absolute;');

@@ -41,6 +41,7 @@ export function completeFromEntries(
 export function completeFromWords(words: readonly string[], prefix: string): Completion;
 export function packageScripts(text: string): string[];
 export function nextWord(text: string): string;
+export function isPlainText(text: string): boolean;
 export function typedAtPrompt(options: {
   anchor: { x: number; y: number } | null;
   cursorX: number;

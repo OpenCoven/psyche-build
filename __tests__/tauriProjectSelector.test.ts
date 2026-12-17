@@ -402,6 +402,18 @@ describe('the projects the sidebar lists', () => {
     expect(filters.filterProjects(projects, ['/gone'])).toBe(projects);
   });
 
+  it('keeps missing projects chosen when the workspace did not reopen in full', () => {
+    const sync = (filter: string[], root: string) => filters.syncProjectFilter([build, coven], filter, root, { keepClosed: true });
+    const kept = [familiars.root];
+    expect(sync(kept, build.root)).toEqual([familiars.root, build.root]);
+    const both = [familiars.root, build.root];
+    expect(sync(both, build.root)).toBe(both);
+    expect(sync([], build.root)).toEqual([]);
+    const full = Array.from({ length: 64 }, (_, index) => `/p${index}`);
+    expect(sync(full, build.root)).toHaveLength(64);
+    expect(sync(full, build.root).at(-1)).toBe(build.root);
+  });
+
   it('reads a stored choice with care', () => {
     expect(filters.parseProjectFilter(['/a', '/a', 3, '', null, '/b'])).toEqual(['/a', '/b']);
     expect(filters.parseProjectFilter('/a')).toEqual([]);
@@ -414,6 +426,11 @@ describe('the projects the sidebar lists', () => {
     expect(list.indexOf('syncSidebarProjectFilter();')).toBeGreaterThan(-1);
     expect(list.indexOf('syncSidebarProjectFilter();'))
       .toBeLessThan(list.indexOf('PsycheSessions.filterProjects(state.projects, settings.projectFilter).forEach('));
-    expect(functionSource('syncSidebarProjectFilter')).toMatch(/^function syncSidebarProjectFilter\(\) \{\s*if \(isRestoringWorkspace\) return;/);
+    // Waits only while a restore runs: after one that did not finish, the
+    // project on the canvas must still be listed.
+    const sync = functionSource('syncSidebarProjectFilter');
+    expect(sync).toMatch(/^function syncSidebarProjectFilter\(\) \{\s*\/\/[^\n]*\n\s*if \(state\.workspaceRestorePending\) return;/);
+    expect(sync).not.toContain('isRestoringWorkspace');
+    expect(sync).toContain('{ keepClosed: state.workspaceNotRestored === true }');
   });
 });

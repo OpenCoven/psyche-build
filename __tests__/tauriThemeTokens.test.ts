@@ -199,6 +199,9 @@ describe('theme tokens', () => {
     // After the window buttons, or at the edge once fullscreen removes them.
     expect(shell).toMatch(/\n\.titlebar \{ --toggle-x: calc\(var\(--titlebar-pad-l\) \+ 5px\); \}/);
     expect(shell).toMatch(/\n\.app\[data-fullscreen="true"\] > \.titlebar \{ --toggle-x: 8px; \}/);
+    // A drag fires many resize events; the window is asked about fullscreen once they settle.
+    expect(mainJs).toMatch(/currentWindow\.onResized\(function \(\) \{\s*clearTimeout\(fullscreenCheck\);\s*fullscreenCheck = setTimeout\(syncFullscreenState, 120\);/);
+    expect(mainJs).not.toContain('onResized(syncFullscreenState)');
     // The project selector follows the toggle, so it holds still with it.
     expect(rule('.project-select')).toMatch(/margin-left: calc\(var\(--toggle-x\) \+ 30px\);/);
     expect(rule('.app[data-sidebar="collapsed"] .project-select')).not.toMatch(/margin|left/);

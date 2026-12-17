@@ -12,6 +12,7 @@ export {
   createShellHistory,
   historySuggestion,
   isRiskyLine,
+  isPlainText,
   isTerminalReport,
   nextWord,
   packageScripts,

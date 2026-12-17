@@ -37,8 +37,15 @@ export function toggleProjectFilter(projects, filter, root) {
  * The filter once projects closed or another one came on screen. The project on
  * the canvas is always listed. Returns the same list when nothing changed.
  */
-export function syncProjectFilter(projects, filter, activeRoot) {
+export function syncProjectFilter(projects, filter, activeRoot, { keepClosed = false } = {}) {
   if (!filter.length) return filter;
+  // A workspace that did not reopen in full may get its missing projects back
+  // on the next start, so they stay chosen and only the one on screen is added.
+  if (keepClosed) {
+    return activeRoot && !filter.includes(activeRoot)
+      ? [...filter, activeRoot].slice(-MAX_ROOTS)
+      : filter;
+  }
   const open = settle(projects, filter);
   const next = open.length && activeRoot && !open.includes(activeRoot)
     ? settle(projects, [...open, activeRoot])

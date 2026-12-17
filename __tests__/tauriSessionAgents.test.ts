@@ -75,18 +75,24 @@ describe('looking up what sessions run', () => {
   function page(threads: Array<Record<string, unknown>>) {
     const document = { hidden: false };
     const answers: unknown[] = [];
-    const invoke = vi.fn(async () => answers.shift() ?? []);
+    let during = () => {};
+    const invoke = vi.fn(async () => {
+      const answer = answers.shift() ?? [];
+      during();
+      return answer;
+    });
     const syncThreadPaneMetadata = vi.fn();
     const renderSessionList = vi.fn();
     const scheduleShellSuggestion = vi.fn();
     const api = Function(
-      'document', 'invoke', 'findThread', 'syncThreadPaneMetadata', 'renderSessionList', 'PsycheSessions', 'scheduleShellSuggestion',
+      'state', 'document', 'invoke', 'findThread', 'syncThreadPaneMetadata', 'renderSessionList', 'PsycheSessions', 'scheduleShellSuggestion',
       `"use strict"; var SESSION_ACTIVITY_DELAY_MS = 500, SESSION_ACTIVITY_SOON_MS = 250, SESSION_ACTIVITY_INTERVAL_MS = 2500, sessionActivityTimer = 0, sessionActivityAt = 0;
       ${functionSource('scheduleSessionActivity')}
       ${functionSource('refreshSessionActivity')}
       return { scheduleSessionActivity, refreshSessionActivity };`,
-    )(document, invoke, (id: string) => threads.find((thread) => thread.id === id) ?? null, syncThreadPaneMetadata, renderSessionList, sessions, scheduleShellSuggestion);
-    return { ...api, document, answers, invoke, syncThreadPaneMetadata, renderSessionList, scheduleShellSuggestion };
+    )({ threads }, document, invoke, (id: string) => threads.find((thread) => thread.id === id) ?? null, syncThreadPaneMetadata, renderSessionList, sessions, scheduleShellSuggestion);
+    const whileAsking = (callback: () => void) => { during = callback; };
+    return { ...api, document, answers, invoke, syncThreadPaneMetadata, renderSessionList, scheduleShellSuggestion, whileAsking };
   }
 
   it('updates only the sessions that changed', async () => {
@@ -153,6 +159,21 @@ describe('looking up what sessions run', () => {
     await refreshSessionActivity();
     expect(threads.map(({ atPrompt, promptCwd }) => [atPrompt, promptCwd])).toEqual([[true, '/repo/src'], [false, '']]);
     expect(scheduleShellSuggestion.mock.calls).toEqual([[threads[0]]]);
+  });
+
+  it('lets no answer from before Enter put the prompt back', async () => {
+    const threads = [{ id: 'a', promptTurn: 3 }, { id: 'b' }] as Array<Record<string, unknown>>;
+    const { refreshSessionActivity, answers, scheduleShellSuggestion, whileAsking } = page(threads);
+    answers.push([{ id: 'a', agent: null, atPrompt: true, cwd: '/repo' }, { id: 'b', agent: null, atPrompt: true, cwd: '/repo' }]);
+    // Enter in session a while the native side is still answering.
+    whileAsking(() => { threads[0].promptTurn = 4; });
+    await refreshSessionActivity();
+    expect(threads.map(({ atPrompt }) => atPrompt)).toEqual([false, true]);
+    expect(scheduleShellSuggestion.mock.calls).toEqual([[threads[1]]]);
+    whileAsking(() => {});
+    answers.push([{ id: 'a', agent: null, atPrompt: true, cwd: '/repo' }]);
+    await refreshSessionActivity();
+    expect(threads[0].atPrompt).toBe(true);
   });
 
   it('keeps command lines on the native side', () => {

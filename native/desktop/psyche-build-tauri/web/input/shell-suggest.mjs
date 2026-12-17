@@ -11,6 +11,10 @@ const OVERWRITE = /(?:^|[^>&0-9])>(?![>&])/;
 const TERMINAL_REPORT = /^(?:\x1b\[(?:I|O|<[\d;]+[Mm]|M[\s\S]{3}|\??[\d;]*[Rcny]|\d+;\d+;?\d*t)|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1bP[^\x1b]*\x1b\\)+$/;
 // Lines that look like they carry a credential are not remembered at all.
 const SECRET = /pass(?:word|wd)?\b|secret|token|api[_-]?key|bearer|authorization|private[_-]?key|credential|\b(?:AKIA|ASIA)[A-Z0-9]{8}|\b(?:ghp|gho|ghs|github_pat|glpat|xox[abp])[-_][A-Za-z0-9]|\bsk-[A-Za-z0-9]{8}|=\S{24,}/i;
+// Keys a shell acts on, such as moving the cursor, cutting or running the line,
+// and characters that hide or reorder text on screen. A name holding any of
+// them could type more than it shows, so it is never offered.
+const UNPLAIN = /[\x00-\x1f\x7f-\x9f\u061c\u200b-\u200f\u202a-\u202e\u2028\u2029\u2060-\u2069\ufeff]/;
 const SPECIAL = /[\s'"\\$`&;|<>()!*?[\]{}#~=%^,]/g;
 const NOISE = new Set(['node_modules', 'target', 'dist', 'build', '.git', '.next', '.turbo', 'coverage', '__pycache__', '.venv']);
 const DIRECTORY_COMMANDS = new Set(['cd', 'pushd', 'z']);
@@ -166,9 +170,15 @@ function pathRequest(current, cwd, directoriesOnly) {
  * The rest of the first entry the prefix names, escaped for the shell, a folder
  * with its slash. `count` says how many fit, which decides what Tab does.
  */
+/** Whether text reaches a shell as exactly what it shows. */
+export function isPlainText(text) {
+  return typeof text === 'string' && !UNPLAIN.test(text);
+}
+
 export function completeFromEntries(entries, request) {
   const { prefix } = request;
   const fits = entries.filter((entry) => (
+    isPlainText(entry.name) &&
     entry.name.length > prefix.length &&
     entry.name.startsWith(prefix) &&
     (prefix.startsWith('.') || !entry.name.startsWith('.')) &&
