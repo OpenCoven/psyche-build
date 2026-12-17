@@ -1,11 +1,15 @@
 # Psyche Build for iOS
 
-Psyche Build is a runnable, demo-first native cockpit with product and display
-name `Psyche Build` and bundle identifier `ai.opencoven.psyche-ios`. Production
-launches compose one shared protocol v3 transport, request client, workspace
-store, remote-action store, paired-host store, and connection manager, then
-attempt to reconnect to the stored host. The demo store remains available to
-previews and UI tests, so those fixtures do not require a live host.
+Psyche Build is a native iOS companion with bundle identifier `ai.opencoven.psyche-ios`. Production uses a shared v3 transport, request client, workspace store, remote-action store, paired-host store and connection manager. It attempts to reconnect to the selected host at launch. Previews and UI fixtures stay disconnected.
+
+## Pair over Tailscale
+
+1. Connect the Mac and iPhone to the same tailnet. Check that the phone can reach the Mac on the bridge’s TCP port.
+2. Run `:pair` in the Psyche Build terminal cockpit on the Mac. The Tauri desktop window does not host this bridge. Match the IP to the Mac in Tailscale. Press **n** to cycle through candidates if needed, then **c** to copy just the address on macOS. Other VPNs can use the same address range.
+3. In iOS, open **Settings → Pair a host**. Paste the entire `wss://` line from your trusted Mac, including the port and SHA-256 fingerprint after `#`. You can substitute the Mac’s fully qualified MagicDNS name ending in `.ts.net` for the IPv4 address. Keep the port and pin intact.
+4. Enter the separate six-digit code and tap **Pair**. A window lasts five minutes and closes on success or after five failed attempts. Only a confirmed workspace completes the screen. Use `:devices` on the Mac to inspect or revoke a pairing if the exchange was interrupted.
+
+The bridge uses its existing direct TLS listener. No Serve or Funnel configuration is required. The listener remains reachable on other IPv4 interfaces, subject to the Mac’s network policy. The address is a routing hint and the pin must come from the trusted Mac. Tailscale membership alone grants no workspace access. The app verifies the exact certificate before sending the code, stores the resulting credential in Keychain, and refuses a changed pin for a known host. The terminal session chooses a fresh port and server ID on startup. After a restart, use the new `:pair` details and review old devices.
 
 Remote pane actions remain host-owned: the native `RemoteActionStore` uses the
 same request client as `WorkspaceStore`, and `AppModel` exposes that one store

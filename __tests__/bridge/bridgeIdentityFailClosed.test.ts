@@ -1,3 +1,4 @@
+import { runPairAction } from "../../src/actions/implementations/pairAction";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -237,6 +238,28 @@ describe("bridge identity on disk: the device list goes bad while the bridge run
     expect(client.errors()).toEqual([{ code: "parse_failed", message: "frame rejected" }]);
     expect(await fs.readFile(devicesFile(), "utf8")).toBe(CORRUPT);
     expect((await fs.readdir(directory)).sort()).toEqual(["cert.pem", "devices.json", "key.pem"]);
+  });
+
+  it("shows only tailnet candidates with the live port and pin in the local pairing banner", async () => {
+    const { daemon } = newDaemon();
+    const { port, fingerprint } = await daemon.start();
+    const address = (ip: string) => ({
+      address: ip, family: "IPv4" as const, internal: false, netmask: "", mac: "", cidr: null,
+    });
+    const interfaces = vi.spyOn(os, "networkInterfaces").mockReturnValue({
+      en0: [address("192.168.1.1"), address("100.63.255.255"), address("100.128.0.1")],
+      utun: [address("100.64.0.1"), address("100.127.255.254")],
+    });
+    const showPairBanner = vi.fn();
+    await runPairAction({ bridgeDaemon: daemon, showPairBanner });
+    const pin = fingerprint.replaceAll(":", "").toLowerCase();
+    expect(showPairBanner.mock.calls[0][0].addresses).toEqual([
+      `wss://100.64.0.1:${port}#${pin}`,
+      `wss://100.127.255.254:${port}#${pin}`,
+    ]);
+    interfaces.mockReturnValue({});
+    await runPairAction({ bridgeDaemon: daemon, showPairBanner });
+    expect(showPairBanner.mock.calls[1][0].addresses).toEqual([]);
   });
 
   it("opens no pairing window on a list it cannot read, and opens one again when it can", async () => {

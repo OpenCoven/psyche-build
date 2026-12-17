@@ -123,6 +123,7 @@ function sendUnpublishedPaneError(s: Session): void {
 
 export class BridgeDaemon {
   private listener?: WSSListener;
+  private listeningPort?: number;
   private tls?: TLSMaterial;
   private hub?: PaneStreamHub;
   private mobilePaneExecutors?: MobilePaneExecutors;
@@ -246,6 +247,7 @@ export class BridgeDaemon {
       },
     }, this.opts.listenerOptions);
     const { port } = await this.listener.start();
+    this.listeningPort = port;
     try {
       this.bonjour = this.opts.bonjourFactory?.() ?? new BridgeBonjour();
       this.bonjour.publish({
@@ -268,6 +270,7 @@ export class BridgeDaemon {
     const listener = this.listener;
     // Cleared first: no pairing window is opened on a bridge that is stopping.
     this.listener = undefined;
+    this.listeningPort = undefined;
     await listener?.stop();
   }
 
@@ -275,14 +278,15 @@ export class BridgeDaemon {
   // Public methods for TUI commands
   // ---------------------------------------------------------------------------
 
-  async openPairWindow(): Promise<{ code: string; expiresAt: Date }> {
+  async openPairWindow() {
     // No window on a bridge that is not listening: the code could never be
     // used. And none on a device list that cannot be read: the pairing would
     // take the code, fail to store the device, and leave the host's banner
     // closing as if it had worked.
     if (!this.listener) throw new BridgeStateError(BRIDGE_NOT_RUNNING_MESSAGE);
     await this.tokens.list();
-    return this.pairing.open();
+    if (!this.listeningPort || !this.tls) throw new BridgeStateError(BRIDGE_NOT_RUNNING_MESSAGE);
+    return { ...this.pairing.open(), port: this.listeningPort, fingerprint: this.tls.fingerprint };
   }
 
   async listDevices(): Promise<DeviceRecord[]> {

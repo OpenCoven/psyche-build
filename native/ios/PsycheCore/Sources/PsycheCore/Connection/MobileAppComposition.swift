@@ -48,17 +48,19 @@ public final class MobileAppComposition: ObservableObject {
             workspaceStore: workspaceStore
         )
         self.hostReadiness = hostReadiness
+        terminalRegistry = TerminalSessionRegistry(
+            client: TerminalControlClient(requests: requestClient, transport: transport)
+        )
+        terminalRegistry.retireConnection()
         connectionManager = ConnectionManager(
             transport: transport,
             workspaceStore: workspaceStore,
             requestClient: requestClient,
             pairedHostStore: pairedHostStore,
             hostReadiness: hostReadiness,
+            terminalRegistry: terminalRegistry,
             clientID: clientID,
             clientName: clientName
-        )
-        terminalRegistry = TerminalSessionRegistry(
-            client: TerminalControlClient(requests: requestClient, transport: transport)
         )
         bindWorkspaceCachePersistence()
     }
@@ -74,7 +76,6 @@ public final class MobileAppComposition: ObservableObject {
     public func start() async {
         guard !hasStarted else { return }
         hasStarted = true
-        terminalRegistry.start()
         await restorePersistedWorkspaceIfAvailable()
         await connectionManager.connectToStoredHost()
     }

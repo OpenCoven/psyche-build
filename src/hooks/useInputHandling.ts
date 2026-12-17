@@ -2,6 +2,7 @@ import { useEffect, useRef, type Dispatch, type SetStateAction } from "react"
 import path from "path"
 import { cardDirection, editColonCommand } from "./inputModes.js"
 import { useInput } from "ink"
+import type { PairBannerState } from "../components/ui/PairBanner.js"
 import { runPairAction } from "../actions/implementations/pairAction.js"
 import { runDevicesAction } from "../actions/implementations/devicesAction.js"
 import type { PsychePane, SavePanes, SidebarProject } from "../types.js"
@@ -136,7 +137,7 @@ export interface UseInputHandlingParams {
 
   // Bridge daemon (optional, progressive enhancement)
   bridgeDaemon?: any
-  showPairBanner?: (opts: { code: string; expiresAt: Date }) => void
+  showPairBanner?: (opts: PairBannerState) => void
   sidePanelCollapsed?: boolean
   sidePanelWidth?: number
   onToggleSidePanel?: () => void
