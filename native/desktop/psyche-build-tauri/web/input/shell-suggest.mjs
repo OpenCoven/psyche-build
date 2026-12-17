@@ -7,8 +7,9 @@ const RISKY_COMMAND = /^\s*(?:(?:sudo|doas|rm|rmdir|dd|mkfs\S*|shred|truncate|sh
 // `> file` replaces the file; `>>`, `2>&1` and `2>/dev/null` don't lose anything.
 const OVERWRITE = /(?:^|[^>&0-9])>(?![>&])/;
 // What a terminal sends without a key being pressed: focus changes, mouse
-// reports, and answers to the program's questions.
-const TERMINAL_REPORT = /^(?:\x1b\[(?:I|O|<[\d;]+[Mm]|M[\s\S]{3}|\??[\d;]*[Rcny]|\d+;\d+;?\d*t)|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1bP[^\x1b]*\x1b\\)+$/;
+// reports, and answers to the program's questions. Each part can match only
+// one way, so a long paste is read in one pass.
+const TERMINAL_REPORT = /^(?:\x1b\[(?:I|O|<[\d;]+[Mm]|M[\s\S]{3}|\??[\d;]*[Rcny]|\d+(?:;\d+){1,2}t)|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1bP[^\x1b]*\x1b\\)+$/;
 // Lines that look like they carry a credential are not remembered at all.
 const SECRET = /pass(?:word|wd)?\b|secret|token|api[_-]?key|bearer|authorization|private[_-]?key|credential|\b(?:AKIA|ASIA)[A-Z0-9]{8}|\b(?:ghp|gho|ghs|github_pat|glpat|xox[abp])[-_][A-Za-z0-9]|\bsk-[A-Za-z0-9]{8}|=\S{24,}/i;
 // Keys a shell acts on, such as moving the cursor, cutting or running the line,

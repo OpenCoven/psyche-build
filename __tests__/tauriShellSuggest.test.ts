@@ -133,6 +133,16 @@ describe('what to suggest', () => {
     }
   });
 
+  it('reads a long paste in one pass, whatever it holds', () => {
+    // Shaped to make a backtracking pattern take exponential time.
+    const paste = `\x1b[0;${'00t\x1b[0;'.repeat(400)}x`;
+    const started = performance.now();
+    expect(input.isTerminalReport(paste)).toBe(false);
+    expect(performance.now() - started).toBeLessThan(100);
+    for (const report of ['\x1b[8;24;80t', '\x1b[4;600;800t', '\x1b[3;1t']) expect(input.isTerminalReport(report), report).toBe(true);
+    for (const key of ['\x1b[1;2;3;4t', '\x1b[t', '\x1b[1t']) expect(input.isTerminalReport(key), key).toBe(false);
+  });
+
   it('takes a word at a time', () => {
     expect(input.nextWord('ommit -m "x"')).toBe('ommit ');
     expect(input.nextWord('rc/lib/main.ts')).toBe('rc/');
