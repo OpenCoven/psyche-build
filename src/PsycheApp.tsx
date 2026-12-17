@@ -99,6 +99,7 @@ import StartupPrimer from "./components/ui/StartupPrimer.js"
 import PairBanner, { type PairBannerState } from "./components/ui/PairBanner.js"
 import TmuxHooksPromptDialog from "./components/dialogs/TmuxHooksPromptDialog.js"
 import { PaneEventService } from "./services/PaneEventService.js"
+import { ClientVisibleError } from "./services/bridge/clientErrors.js"
 import {
   buildProjectActionLayout,
   buildVisualNavigationRows,
@@ -1344,7 +1345,7 @@ const PsycheApp: React.FC<PsycheAppProps> = ({
     if (!bridgeDaemon) return;
     bridgeDaemon.setRitualLauncher(async (projectId: string, ritualId: string, _params: Record<string, string>) => {
       const ritual = resolvePublishedRitual(projectId, ritualId);
-      if (!ritual) throw new Error(`ritual is not currently published: ${ritualId}`);
+      if (!ritual) throw new ClientVisibleError("ritual is not currently published");
       await openRitualRef.current(ritual, projectId);
     });
     return () => bridgeDaemon.setRitualLauncher(null);

@@ -40,4 +40,24 @@ describe("pairAction", () => {
     };
     await expect(runPairAction({ bridgeDaemon: fakeDaemon })).resolves.toBeUndefined();
   });
+
+  it("reports a pairing window that could not be opened instead of rejecting", async () => {
+    const { BridgeStateError } = await import("../../src/services/bridge/readStateFile");
+    const setStatusMessage = vi.fn();
+    const showPairBanner = vi.fn();
+
+    for (const failure of [new BridgeStateError("Invalid bridge device store: left as it is."), new Error("unexpected /synthetic/path")]) {
+      await expect(runPairAction({
+        bridgeDaemon: { openPairWindow: vi.fn(async () => { throw failure; }) },
+        setStatusMessage,
+        showPairBanner,
+      })).resolves.toBeUndefined();
+    }
+
+    expect(setStatusMessage.mock.calls).toEqual([
+      ["Invalid bridge device store: left as it is."],
+      ["could not open a pairing window"],
+    ]);
+    expect(showPairBanner).not.toHaveBeenCalled();
+  });
 });

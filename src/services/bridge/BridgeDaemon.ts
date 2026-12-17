@@ -5,6 +5,13 @@ import { WSSListener, type WSSListenerOptions } from "./WSSListener.js";
 import { CLOSE_POLICY_VIOLATION, PRE_AUTH_ERRORS, isWellFormedHello } from "./PreAuthGate.js";
 import { Session } from "./Session.js";
 import {
+  CLIENT_ERRORS,
+  CONTROL_INTERNAL_ERROR_MESSAGE,
+  ClientVisibleError,
+  boundedClientMessage,
+  classifyForHostLog,
+} from "./clientErrors.js";
+import {
   MobileControlGateway,
   MobileControlGatewayError,
   type MobileAttachedStream,
@@ -24,6 +31,7 @@ import {
 } from "./wireProtocol.js";
 import { PaneStreamHub } from "./PaneStreamHub.js";
 import { TokenStore, DeviceRecord } from "./TokenStore.js";
+import { BridgeStateError } from "./readStateFile.js";
 import { PairingFlow } from "./PairingFlow.js";
 import { BridgeBonjour } from "./BridgeBonjour.js";
 import { isTmuxPaneId } from "../../utils/tmuxTarget.js";
@@ -93,6 +101,11 @@ export interface BridgeDaemonOptions {
   listenerOptions?: WSSListenerOptions;
 }
 
+/** Distinct kinds of host failure counted separately before they share one count. */
+const MAX_HOST_FAILURE_KINDS = 64;
+/** A kind of host failure not logged for this long is logged again, whatever its count. */
+const HOST_FAILURE_QUIET_MS = 60_000;
+
 /** A loggable label for a scope-read failure: the error's class name, nothing it carries. */
 function classifyScopeError(error: unknown): string {
   const name = error instanceof Error ? error.name : typeof error;
@@ -100,6 +113,10 @@ function classifyScopeError(error: unknown): string {
 }
 
 /** The v3 `unknown_pane` refusal, reused verbatim so v2 leaks no more than v3. */
+export const BRIDGE_NOT_RUNNING_MESSAGE =
+  "The bridge is not running, so no device can pair. "
+  + "Fix what it reported when it started, then restart the cockpit.";
+
 function sendUnpublishedPaneError(s: Session): void {
   s.send({ type: "error", payload: { code: "unknown_pane", message: "pane is not published by this host" } });
 }
@@ -124,6 +141,8 @@ export class BridgeDaemon {
   private workspaceBroadcastPending = false;
   /** Bumped by every workspace-change notification; stales the pane scope. */
   private workspaceGeneration = 0;
+  /** Occurrences of each kind of host failure, for `logHostFailure`. */
+  private readonly hostFailureCounts = new Map<string, { count: number; loggedAt: number }>();
   /** Published tmux pane ids from the most recent workspace read. */
   private legacyPaneScope: { paneIds: ReadonlySet<string>; generation: number; readAt: number } | null = null;
   readonly serverId: string;
@@ -190,6 +209,11 @@ export class BridgeDaemon {
   }
 
   async start(): Promise<{ port: number; fingerprint: string }> {
+    // Read the device list before anything is created or opened. If it is
+    // there but unreadable or not a device list, no device could authenticate
+    // or pair anyway, and the user has to be told: the bridge does not start,
+    // and the file is left exactly as it was found.
+    await this.tokens.list();
     this.tls = await loadOrCreateTLS();
     this.hub = this.opts.hubFactory
       ? this.opts.hubFactory(this.opts.sessionName)
@@ -207,6 +231,8 @@ export class BridgeDaemon {
       onServerError: (err) => {
         LogService.getInstance().warn(`bridge transport error: ${err.message}`, 'bridge');
       },
+      onClientMessageError: (err, authenticated) =>
+        this.logHostFailure(authenticated ? "request" : "request before authentication", err),
       // Without a trace, a device refused by a cap looks like a dead bridge.
       // But whoever causes refusals can cause them at will, so the log is
       // written on the 1st, 2nd, 4th, 8th… refusal only: a million refused
@@ -239,7 +265,10 @@ export class BridgeDaemon {
   async stop() {
     await this.bonjour?.stop().catch(() => {});
     this.hub?.stop();
-    await this.listener?.stop();
+    const listener = this.listener;
+    // Cleared first: no pairing window is opened on a bridge that is stopping.
+    this.listener = undefined;
+    await listener?.stop();
   }
 
   // ---------------------------------------------------------------------------
@@ -247,6 +276,12 @@ export class BridgeDaemon {
   // ---------------------------------------------------------------------------
 
   async openPairWindow(): Promise<{ code: string; expiresAt: Date }> {
+    // No window on a bridge that is not listening: the code could never be
+    // used. And none on a device list that cannot be read: the pairing would
+    // take the code, fail to store the device, and leave the host's banner
+    // closing as if it had worked.
+    if (!this.listener) throw new BridgeStateError(BRIDGE_NOT_RUNNING_MESSAGE);
+    await this.tokens.list();
     return this.pairing.open();
   }
 
@@ -298,6 +333,19 @@ export class BridgeDaemon {
     }
   }
 
+  /**
+   * The project name is for authenticated sessions only. Which project a host
+   * has open is not something a device that has merely reached the port
+   * should learn; the host name beside it is already in the Bonjour advert.
+   *
+   * The welcome on connect is always sent before authentication, and so is
+   * the v3 welcome when the hello carries a token: it goes out ahead of the
+   * token lookup. Those carry `null`, which the protocol has always allowed.
+   * The one welcome that carries the name is the v3 welcome to a device that
+   * paired first and sent its hello afterwards on the same connection. A
+   * paired device otherwise reads project names from `projectList`, the pane
+   * lists and the workspace snapshot, all of which require authentication.
+   */
   private sendWelcome(s: Session, protocolVersion: typeof LEGACY_PROTOCOL_VERSION | typeof PROTOCOL_VERSION) {
     s.send({
       type: "welcome",
@@ -305,10 +353,59 @@ export class BridgeDaemon {
         serverId: this.serverId,
         serverName: this.serverName,
         protocolVersion,
-        projectName: this.opts.projectName ?? null,
+        projectName: s.state === "authenticated" ? this.opts.projectName ?? null : null,
         supportedVersions: SUPPORTED_PROTOCOL_VERSIONS,
       },
     });
+  }
+
+  /**
+   * Note on the host that something failed which a client was told about only
+   * in fixed words. `what` is a fixed label. The log gets the failure's class
+   * and errno name, never its message or stack: those can hold private paths
+   * and tool output, and the log can be copied out of the cockpit. The one
+   * exception is a `BridgeStateError`, whose message the bridge wrote.
+   *
+   * A client that keeps sending while the host is degraded would otherwise
+   * write one entry per frame and push everything else out of the log, so
+   * each kind of failure is written on its 1st, 2nd, 4th, 8th… occurrence.
+   * Since the entry is the only sign of the failure on the host, a kind is
+   * also written whenever its last entry is a minute old, so a later failure
+   * is not lost behind an old count.
+   *
+   * At most `MAX_HOST_FAILURE_KINDS` kinds are counted separately. Past that,
+   * new kinds are counted and named together as "other kinds".
+   *
+   * Never throws: the caller is on a path that has already failed once.
+   */
+  private logHostFailure(what: string, error: unknown): void {
+    try {
+      // A BridgeStateError's message is written by the bridge for the host's
+      // user and holds no path, so it is the one message that is logged: it
+      // says which file is wrong and what to do about it.
+      let kind = error instanceof BridgeStateError ? error.message : classifyForHostLog(error);
+      let key = `${what}|${kind}`;
+      if (!this.hostFailureCounts.has(key) && this.hostFailureCounts.size >= MAX_HOST_FAILURE_KINDS) {
+        kind = "other kinds";
+        key = `${what}|${kind}`;
+      }
+      const now = Date.now();
+      const entry = this.hostFailureCounts.get(key) ?? { count: 0, loggedAt: 0 };
+      entry.count += 1;
+      this.hostFailureCounts.set(key, entry);
+      const { count } = entry;
+      const due = (count & (count - 1)) === 0 || now - entry.loggedAt >= HOST_FAILURE_QUIET_MS;
+      if (!due) return;
+      entry.loggedAt = now;
+      LogService.getInstance().error(
+        count === 1
+          ? `bridge ${what} failed (${kind})`
+          : `bridge ${what} failed (${kind}); ${count} such failures since start`,
+        "bridge",
+      );
+    } catch {
+      // A failing log sink must not turn a handled failure into an unhandled one.
+    }
   }
 
   private async onMessage(s: Session, m: ClientMessage) {
@@ -461,24 +558,42 @@ export class BridgeDaemon {
           s.send({ type: "error", payload: { code: "not_authenticated", message: "pair first" } });
           return;
         }
+        // The two refusals below are the bridge's own words, and a launcher
+        // can throw `ClientVisibleError` to say something of its own. Anything
+        // else a provider or the launcher throws is host text: the client is
+        // told only that the launch failed, and the host log notes it.
         try {
           if (!await this.isPublishedRitual(m.payload.projectId, m.payload.ritualId)) {
-            throw new Error("ritual is not published by this host project");
+            s.send({ type: "error", payload: CLIENT_ERRORS.ritualNotPublished });
+            return;
           }
           if (s.state !== "authenticated") {
-            throw new Error("session is no longer authenticated");
+            s.send({ type: "error", payload: CLIENT_ERRORS.ritualSessionEnded });
+            return;
           }
           const launcher = this.ritualLauncher ?? this.opts.launchRitual;
           await launcher(m.payload.projectId, m.payload.ritualId, m.payload.params);
         } catch (err) {
-          s.send({ type: "error", payload: { code: "ritual_failed", message: String(err) } });
+          if (err instanceof ClientVisibleError) {
+            s.send({
+              type: "error",
+              payload: {
+                code: CLIENT_ERRORS.ritualLaunchFailed.code,
+                message: boundedClientMessage(err.message, CLIENT_ERRORS.ritualLaunchFailed.message),
+              },
+            });
+            return;
+          }
+          s.send({ type: "error", payload: CLIENT_ERRORS.ritualLaunchFailed });
+          this.logHostFailure("ritual launch", err);
           return;
         }
         try {
           await this.broadcastStateUpdates();
           this.notifyWorkspaceChanged();
         } catch (err) {
-          s.send({ type: "error", payload: { code: "state_update_failed", message: String(err) } });
+          s.send({ type: "error", payload: CLIENT_ERRORS.stateUpdateFailed });
+          this.logHostFailure("state update after a ritual launch", err);
         }
         return;
       }
@@ -609,13 +724,9 @@ export class BridgeDaemon {
         try {
           await this.broadcastWorkspaceChanged();
         } catch (error) {
-          const message = error instanceof Error ? error.message : String(error);
-          LogService.getInstance().error(
-            `bridge workspace change broadcast failed: ${message}`,
-            "BridgeDaemon",
-            undefined,
-            error instanceof Error ? error : undefined,
-          );
+          // A paired device can set this off with any change it makes, and
+          // the provider's message and stack can hold private paths.
+          this.logHostFailure("workspace change broadcast", error);
         }
       } while (this.workspaceBroadcastPending);
     } finally {
@@ -732,6 +843,9 @@ export class BridgeDaemon {
       this.sendControl(s, response);
     } catch (error) {
       this.sendControl(s, this.controlErrorPayload(request, error));
+      if (!(error instanceof MobileControlGatewayError) && !(error instanceof ClientVisibleError)) {
+        this.logHostFailure("control request", error);
+      }
     }
 
     // Drain before flipping the flag. Both steps are synchronous, so no frame
@@ -773,11 +887,18 @@ export class BridgeDaemon {
     return "internal_error";
   }
 
+  /**
+   * A gateway error is worded by the gateway, but can name a command or a
+   * field the client sent, so it is cut to a bounded single line. So is a
+   * `ClientVisibleError`, which host code throws to say something of its own.
+   * Anything else was thrown by a provider or an executor: the client is told
+   * only that the request failed.
+   */
   private controlErrorMessage(error: unknown): string {
-    if (error instanceof Error && error.message.trim().length > 0) {
-      return error.message;
+    if (error instanceof MobileControlGatewayError || error instanceof ClientVisibleError) {
+      return boundedClientMessage(error.message, CONTROL_INTERNAL_ERROR_MESSAGE);
     }
-    return "control request failed";
+    return CONTROL_INTERNAL_ERROR_MESSAGE;
   }
 
   private controlErrorRequestId(

@@ -51,4 +51,37 @@ describe('bridge security documentation truthfulness', () => {
     assert.doesNotMatch(security, /no pre-authentication connection cap/);
     assert.match(security, /4 MiB.*128 frames.*8 MiB/);
   });
+  it('states what a LAN peer is told, and what that leaves uncovered', () => {
+    // #506 items 2 and 3. The claims are bounded to what the code does: the
+    // welcome's project name and the error messages, not every string sent.
+    assert.match(security, /fills the\s+field for an authenticated session only/);
+    assert.match(security, /One welcome still carries the name/);
+    assert.match(security, /\| A v3 control request failed outside the gateway's own checks \| `internal_error` \| `control request failed` \|/);
+    assert.match(security, /\| A v2 handler threw \| `parse_failed` \| `request could not be handled` \|/);
+    assert.match(security, /`CLIENT_ERROR_MESSAGE_MAX_CHARS`/);
+    assert.match(security, /It never sends `String\(err\)` or\s+`err\.message` of an error whose wording it does not own/);
+    assert.match(security, /The host log gets the class of the failure, not its text/);
+    assert.match(security, /A kind is also written whenever its last\s+entry is a minute old/);
+    assert.match(security, /A transport error on the listener is still logged with the message `ws` or\s+Node gave it/);
+    assert.match(security, /It is honoured\s+on the ritual launch path only/);
+    assert.match(security, /Text inside successful answers is not filtered/);
+    assert.match(security, /under the label `request before authentication`/);
+    assert.match(security, /loopback daemon and the canonical control socket have their own error\s+paths/);
+    assert.doesNotMatch(security, /no error text (ever )?reaches a client/i);
+    assert.doesNotMatch(security, /caught text goes to the host log/);
+  });
+  it('states what the bridge does with identity files it cannot use, and how to recover', () => {
+    // #506 items 6 and 7. The recovery steps are part of the claim: a bridge
+    // that refuses to regenerate must say what the user is to do instead.
+    assert.match(security, /A missing file is the only empty state/);
+    assert.match(security, /\| One of the two without the other \| `Incomplete bridge TLS material`; the bridge does not start \|/);
+    assert.match(security, /\| `devices\.json` is not version 1 with a list of complete device records \| `Invalid bridge device store` \|/);
+    assert.match(security, /nothing is regenerated, replaced\s+or rewritten/);
+    assert.match(security, /delete both `cert\.pem` and `key\.pem`/);
+    assert.match(security, /every paired device must be removed and paired again/);
+    assert.match(security, /without a lock between processes/);
+    assert.match(security, /`src\/daemon\/token\.ts`\) still creates a\s+new token after any read failure/);
+    assert.match(security, /Its contents are not signed/);
+    assert.doesNotMatch(security, /device list is tamper-proof|cannot be modified/i);
+  });
 });
