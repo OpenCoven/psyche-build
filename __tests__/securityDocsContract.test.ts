@@ -65,9 +65,23 @@ describe('bridge security documentation truthfulness', () => {
     assert.match(security, /A transport error on the listener is still logged with the message `ws` or\s+Node gave it/);
     assert.match(security, /It is honoured\s+on the ritual launch path only/);
     assert.match(security, /Text inside successful answers is not filtered/);
-    assert.match(security, /is\s+not yet logged on the host/);
+    assert.match(security, /under the label `request before authentication`/);
     assert.match(security, /loopback daemon and the canonical control socket have their own error\s+paths/);
     assert.doesNotMatch(security, /no error text (ever )?reaches a client/i);
     assert.doesNotMatch(security, /caught text goes to the host log/);
+  });
+  it('states what the bridge does with identity files it cannot use, and how to recover', () => {
+    // #506 items 6 and 7. The recovery steps are part of the claim: a bridge
+    // that refuses to regenerate must say what the user is to do instead.
+    assert.match(security, /A missing file is the only empty state/);
+    assert.match(security, /\| One of the two without the other \| `Incomplete bridge TLS material`; the bridge does not start \|/);
+    assert.match(security, /\| `devices\.json` is not version 1 with a list of complete device records \| `Invalid bridge device store` \|/);
+    assert.match(security, /nothing is regenerated, replaced\s+or rewritten/);
+    assert.match(security, /delete both `cert\.pem` and `key\.pem`/);
+    assert.match(security, /every paired device must be removed and paired again/);
+    assert.match(security, /without a lock between processes/);
+    assert.match(security, /`src\/daemon\/token\.ts`\) still creates a\s+new token after any read failure/);
+    assert.match(security, /Its contents are not signed/);
+    assert.doesNotMatch(security, /device list is tamper-proof|cannot be modified/i);
   });
 });
