@@ -427,18 +427,21 @@ describe('Tauri project/worktree/pane rail', () => {
     expect(tauri).toMatch(/\n\s*git_worktrees,/);
   });
 
+  const refresh = readFileSync('native/desktop/psyche-build-tauri/web/workspace/worktree-refresh.mjs', 'utf8');
+
   it('refreshes worktrees without replacing local presentation state', () => {
     expect(mainJs).toMatch(/function\s+refreshProjectWorktrees\(project, options\)/);
-    expect(mainJs).toMatch(/invoke\("git_worktrees", request\)\.then\(/);
-    expect(mainJs).toMatch(/invoke\("git_worktrees",\s*\{\s*root:\s*project\.root\s*\}\)/);
-    expect(mainJs).toMatch(/project\.worktrees\s*=\s*mergeWorktreePresentationState\(/);
+    expect(mainJs).toContain('PsycheWorkspace.refreshProjectWorktrees(project, options,');
+    expect(refresh).toMatch(/invoke\("git_worktrees", request\)\.then\(/);
+    expect(refresh).toMatch(/invoke\("git_worktrees",\s*\{\s*root:\s*project\.root\s*\}\)/);
+    expect(refresh).toMatch(/project\.worktrees\s*=\s*mergeWorktreePresentationState\(/);
   });
 
   it('ships workspace v2 enabled with an environment rollback switch', () => {
     expect(tauri).toMatch(/native_workspace_v2:\s*bool/);
     expect(tauri).toMatch(/feature_flag_enabled\("PSYCHE_NATIVE_WORKSPACE_V2",\s*true\)/);
-    expect(mainJs).toMatch(/state\.env\.native_workspace_v2\s*===\s*false/);
-    expect(mainJs).toMatch(/assignSelectedWorktreePath\(project,\s*project\.root\)/);
+    expect(refresh).toMatch(/state\.env\.native_workspace_v2\s*===\s*false/);
+    expect(refresh).toMatch(/assignSelectedWorktreePath\(project,\s*project\.root\)/);
   });
 
   it('renders project, worktree, then pane rows and scopes new panes to selection', () => {
@@ -460,18 +463,22 @@ describe('Tauri project/worktree/pane rail', () => {
       'createDisclosure',
       'createStatusIndicator',
       'createCategoryLabel',
-      'createSessionRow',
-      'createBranchGroup',
-      'createProjectGroup',
     ]) {
       expect(mainJs).toContain(`function ${helper}(`);
     }
     const renderer = functionSource(mainJs, 'renderSessionList');
+    expect(renderer).toContain('PsycheSessions.createBranchGroup(');
+    expect(renderer).toContain('PsycheSessions.createProjectGroup(');
+    expect(renderer).toContain('PsycheSessions.createSessionRow(');
     expect(renderer).toContain('projectParts.disclosure.addEventListener("click"');
     expect(renderer).toContain('branchParts.disclosure.addEventListener("click"');
     expect(renderer).toContain('saveWorkspaceSoon();');
-    expect(renderer).toContain('settings.selectedSessionKey = rowModel.selectionKey;');
-    expect(renderer).toContain('saveSettings();');
+    for (const handler of ['wireLocalRow', 'wireCovenRow']) {
+      expect(renderer).toContain(handler + '(');
+      const source = functionSource(mainJs, handler);
+      expect(source).toContain('settings.selectedSessionKey = rowModel.selectionKey;');
+      expect(source).toContain('saveSettings();');
+    }
   });
 
   it('scopes browser tabs to the selected worktree and migrates project browser state', () => {
@@ -546,7 +553,8 @@ describe('Tauri project/worktree/pane rail', () => {
     expect(mainJs).toContain('armLocalClose();');
     expect(mainJs).not.toContain('dismissLocalRow');
     expect(mainJs).toContain('if (index === -1) return;');
-    expect(mainJs).toContain('session-attention-badge');
+    const groups = readFileSync('native/desktop/psyche-build-tauri/web/sessions/session-groups.mjs', 'utf8');
+    expect(groups).toContain('session-attention-badge');
     expect(styles).toMatch(/\.session-attention-badge\s*\{/);
 
     const closeRule = styles.match(/\.session-close\s*\{([^}]*)\}/)?.[1] ?? '';
@@ -556,15 +564,15 @@ describe('Tauri project/worktree/pane rail', () => {
     );
     expect(styles).not.toMatch(/\.session-close:focus-visible\s*\{[^}]*opacity:/);
 
-    const renderSessionList = functionSource(mainJs, 'renderSessionList');
-    expect(renderSessionList).toContain('function armLocalClose()');
-    expect(renderSessionList).toContain('armSessionClose(');
-    expect(renderSessionList).toContain('"inspected Coven recovery for " + thread.name');
-    expect(renderSessionList).toContain('return requestThreadClose(thread);');
-    expect(renderSessionList).toContain('return resolveCovenLaunchRecovery(thread);');
-    expect(renderSessionList).toContain('resolvesCovenRecovery ? "Resolve" : "Close"');
-    expect(renderSessionList).toContain('localSessionContextActions(');
-    expect(renderSessionList).toContain('hide: function () { hideThread(thread.id); }');
+    const localRow = functionSource(mainJs, 'wireLocalRow');
+    expect(localRow).toContain('function armLocalClose()');
+    expect(localRow).toContain('armSessionClose(');
+    expect(localRow).toContain('"inspected Coven recovery for " + thread.name');
+    expect(localRow).toContain('return requestThreadClose(thread);');
+    expect(localRow).toContain('return resolveCovenLaunchRecovery(thread);');
+    expect(localRow).toContain('resolvesCovenRecovery ? "Resolve" : "Close"');
+    expect(localRow).toContain('localSessionContextActions(');
+    expect(localRow).toContain('hide: function () { hideThread(thread.id); }');
   });
 
   it('wires persisted sidebar filters and summaries without the removed search chrome', () => {

@@ -1,5 +1,13 @@
 import { createHash } from 'node:crypto';
 import path from 'node:path';
+import {
+  isSha256Digest,
+  retainedCommandKind,
+  retainedCommandKinds,
+  retainedOutcomeAttestations,
+  stringPayload,
+  transactionKeyForTerminalEvent,
+} from './retainedCommands.js';
 import { LaneLeaseStore } from './leases.js';
 import { PromptDispatcher } from './promptDispatch.js';
 import { ApprovalStore, createRedactedApprovalEffect, type Approval, type RedactedApprovalEffect } from './approvals.js';
@@ -263,12 +271,18 @@ export class ControlRuntime {
   public readonly capabilityLeases: CapabilityLeaseStore;
   public readonly approvals: ApprovalStore;
 
+  // Rebuilt from the snapshot and journal on restart. An entry here can
+  // outlive the in-memory command envelope that produced it.
   private readonly outcomesByIdempotencyKey = new Map<string, CommandOutcome>();
   private readonly legacySnapshotOutcomeKeys = new Set<string>();
+
+  // Live callers share a promise while the owner resolves or executes a request.
   private readonly pendingByIdempotencyKey = new Map<string, Promise<CommandOutcome>>();
   // Dedup lookups can exceed this; only cold misses that actually execute
   // fresh work consume the bounded pending-command capacity.
   private readonly activeFreshExecutions = new Set<string>();
+
+  // Bounded inspection history and owner-local scheduling state.
   private readonly commandRecords = new Map<string, {
     command: ControlCommand;
     outcome?: CommandOutcome;
@@ -280,10 +294,16 @@ export class ControlRuntime {
   private readonly leaseRequests = new Map<string, LeaseRequestRecord>();
   private readonly leaseRequestTombstones = new Set<string>();
   private readonly pendingApprovals = new Map<string, SurfaceActionContext>();
+
+  // Restore receipts on restart. Track unpersisted outcomes separately from
+  // live approval promises, which join concurrent finalization attempts.
   private readonly receipts = new Map<string, RetainedReceipt>();
   private readonly dirtyTerminalOutcomes = new Map<string, DirtyTerminalOutcome>();
   private readonly approvalTerminalizations = new Map<string, Promise<void>>();
   private readonly readActiveTaskCredential?: ControlRuntimeOptions['readActiveTaskCredential'];
+
+  // Invalidation stops the current attempt. A durability block also prevents
+  // fresh execution until compactJournal can clear it.
   private readonly compactable?: CompactableJournal;
   private activeCompaction?: ActiveCompactionAttempt;
   private compactionBlockedByDurability = false;
@@ -2867,10 +2887,6 @@ function terminalOutcomeDigestForVerification(
   return { ok: true, digest: exactCommandOutcomeDigest(reconstructed) };
 }
 
-function isSha256Digest(value: string): boolean {
-  return /^[0-9a-f]{64}$/u.test(value);
-}
-
 function missingRetainedOutcomeDigestError(): Error {
   return new Error('retained surface or unknown terminal events require an exact outcome digest');
 }
@@ -2914,42 +2930,6 @@ function durableJournalReceiptPayload(event: RuntimeEvent): JournalActionReceipt
   });
 }
 
-function stringPayload(event: RuntimeEvent, key: string): string | undefined {
-  const value = event.payload[key];
-  return typeof value === 'string' ? value : undefined;
-}
-
-function retainedCommandKinds(events: readonly RuntimeEvent[]): Map<string, ControlCommand['kind'] | string> {
-  const kinds = new Map<string, ControlCommand['kind'] | string>();
-  for (const event of events) {
-    if (event.kind !== 'command.requested') continue;
-    const commandId = stringPayload(event, 'commandId');
-    const idempotencyKey = stringPayload(event, 'idempotencyKey');
-    const kind = stringPayload(event, 'kind');
-    if (!commandId || !idempotencyKey || !kind) continue;
-    kinds.set(commandTransactionKey(commandId, idempotencyKey), kind);
-  }
-  return kinds;
-}
-
-function retainedOutcomeAttestations(events: readonly RuntimeEvent[]): Map<string, string> {
-  const attestations = new Map<string, string>();
-  for (const event of events) {
-    if (event.kind !== COMMAND_OUTCOME_ATTESTED_KIND) continue;
-    const transactionKey = transactionKeyForTerminalEvent(event);
-    const digest = event.payload.outcomeDigest;
-    if (!transactionKey || typeof digest !== 'string' || !isSha256Digest(digest)) continue;
-    attestations.set(transactionKey, digest);
-  }
-  return attestations;
-}
-
-function transactionKeyForTerminalEvent(event: RuntimeEvent): string | undefined {
-  const commandId = stringPayload(event, 'commandId');
-  const idempotencyKey = stringPayload(event, 'idempotencyKey');
-  return commandId && idempotencyKey ? commandTransactionKey(commandId, idempotencyKey) : undefined;
-}
-
 function legacyRetainedOutcomeNeedsAttestation(
   event: RuntimeEvent,
   commandKind?: ControlCommand['kind'] | string,
@@ -2969,16 +2949,6 @@ function latestTerminalEvents(events: readonly RuntimeEvent[]): RuntimeEvent[] {
     latest.set(idempotencyKey, event);
   }
   return [...latest.values()].sort((left, right) => left.sequence - right.sequence);
-}
-
-function retainedCommandKind(
-  events: readonly RuntimeEvent[],
-  terminalEvent: RuntimeEvent,
-): ControlCommand['kind'] | string | undefined {
-  const commandId = stringPayload(terminalEvent, 'commandId');
-  const idempotencyKey = stringPayload(terminalEvent, 'idempotencyKey');
-  if (!commandId || !idempotencyKey) return undefined;
-  return retainedCommandKinds(events).get(commandTransactionKey(commandId, idempotencyKey));
 }
 
 function isRetainedNonSurfaceCommandKind(kind?: ControlCommand['kind'] | string): kind is ControlCommand['kind'] {

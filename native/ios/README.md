@@ -14,6 +14,18 @@ store rather than constructing a second transport or bypassing the host's
 validation, confirmation, choice, and review sessions. Fixture roots use a
 disconnected store so action-state UI can be tested without network access.
 
+## Following a host connection
+
+Start with [ConnectionManager](PsycheCore/Sources/PsycheCore/Connection/ConnectionManager.swift) and the matching scenarios in [ConnectionManagerTests](PsycheCore/Tests/PsycheCoreTests/ConnectionManagerTests.swift). A connection generation owns one reader. An awaited operation can resume after disconnect, so follow the generation checks through each stage.
+
+| Stage | Code to follow | Scenario to run |
+| --- | --- | --- |
+| Connect and negotiate | `connect` starts a readiness flow. A provisional welcome leaves the reader waiting for v3. | `testRealHostProvisionalV2WelcomeWaitsForNegotiatedV3Welcome` |
+| Establish identity | `advanceReadinessAfterWelcome` commits identity for a stored token. A new pairing waits for acceptance in `commitPairedHost`. | `testStoredHostReconnectCommitsIdentityBeforeAnyWorkspaceBecomesVisible` |
+| Accept a snapshot | `requestInitialSnapshotIfAuthorized` requests host state. Follow `applyReadinessSnapshot` into ready host selection. | `testPreReadySnapshotFailurePreservesPreviousSelection` |
+| Publish a selection | In `publishReadyHostSelection`, distinguish a pending selection from a finalized selection. Trace rollback and compensation when a generation retires during the write. | `testDisconnectDuringReadyHostSelectionCannotLeaveReadinessLive` and `testDisconnectAfterReadyHostSelectionFinalizesKeepsTheNewHost` |
+| Recover or retire | `requestSnapshotIfNeeded` coalesces recovery. `tearDownActiveConnection` ends the flow. A workspace that was ready can remain visible as stale. | `testStaleRecoverySnapshotFromPriorGenerationCannotMutateReconnect` and `testConnectionLossAfterReadyKeepsTheWorkspaceVisibleButStale` |
+
 ## Workspace persistence and recovery
 
 The host-keyed workspace cache is presentation data, never readiness or action

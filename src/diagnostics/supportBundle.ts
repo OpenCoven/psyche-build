@@ -2814,6 +2814,65 @@ export function supportBundleDigest(bundle: SupportBundle, codec?: SupportBundle
   return createHash('sha256').update(serializeSupportBundle(bundle, codec), 'utf8').digest('hex');
 }
 
+// Resolve each name once before starting concurrent collectors. All results
+// for a duplicated name must be discarded regardless of completion order.
+function identifyCollectors(
+  boundedCollectors: readonly SupportCollector[],
+  collectionAt: string,
+  appendError: (error: SupportCollectionError) => void,
+) {
+  const collectorNames: string[] = [];
+  const collectorNameCounts = new Map<string, number>();
+  for (const [index, collector] of boundedCollectors.entries()) {
+    let name: unknown;
+    try {
+      name = collector.name;
+    } catch {
+      name = undefined;
+    }
+    const safeName = typeof name === 'string'
+      && name.length > 0
+      && name.length <= MAX_TEXT_SCAN_CHARS
+      && SAFE_CATEGORY_VALUE.test(name)
+      ? name
+      : `collector-${index}`;
+    if (safeName !== name) {
+      appendError({
+        collector: 'support-bundle',
+        code: 'collection_invalid_output',
+        at: collectionAt,
+        recoveryRequired: true,
+      });
+    }
+    collectorNames.push(safeName);
+    collectorNameCounts.set(safeName, (collectorNameCounts.get(safeName) ?? 0) + 1);
+  }
+  const duplicateCollectorNames = new Set(
+    [...collectorNameCounts.entries()]
+      .filter(([, count]) => count > 1)
+      .map(([name]) => name),
+  );
+  if (duplicateCollectorNames.size > 0) {
+    appendError({
+      collector: 'support-bundle',
+      code: 'duplicate_collector_name',
+      at: collectionAt,
+      recoveryRequired: true,
+    });
+  }
+  return { collectorNames, duplicateCollectorNames };
+}
+
+function selectCollectionErrors(errorCandidates: readonly SupportCollectionError[]) {
+  let errorsOmitted = 0;
+  const selectedErrors: SupportCollectionError[] = [];
+  for (const error of [...errorCandidates].sort(compareSupportErrors)) {
+    if (appendBoundedError(selectedErrors, error)) errorsOmitted += 1;
+  }
+  selectedErrors.sort(compareSupportErrors);
+  return { selectedErrors, omitted: errorsOmitted };
+}
+
 export async function collectSupportBundle(
   collectors: readonly SupportCollector[],
   options: SupportBundleOptions & { readonly signal?: AbortSignal } = {},
@@ -2936,45 +2995,10 @@ export async function collectSupportBundle(
       recoveryRequired: true,
     });
   }
-  const collectorNames: string[] = [];
-  const collectorNameCounts = new Map<string, number>();
-  for (const [index, collector] of boundedCollectors.entries()) {
-    let name: unknown;
-    try {
-      name = collector.name;
-    } catch {
-      name = undefined;
-    }
-    const safeName = typeof name === 'string'
-      && name.length > 0
-      && name.length <= MAX_TEXT_SCAN_CHARS
-      && SAFE_CATEGORY_VALUE.test(name)
-      ? name
-      : `collector-${index}`;
-    if (safeName !== name) {
-      appendError({
-        collector: 'support-bundle',
-        code: 'collection_invalid_output',
-        at: collectionAt,
-        recoveryRequired: true,
-      });
-    }
-    collectorNames.push(safeName);
-    collectorNameCounts.set(safeName, (collectorNameCounts.get(safeName) ?? 0) + 1);
-  }
-  const duplicateCollectorNames = new Set(
-    [...collectorNameCounts.entries()]
-      .filter(([, count]) => count > 1)
-      .map(([name]) => name),
-  );
-  if (duplicateCollectorNames.size > 0) {
-    appendError({
-      collector: 'support-bundle',
-      code: 'duplicate_collector_name',
-      at: collectionAt,
-      recoveryRequired: true,
-    });
-  }
+  const { collectorNames, duplicateCollectorNames } = identifyCollectors(boundedCollectors, collectionAt, appendError);
+
+  // Collection races a shared deadline. Normalization and recovery below
+  // continue using that original deadline after the timer is cleared.
   try {
     await Promise.all(boundedCollectors.map(async (collector, index) => {
       const collectorName = collectorNames[index] ?? `collector-${index}`;
@@ -3160,6 +3184,19 @@ export async function collectSupportBundle(
     if (isNormalizationDeadlineError(error)) return recoveryBundle(normalizationError());
     throw error;
   }
+  // Recovery consults processed fields to avoid counting an omission twice.
+  // Only inspect map contents when the bounded snapshot actually succeeded.
+  function accountDiscardedCollector(item: typeof collected[number], result: SupportBundleInput) {
+    for (const field of ['records', 'receipts', 'errors', 'terminalTail'] as const) {
+      const length = item.arrayLengths?.get(field) ?? safeCollectorArrayLength(result, field);
+      if (length === undefined) continue;
+      accountCollectorArrayLoss(field, length);
+      processedCollectorFields.add(`${item.index}:${field}`);
+    }
+    if (snapshottedCollectorItems.has(item.index)) accountCollectorMapLoss(result);
+    for (const field of COLLECTOR_MAP_FIELDS) processedCollectorFields.add(`${item.index}:${field}`);
+  }
+
   const statusRank: Record<SupportBundleStatus, number> = {
     complete: 0,
     partial: 1,
@@ -3185,14 +3222,7 @@ export async function collectSupportBundle(
         } catch (error) {
           if (isNormalizationDeadlineError(error)) return recoveryBundle(normalizationError());
         }
-        for (const field of ['records', 'receipts', 'errors', 'terminalTail'] as const) {
-          const length = item.arrayLengths?.get(field) ?? safeCollectorArrayLength(item.result, field);
-          if (length === undefined) continue;
-          accountCollectorArrayLoss(field, length);
-          processedCollectorFields.add(`${item.index}:${field}`);
-        }
-        if (snapshottedCollectorItems.has(item.index)) accountCollectorMapLoss(item.result);
-        for (const field of COLLECTOR_MAP_FIELDS) processedCollectorFields.add(`${item.index}:${field}`);
+        accountDiscardedCollector(item, item.result);
       }
       continue;
     }
@@ -3242,14 +3272,7 @@ export async function collectSupportBundle(
         recoveryRequired: true,
       });
       processedCollectorItems.add(item.index);
-      for (const field of ['records', 'receipts', 'errors', 'terminalTail'] as const) {
-        const length = item.arrayLengths?.get(field) ?? safeCollectorArrayLength(item.result, field);
-        if (length === undefined) continue;
-        accountCollectorArrayLoss(field, length);
-        processedCollectorFields.add(`${item.index}:${field}`);
-      }
-      if (snapshottedCollectorItems.has(item.index)) accountCollectorMapLoss(item.result);
-      for (const field of COLLECTOR_MAP_FIELDS) processedCollectorFields.add(`${item.index}:${field}`);
+      accountDiscardedCollector(item, item.result);
       continue;
     }
     const resultEntries = limitedEntries(item.result, MAX_ATTRIBUTE_SCAN_KEYS, deadlineAt);
@@ -3261,14 +3284,7 @@ export async function collectSupportBundle(
         recoveryRequired: true,
       });
       processedCollectorItems.add(item.index);
-      for (const field of ['records', 'receipts', 'errors', 'terminalTail'] as const) {
-        const length = item.arrayLengths?.get(field) ?? safeCollectorArrayLength(item.result, field);
-        if (length === undefined) continue;
-        accountCollectorArrayLoss(field, length);
-        processedCollectorFields.add(`${item.index}:${field}`);
-      }
-      if (snapshottedCollectorItems.has(item.index)) accountCollectorMapLoss(item.result);
-      for (const field of COLLECTOR_MAP_FIELDS) processedCollectorFields.add(`${item.index}:${field}`);
+      accountDiscardedCollector(item, item.result);
       continue;
     }
     if (normalizationInterrupted()) return recoveryBundle(normalizationError());
@@ -3427,6 +3443,8 @@ export async function collectSupportBundle(
     }
     processedCollectorItems.add(item.index);
   }
+  // Apply global limits after deterministic ordering. Until recordsFinalized
+  // flips, recovery must read the candidates instead of the selected prefix.
   if (recordCandidates.length > 0) {
     try {
       recordCandidates.sort((a, b) => a.sequence - b.sequence
@@ -3473,11 +3491,8 @@ export async function collectSupportBundle(
     receiptsOmitted += duplicateReceiptIds.size;
     receipts = receipts.filter((receipt) => !duplicateReceiptIds.has(receipt.actionId));
   }
-  const selectedErrors: SupportCollectionError[] = [];
-  for (const error of [...errorCandidates].sort(compareSupportErrors)) {
-    if (appendBoundedError(selectedErrors, error)) errorsOmitted += 1;
-  }
-  selectedErrors.sort(compareSupportErrors);
+  const { selectedErrors, omitted } = selectCollectionErrors(errorCandidates);
+  errorsOmitted += omitted;
   errors.push(...selectedErrors);
   const status = combineStatus(requestedStatus ?? 'complete', errors);
   (merged as Record<string, unknown>).records = records;

@@ -206,7 +206,13 @@ describe('Tauri browser control provider contract', () => {
         `fn ${command}\\([\\s\\S]{0,380}webview: tauri::Webview[\\s\\S]{0,320}\\{\\n\\s*ensure_trusted_browser_caller\\(webview.label\\(\\)\\)\\?;`,
       ));
     }
-    expect(lib).toContain('ensure_trusted_browser_caller("psyche-browser-untrusted")');
+    // The negative case lives in a private Rust test module. Keep it
+    // separate from the production command checks above.
+    const runtimeTests = readFileSync(new URL(
+      '../native/desktop/psyche-build-tauri/src-tauri/src/pty_runtime_tests.rs',
+      import.meta.url,
+    ), 'utf8');
+    expect(runtimeTests).toContain('ensure_trusted_browser_caller("psyche-browser-untrusted").is_err()');
     expect(capability.permissions).toContain('allow-browser-script');
     expect(browserScriptPermission).toContain('commands.allow = ["browser_script"]');
   });

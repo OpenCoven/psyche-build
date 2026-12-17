@@ -28,6 +28,7 @@ describe('Tauri physical pane tree', () => {
   test('exposes pane tree and footer helpers through the browser entrypoint', () => {
     expect(Object.keys(entry).sort()).toEqual([
       'FOOTER_TIERS',
+      'browserNavigation',
       'canFit',
       'createLeaf',
       'findLeafById',
