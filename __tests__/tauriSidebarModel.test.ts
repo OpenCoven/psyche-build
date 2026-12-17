@@ -157,6 +157,27 @@ describe('Tauri sidebar model', () => {
     });
   });
 
+  it('offers reconnection without claiming an unattached persistent shell exited or is ready', () => {
+    const shell = localSession('panel', { status: 'failed', persistentLive: true, launch: { launchKind: 'shell' } });
+    const result = buildSidebarProjectModel({
+      project: baseProject, localSessions: [shell], covenSessions: [], query: '', filter: 'all', selectedKey: '',
+    });
+    expect(result.branches[0].categories[0].rows[0]).toMatchObject({
+      meta: 'disconnected',
+      status: {
+        key: 'disconnected', label: 'RETRY',
+        tooltip: 'Connection lost. Right-click the pane header and choose Retry to reconnect.',
+      },
+    });
+    expect(deriveLocalSidebarStatus({
+      ...shell, persistentLive: false, sessionDiscoveryPending: true,
+    }).key).toBe('disconnected');
+    expect(deriveLocalSidebarStatus({ ...shell, status: 'running' }).key).toBe('idle');
+    expect(deriveLocalSidebarStatus({ ...shell, status: 'exited' }).key).toBe('exited');
+    expect(deriveLocalSidebarStatus({ ...shell, launch: { launchKind: 'coven-recovery' } }).key).not.toBe('disconnected');
+    expect(deriveLocalSidebarStatus({ ...shell, launch: { launchKind: 'coven-attach', recoveryRequired: true } }).key).not.toBe('disconnected');
+  });
+
   it('treats failed local threads as exited even when attention or working flags are set', () => {
     expect(deriveLocalSidebarStatus({
       status: 'failed',

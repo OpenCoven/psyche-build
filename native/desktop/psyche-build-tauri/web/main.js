@@ -121,6 +121,12 @@
     try {
       return Promise.resolve(invokeNative(command, args)).then(
         function (value) {
+          // An invalid discovery response is never evidence of an empty server.
+          if (command === "native_session_list" && (!Array.isArray(value) ||
+              !value.every(function (id) { return typeof id === "string" && /^[A-Za-z0-9._:-]{1,96}$/.test(id); }))) {
+            if (statusController) statusController.noteOperation(command, performance.now() - startedAt, false);
+            throw new Error("invalid session list");
+          }
           if (statusController) {
             statusController.noteOperation(command, performance.now() - startedAt, true);
           }
@@ -3459,13 +3465,22 @@
     if (hasNativeGeneration && Number.isSafeInteger(payload.generation) &&
         payload.generation > 0 && knownNativeGeneration !== null &&
         payload.generation !== knownNativeGeneration) return false;
+    // A stopped client can exit after rollback or a refused close, even
+    // before its own attach reply. Wait for the replacement's generation.
+    if (thread.pendingAttach && (thread.closing || thread.closeStarted || thread.replacingClient) &&
+        Number.isSafeInteger(payload.generation) && payload.generation > 0) {
+      var early = thread.pendingAttach.exit;
+      if (!early || payload.generation > early.generation) thread.pendingAttach.exit = payload;
+      return false;
+    }
     if (thread.closing || thread.closeStarted) {
-      // A successful close discards the pane. If stop fails we still owe
-      // the retained pane its current client's exit and session lookup.
-      if (thread.ptyStarted && knownNativeGeneration !== null &&
+      // If Stop fails we still owe the retained pane its session lookup,
+      // including an attach acknowledged while close was in progress.
+      if (knownNativeGeneration !== null &&
           payload.generation === knownNativeGeneration) thread.exitDuringClose = payload;
       return false;
     }
+    if (thread.replacingClient && knownNativeGeneration === null) return false;
     var stoppedByUser = thread.stopRequested;
     var exitAccepted = true;
     if (thread.terminalController &&
@@ -3498,10 +3513,11 @@
       try {
         var liveSessionIds = await invoke("native_session_list");
         if (thread.ptyLifecycleToken !== exitLifecycleToken) return false;
-        persistentLive = Array.isArray(liveSessionIds) && liveSessionIds.indexOf(thread.id) !== -1;
+        persistentLive = liveSessionIds.indexOf(thread.id) !== -1;
       } catch (error) {
         if (thread.ptyLifecycleToken !== exitLifecycleToken) return false;
         console.warn("[native_session_list] failed after client exit: " + String(error));
+        thread.sessionDiscoveryPending = true;
         persistentLive = true;
       }
     }
@@ -3976,9 +3992,13 @@
       );
     }
     try {
-      return await invoke("native_session_create", {
+      var result = await invoke("native_session_create", {
         request: nativeSessionRequest(thread),
       });
+      // The durable session exists before its first disposable client.
+      // A refused attach must retry that session, not create a second one.
+      thread.persistentLive = true;
+      return result;
     } finally {
       if (projectId) {
         var remaining = projectNativeSessionCreateCount(projectId) - 1;
@@ -4780,6 +4800,8 @@
     syncThreadPaneMetadata(thread);
     refreshSidebar();
     refreshTabs();
+    var attachment = {};
+    thread.pendingAttach = attachment;
     return attachPtyAfterReload({
       options: {
         threadId: thread.id,
@@ -4791,12 +4813,25 @@
     }, function () {
       return isLiveThread(thread) && !thread.closeStarted && thread.ptyLifecycleToken === ptyLifecycleToken;
     }).then(function (ptyStartResult) {
+      var generation = ptyStartResult && Number.isSafeInteger(ptyStartResult.generation) &&
+        ptyStartResult.generation > 0 ? ptyStartResult.generation : null;
+      if (thread.pendingAttach !== attachment) {
+        // Project rollback may already have restored this object with a new client.
+        if (generation === null) return false;
+        return stopThreadPty({ id: thread.id, ptyGeneration: generation }).then(function () { return false; });
+      }
+      thread.pendingAttach = null;
       thread.startInFlight = false;
-      thread.ptyGeneration = ptyStartResult && Number.isSafeInteger(ptyStartResult.generation) &&
-        ptyStartResult.generation > 0
-        ? ptyStartResult.generation
-        : null;
-      if (!isLiveThread(thread)) return stopThreadPty(thread).then(function () { return false; });
+      thread.ptyGeneration = generation;
+      var earlyExit = attachment.exit && attachment.exit.generation === generation
+        ? attachment.exit : null;
+      if (!isLiveThread(thread)) {
+        thread.replacingClient = true;
+        thread.exitDuringClose = earlyExit;
+        return stopThreadPty(thread).then(function () { return false; });
+      }
+      thread.replacingClient = false;
+      if (earlyExit) return handlePtyExit(earlyExit).then(function () { return false; });
       if (thread.exitDuringStart) {
         thread.exitDuringStart = false;
         thread.ptyGeneration = null;
@@ -4821,6 +4856,9 @@
       if (state.activeThreadId === thread.id) setProjectStatus(findProject(thread.projectId), "ok");
       return true;
     }).catch(function (error) {
+      if (thread.pendingAttach !== attachment) return false;
+      thread.pendingAttach = null;
+      thread.exitDuringClose = null;
       thread.startInFlight = false;
       thread.ptyGeneration = null;
       if (terminalController &&
@@ -4912,6 +4950,22 @@
       }
       if (typeof noteStatusActivity === "function") noteStatusActivity();
       if (!isPersistentThread(thread)) return await spawnPty(thread);
+      if (thread.sessionDiscoveryPending) {
+        var sessionIds;
+        try {
+          sessionIds = await invoke("native_session_list");
+        } catch (error) {
+          if (isLiveThread(thread) && !thread.closeStarted) {
+            setStatus("Could not check terminal sessions. Choose Retry to check again.", "error");
+          }
+          return false;
+        }
+        if (thread.cancelDiscoveryRetry || !isLiveThread(thread) || thread.closeStarted) return false;
+        var owner = findProject(thread.projectId);
+        if (!owner || owner.closing) return false;
+        thread.persistentLive = sessionIds.indexOf(thread.id) !== -1;
+        thread.sessionDiscoveryPending = false;
+      }
       if (thread.persistentLive) return await attachThreadClientAndResolveRecovery(thread);
       try {
         await createNativeSessionForThread(thread);
@@ -4933,7 +4987,10 @@
       }
       return await attachThreadClientAndResolveRecovery(thread);
     } finally {
-      if (thread.retryInFlight === retryInFlight) thread.retryInFlight = null;
+      if (thread.retryInFlight === retryInFlight) {
+        thread.retryInFlight = null;
+        thread.cancelDiscoveryRetry = false;
+      }
       finishRetry();
     }
   }
@@ -7429,6 +7486,8 @@
       if (!thread || thread.closeStarted) return false;
     }
     if (protectCovenRecovery && thread.retryInFlight) {
+      // Stop wins over a discovery reply. Still drain any creation already sent.
+      if (thread.sessionDiscoveryPending) thread.cancelDiscoveryRetry = true;
       await thread.retryInFlight;
       thread = findThread(id);
       if (!thread || thread.closeStarted) return false;
@@ -7494,6 +7553,12 @@
         return false;
       }
     }
+    // Close is committed. A failed project save may restore the same object,
+    // but no client or discovery operation from before Stop belongs to it.
+    thread.ptyLifecycleToken = (thread.ptyLifecycleToken || 0) + 1;
+    thread.pendingAttach = null;
+    thread.exitDuringClose = null;
+    thread.sessionDiscoveryPending = false;
     if (thread.ptyIoQueue) {
       thread.ptyIoQueue.closed = true;
     }
@@ -11131,6 +11196,7 @@
         );
       }
       var restoredThreads = state.threads.slice();
+      var terminalsToRemount = [];
       threadSnapshot.forEach(function (entry) {
         if (restoredThreads.some(function (thread) {
           return thread.id === entry.thread.id;
@@ -11140,6 +11206,10 @@
         var thread = entry.thread;
         thread.closeStarted = false;
         thread.closing = false;
+        thread.startInFlight = false;
+        thread.exitDuringStart = false;
+        thread.stopRequested = false;
+        thread.replacingClient = true;
         thread.persistentLive = false;
         thread.spawning = false;
         thread.status = thread.launch &&
@@ -11149,6 +11219,9 @@
           : "exited";
         thread.sidebarStatusKey = thread.status === "failed" ? "error" : "done";
         thread.finishedAt = Date.now();
+        if (thread.pane && thread.kind !== "web" && thread.kind !== "git") {
+          terminalsToRemount.push(thread);
+        }
         thread.term = null;
         thread.host = null;
         thread.pane = null;
@@ -11226,6 +11299,9 @@
       project.lastActiveThreadId = lastActiveThreadIdSnapshot;
       project.closing = false;
       if (project.root) closingNativeProjectRoots.delete(project.root);
+      // Exited sessions have no sidebar row. Restore their pane and Retry
+      // menu after the layout, without starting a new client or shell.
+      terminalsToRemount.forEach(function (thread) { mountTerminal(thread); });
       renderPaneWorkspace({ preserveTerminalFocus: false });
       var restoredActiveFile = state.activeProjectId === id
         ? state.openFiles.find(function (file) {
@@ -17134,7 +17210,13 @@
     var reconciled = PsycheWorkspace.reconcileSessions(saved.sessions || [], liveSessionIds || []);
     var restored = reconciled.sessions.map(function (descriptor) {
       var project = findProject(descriptor.projectId);
-      return project ? restoredSessionThread(descriptor, project) : null;
+      if (!project) return null;
+      var thread = restoredSessionThread(descriptor, project);
+      if (liveSessionIds === null && isPersistentThread(thread)) {
+        thread.sessionDiscoveryPending = true;
+        thread.status = "failed";
+      }
+      return thread;
     }).filter(Boolean);
     state.threads = restored;
     var restoredIds = new Set(restored.map(function (thread) { return thread.id; }));
@@ -17987,6 +18069,8 @@
       try {
         liveSessionIds = await invoke("native_session_list");
       } catch (error) {
+        // A failed lookup cannot establish that the stored sessions ended.
+        liveSessionIds = null;
         setStatus("native session discovery failed: " + String(error), "error");
       }
     }
