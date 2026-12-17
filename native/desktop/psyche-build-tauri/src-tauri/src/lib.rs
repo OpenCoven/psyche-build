@@ -7427,7 +7427,7 @@ pub(crate) mod workspace_panel_tests {
     }
 
     // Serializes tests that use the process-wide attach-client registry.
-    pub(super) static ATTACH_CLIENT_TEST: Mutex<()> = parking_lot::const_mutex(());
+    pub(super) static ATTACH_CLIENT_TEST: Mutex<()> = Mutex::new(());
 
     #[test]
     fn a_new_main_document_releases_only_current_attach_clients() {
