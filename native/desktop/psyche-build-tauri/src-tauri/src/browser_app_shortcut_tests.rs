@@ -30,10 +30,6 @@ fn browser_app_shortcut_accepts_supported_mappings() {
         "browser:shortcut-terminal-pane"
     );
     assert_eq!(
-        resolve_browser_app_shortcut(label, "agent-pane").unwrap(),
-        "browser:shortcut-agent-pane"
-    );
-    assert_eq!(
         resolve_browser_app_shortcut(label, "composer").unwrap(),
         "browser:shortcut-composer"
     );
@@ -47,6 +43,8 @@ fn browser_app_shortcut_accepts_supported_mappings() {
 fn browser_app_shortcut_rejects_untrusted_callers_and_unknown_actions() {
     assert!(resolve_browser_app_shortcut("main", "terminal-pane").is_err());
     assert!(resolve_browser_app_shortcut("psyche-browser-project-1", "new-tab").is_err());
+    // New sessions are shells only, so a page's ⌘D is its own again.
+    assert!(resolve_browser_app_shortcut("psyche-browser-project-1", "agent-pane").is_err());
 }
 
 #[test]
