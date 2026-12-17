@@ -92,7 +92,7 @@ fn has_windows_verbatim_disk_prefix(encoded: &[u16]) -> bool {
         && encoded.get(6) == Some(&(b'\\' as u16))
 }
 
-fn git_subprocess_root(root: &Path) -> Cow<'_, Path> {
+pub(crate) fn git_subprocess_root(root: &Path) -> Cow<'_, Path> {
     #[cfg(windows)]
     {
         use std::os::windows::ffi::{OsStrExt, OsStringExt};

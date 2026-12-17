@@ -48,11 +48,9 @@ use parking_lot::{Condvar, Mutex};
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 use serde::{Deserialize, Serialize};
 use tauri::{
-    webview::{PageLoadEvent, WebviewBuilder},
+    webview::{NewWindowResponse, PageLoadEvent, WebviewBuilder},
     AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, State, Url, WebviewUrl,
 };
-#[cfg(desktop)]
-use tauri_plugin_dialog::DialogExt;
 #[cfg(target_os = "linux")]
 use webkit2gtk::{
     glib::{self, translate::ToGlibPtr},
@@ -68,6 +66,7 @@ mod acceptance;
 #[cfg(unix)]
 mod acceptance_paths;
 mod app;
+mod browser_document;
 mod browser_focus;
 mod control_provider;
 mod coven_sessions;
@@ -77,14 +76,15 @@ mod native_sessions;
 mod native_workspace;
 mod pane_metrics;
 mod platform;
+mod project_sources;
 mod pty_cwd;
 mod pty_launch;
 mod pty_lifecycle;
 mod pty_process;
 mod pty_reader;
-
 pub mod pty_transport;
 mod runtime_diagnostics;
+mod session_activity;
 mod support_bundle;
 #[cfg(unix)]
 mod support_store;
@@ -111,6 +111,11 @@ pub(crate) use git_control::verified_worktree_root;
 // The Git commands run off the main thread; see `git_control::commands`.
 use git_control::commands::{git_diff, git_log, git_status, git_worktrees};
 
+// Adding a project. `native_project_open` stays here with the authority it grants.
+use project_sources::{
+    folder_git, native_project_clone, native_project_clone_cancel, native_project_init,
+    native_project_location, FolderGit, ProjectSelection, ProjectSources,
+};
 use pty_cwd::{open_pty_cwd, OpenedPtyCwd};
 // `trusted_coven_executable_with` is re-exported rather than merely imported:
 // `coven_sessions` reaches it as `super::trusted_coven_executable_with`.
@@ -143,6 +148,11 @@ use pty_reader::{prepare_pty_reader, pump_pty_reader, PtyExitShutdown, PtyReader
 // import so the coupling is visible: nineteen inline tests reach into the
 // termination internals, and until they move alongside the code they test,
 // this module cannot narrow those four types.
+pub(crate) use browser_document::browser_adopt_document;
+use browser_document::{
+    adopt_browser_document, browser_view_url, forget_document, new_window_request,
+    note_document_committed, note_document_finished, BROWSER_DOCUMENT_UNAVAILABLE,
+};
 #[cfg(test)]
 use browser_focus::refresh_browser_focus_identity_document_url;
 use browser_focus::{
@@ -177,6 +187,7 @@ use pty_transport::{
 #[cfg(debug_assertions)]
 use runtime_diagnostics::{fixture_start_request, DiagnosticsFixture};
 use runtime_diagnostics::{runtime_diagnostics, runtime_process_metrics, RuntimeDiagnosticsState};
+use session_activity::native_session_activity;
 use update_check::{
     update_dismiss, update_set_checks_enabled, update_skip_version, update_status, UpdateCheck,
 };
@@ -620,45 +631,41 @@ fn canonical_project_path(root: String) -> Result<String, String> {
     canonical_project_root(&root).map(|path| path.to_string_lossy().to_string())
 }
 
-#[cfg(desktop)]
+/// Ask for a folder and open it. A folder without Git is not opened: it is
+/// reported back, and `native_project_init` opens it once Git is set up.
 #[tauri::command]
 async fn native_project_open(
     app: AppHandle,
     webview: tauri::Webview,
     authority: State<'_, NativeProjectAuthority>,
+    sources: State<'_, ProjectSources>,
     default_path: Option<String>,
     document: u64,
-) -> Result<Option<String>, String> {
+) -> Result<Option<ProjectSelection>, String> {
     ensure_trusted_project_caller(webview.label())?;
     // `document` is the page that asked. Refuse before showing a picker for a
     // page that is already gone, and again when the pick lands.
     if authority.main_document() != document {
         return Err(OPEN_DOCUMENT_REPLACED.to_string());
     }
-    let selected = tauri::async_runtime::spawn_blocking(move || {
-        let mut dialog = app.dialog().file().set_title("Open project");
-        let default_path = acceptance::profile()
-            .map(|profile| profile.root.join("projects").to_string_lossy().into_owned())
-            .or(default_path);
-        if let Some(default_path) = default_path {
-            let default_path = PathBuf::from(default_path);
-            if default_path.is_dir() {
-                dialog = dialog.set_directory(default_path);
-            }
-        }
-        dialog.blocking_pick_folder()
-    })
-    .await
-    .map_err(|error| format!("project picker failed: {error}"))?;
-    let Some(selected) = selected else {
+    let Some(selected) = project_sources::pick_folder(app, "Open project", default_path).await?
+    else {
         return Ok(None);
     };
-    let selected = selected
-        .into_path()
-        .map_err(|error| format!("project picker returned an unavailable path: {error}"))?;
-    authority
-        .authorize_native_open_for(&selected, document)
-        .map(Some)
+    let authority = authority.inner().clone();
+    let sources = sources.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = canonical_project_root(&selected.to_string_lossy())?;
+        if let FolderGit::Missing { holds_projects } = folder_git(&root)? {
+            sources.hold_folder(root.clone(), document);
+            return Ok(Some(ProjectSelection::needs_git(&root, holds_projects)));
+        }
+        authority
+            .authorize_native_open_for(&selected, document)
+            .map(|root| Some(ProjectSelection::opened(root)))
+    })
+    .await
+    .map_err(|error| format!("opening the project stopped: {error}"))?
 }
 
 #[tauri::command]
@@ -688,19 +695,6 @@ async fn native_project_reconcile(
     })
     .await
     .map_err(|error| format!("startup project authority reconciliation failed: {error}"))?
-}
-
-#[cfg(mobile)]
-#[tauri::command]
-async fn native_project_open(
-    _app: AppHandle,
-    webview: tauri::Webview,
-    _authority: State<'_, NativeProjectAuthority>,
-    _default_path: Option<String>,
-    _document: u64,
-) -> Result<Option<String>, String> {
-    ensure_trusted_project_caller(webview.label())?;
-    Err("native project selection is unavailable on this platform".to_string())
 }
 
 #[tauri::command]
@@ -752,6 +746,9 @@ struct BrowserNavigationWaiter {
     requested_url: String,
     native_view: Option<usize>,
     navigation_identity: Option<u64>,
+    /// The requested document has arrived (macOS): whatever the view shows
+    /// from then on came from it.
+    committed: bool,
     completion: Option<tokio::sync::oneshot::Sender<Result<BrowserNavigationResult, String>>>,
 }
 
@@ -1005,6 +1002,21 @@ fn retire_browser_authority_for_page_load(label: &str, current_url: &str) -> boo
     true
 }
 
+/// The address of the document an authority would apply to. A view with no
+/// document has nothing an authority could apply to, so any it held is retired.
+fn live_browser_document_url(webview: &tauri::Webview, label: &str) -> Result<Url, String> {
+    browser_view_url(webview).map_err(|error| {
+        if let Some(identity) = browser_focus_identity(label) {
+            retire_matching_browser_focus_identity(label, &identity);
+        }
+        if error == BROWSER_DOCUMENT_UNAVAILABLE {
+            error
+        } else {
+            format!("{BROWSER_DOCUMENT_UNAVAILABLE}: {error}")
+        }
+    })
+}
+
 fn ensure_live_browser_document_authority(
     label: &str,
     current_url: &str,
@@ -1127,6 +1139,99 @@ fn browser_navigation_key_for_native_identity(
         })
 }
 
+/// A document the requested one led to (a redirect by the page itself) arrived in
+/// the same view. Only possible once the requested document has committed: each
+/// navigation the app starts gets a view of its own.
+#[cfg(any(target_os = "macos", test))]
+fn browser_navigation_key_for_committed_successor(
+    native_view: usize,
+    navigation_identity: u64,
+) -> Option<BrowserNavigationKey> {
+    BROWSER_NAVIGATION_WAITERS
+        .lock()
+        .iter()
+        .find_map(|(label, waiter)| {
+            let requested = waiter.navigation_identity?;
+            (waiter.native_view == Some(native_view)
+                && waiter.committed
+                && requested != navigation_identity)
+                .then(|| BrowserNavigationKey {
+                    label: label.clone(),
+                    generation: waiter.generation,
+                    token: waiter.token.clone(),
+                    native_view,
+                    navigation_identity: requested,
+                })
+        })
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn mark_browser_navigation_committed(native_view: usize, navigation_identity: u64) -> bool {
+    BROWSER_NAVIGATION_WAITERS
+        .lock()
+        .values_mut()
+        .find(|waiter| {
+            waiter.native_view == Some(native_view)
+                && waiter.navigation_identity == Some(navigation_identity)
+        })
+        .map(|waiter| waiter.committed = true)
+        .is_some()
+}
+
+/// Settles a navigation that failed in a view. Returns whether the page should
+/// be told: a link it followed could not be opened, and it stays where it was.
+#[cfg(any(target_os = "macos", test))]
+fn settle_failed_browser_navigation(
+    native_view: usize,
+    navigation_identity: u64,
+    provisional: bool,
+    cancelled: bool,
+    message: &str,
+    current_url: &str,
+) -> bool {
+    if let Some(key) = browser_navigation_key_for_native_identity(native_view, navigation_identity)
+    {
+        let result = if provisional {
+            Err(if cancelled {
+                "browser navigation was cancelled".to_string()
+            } else {
+                message.to_string()
+            })
+        } else if cancelled {
+            // Another document took its place, and that one settles it.
+            return false;
+        } else {
+            // The page broke off partway: it shows what arrived.
+            Ok(current_url.to_string())
+        };
+        resolve_browser_navigation(
+            &key.label,
+            key.generation,
+            &key.token,
+            key.native_view,
+            key.navigation_identity,
+            result,
+        );
+        return false;
+    }
+    if cancelled {
+        return false;
+    }
+    if let Some(key) =
+        browser_navigation_key_for_committed_successor(native_view, navigation_identity)
+    {
+        resolve_browser_navigation(
+            &key.label,
+            key.generation,
+            &key.token,
+            key.native_view,
+            key.navigation_identity,
+            Ok(current_url.to_string()),
+        );
+    }
+    provisional
+}
+
 fn take_browser_navigation_waiter(
     label: &str,
     generation: u64,
@@ -1232,6 +1337,9 @@ unsafe extern "C-unwind" fn browser_did_finish_navigation(
         .map(|url| url.to_string())
         .unwrap_or_default();
     if let Some(key) = browser_navigation_key_for_native_identity(native_view, navigation_identity)
+        .or_else(|| {
+            browser_navigation_key_for_committed_successor(native_view, navigation_identity)
+        })
     {
         resolve_browser_navigation(
             &key.label,
@@ -1245,12 +1353,124 @@ unsafe extern "C-unwind" fn browser_did_finish_navigation(
 }
 
 #[cfg(target_os = "macos")]
+static ORIGINAL_BROWSER_DID_COMMIT_NAVIGATION: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+#[cfg(target_os = "macos")]
+static ORIGINAL_BROWSER_DID_FAIL_NAVIGATION: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+#[cfg(target_os = "macos")]
+static ORIGINAL_BROWSER_DID_FAIL_PROVISIONAL_NAVIGATION: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+#[cfg(target_os = "macos")]
+static BROWSER_NAVIGATION_HOOKS_INSTALLED: AtomicBool = AtomicBool::new(false);
+#[cfg(target_os = "macos")]
+type BrowserCommitHook =
+    unsafe extern "C-unwind" fn(&AnyObject, Sel, &WKWebView, *const WKNavigation);
+#[cfg(target_os = "macos")]
+type BrowserFailureHook =
+    unsafe extern "C-unwind" fn(&AnyObject, Sel, &WKWebView, *const WKNavigation, *const NSError);
+
+#[cfg(target_os = "macos")]
+unsafe extern "C-unwind" fn browser_did_commit_navigation(
+    delegate: &AnyObject,
+    selector: Sel,
+    webview: &WKWebView,
+    navigation: *const WKNavigation,
+) {
+    let original = ORIGINAL_BROWSER_DID_COMMIT_NAVIGATION.load(Ordering::Acquire);
+    if original != 0 {
+        let original: BrowserCommitHook = unsafe { std::mem::transmute(original) };
+        unsafe { original(delegate, selector, webview, navigation) };
+    }
+    mark_browser_navigation_committed(webview as *const WKWebView as usize, navigation as u64);
+}
+
+#[cfg(target_os = "macos")]
+unsafe extern "C-unwind" fn browser_did_fail_navigation(
+    delegate: &AnyObject,
+    selector: Sel,
+    webview: &WKWebView,
+    navigation: *const WKNavigation,
+    error: *const NSError,
+) {
+    let provisional = selector == sel!(webView:didFailProvisionalNavigation:withError:);
+    let original = if provisional {
+        ORIGINAL_BROWSER_DID_FAIL_PROVISIONAL_NAVIGATION.load(Ordering::Acquire)
+    } else {
+        ORIGINAL_BROWSER_DID_FAIL_NAVIGATION.load(Ordering::Acquire)
+    };
+    if original != 0 {
+        let original: BrowserFailureHook = unsafe { std::mem::transmute(original) };
+        unsafe { original(delegate, selector, webview, navigation, error) };
+    }
+    let (domain, code, description) = match unsafe { error.as_ref() } {
+        Some(error) => (
+            error.domain().to_string(),
+            error.code(),
+            error.localizedDescription().to_string(),
+        ),
+        None => (String::new(), 0, String::new()),
+    };
+    let cancelled = domain == "NSURLErrorDomain" && code == -999;
+    let message = browser_document::load_failure_message(&domain, code, &description);
+    let current_url = unsafe { webview.URL() }
+        .and_then(|url| url.absoluteString())
+        .map(|url| url.to_string())
+        .unwrap_or_default();
+    let native_view = webview as *const WKWebView as usize;
+    if settle_failed_browser_navigation(
+        native_view,
+        navigation as u64,
+        provisional,
+        cancelled,
+        &message,
+        &current_url,
+    ) {
+        browser_focus::emit_browser_native_load_failure(native_view, &message);
+    }
+}
+
+/// Replaces a delegate method, or adds it when the delegate has none.
+#[cfg(target_os = "macos")]
+unsafe fn hook_browser_navigation_method(
+    class: &objc2::runtime::AnyClass,
+    selector: Sel,
+    replacement: Imp,
+    original: &std::sync::atomic::AtomicUsize,
+) -> Result<(), String> {
+    if let Some(method) = class.instance_method(selector) {
+        original.store(method.implementation() as usize, Ordering::Release);
+        unsafe { method.set_implementation(replacement) };
+        return Ok(());
+    }
+    let added = unsafe {
+        objc2::ffi::class_addMethod(
+            class as *const objc2::runtime::AnyClass as *mut objc2::runtime::AnyClass,
+            selector,
+            replacement,
+            c"v@:@@@".as_ptr(),
+        )
+    };
+    if added.as_bool() {
+        Ok(())
+    } else {
+        Err("browser navigation delegate hook could not be added".to_string())
+    }
+}
+
+#[cfg(target_os = "macos")]
 fn install_browser_navigation_identity_hook(delegate: &AnyObject) -> Result<(), String> {
     let _install_guard = BROWSER_NAVIGATION_HOOK_LOCK.lock();
-    if ORIGINAL_BROWSER_DID_FINISH_NAVIGATION.load(Ordering::Acquire) != 0 {
+    if BROWSER_NAVIGATION_HOOKS_INSTALLED.load(Ordering::Acquire) {
         return Ok(());
     }
     let class = delegate.class();
+    if class
+        .instance_method(sel!(webView:didCommitNavigation:))
+        .is_none()
+    {
+        return Err("browser navigation delegate commit hook is unavailable".to_string());
+    }
     let method = class
         .instance_method(sel!(webView:didFinishNavigation:))
         .ok_or_else(|| "browser navigation delegate finish hook is unavailable".to_string())?;
@@ -1260,6 +1480,30 @@ fn install_browser_navigation_identity_hook(delegate: &AnyObject) -> Result<(), 
     let original = method.implementation() as usize;
     ORIGINAL_BROWSER_DID_FINISH_NAVIGATION.store(original, Ordering::Release);
     unsafe { method.set_implementation(replacement) };
+
+    let commit: BrowserCommitHook = browser_did_commit_navigation;
+    let failure: BrowserFailureHook = browser_did_fail_navigation;
+    unsafe {
+        hook_browser_navigation_method(
+            class,
+            sel!(webView:didCommitNavigation:),
+            std::mem::transmute::<BrowserCommitHook, Imp>(commit),
+            &ORIGINAL_BROWSER_DID_COMMIT_NAVIGATION,
+        )?;
+        hook_browser_navigation_method(
+            class,
+            sel!(webView:didFailProvisionalNavigation:withError:),
+            std::mem::transmute::<BrowserFailureHook, Imp>(failure),
+            &ORIGINAL_BROWSER_DID_FAIL_PROVISIONAL_NAVIGATION,
+        )?;
+        hook_browser_navigation_method(
+            class,
+            sel!(webView:didFailNavigation:withError:),
+            std::mem::transmute::<BrowserFailureHook, Imp>(failure),
+            &ORIGINAL_BROWSER_DID_FAIL_NAVIGATION,
+        )?;
+    }
+    BROWSER_NAVIGATION_HOOKS_INSTALLED.store(true, Ordering::Release);
     Ok(())
 }
 
@@ -2266,10 +2510,7 @@ fn browser_report_title(webview: tauri::Webview, title: String) -> Result<(), St
     if title.is_empty() || title.len() > 4096 {
         return Err("browser title is invalid".to_string());
     }
-    let url = webview
-        .url()
-        .map_err(|error| error.to_string())?
-        .to_string();
+    let url = browser_view_url(&webview)?.to_string();
     let identity = browser_title_identity(webview.label())
         .ok_or_else(|| "browser title has no live native navigation identity".to_string())?;
     webview
@@ -2341,11 +2582,13 @@ fn ensure_browser(
         .install(label, initial_secret.clone());
     let browser_label = label.to_string();
     let app_for_load = app.clone();
+    let window_label = label.to_string();
+    let app_for_window = app.clone();
     let builder = WebviewBuilder::new(label, WebviewUrl::External(initial_url))
         .initialization_script(shortcut_script)
         .initialization_script(title_script)
         .initialization_script(automation_source)
-        .on_page_load(move |_webview, payload| {
+        .on_page_load(move |page_webview, payload| {
             if matches!(payload.event(), PageLoadEvent::Started) {
                 app_for_load
                     .state::<BrowserShortcutAuthorizations>()
@@ -2354,6 +2597,11 @@ fn ensure_browser(
                     .state::<BrowserAutomationAuthorizations>()
                     .remove(&browser_label);
                 retire_browser_authority_for_page_load(&browser_label, payload.url().as_str());
+                note_document_committed(&browser_label, payload.url().as_str());
+            } else {
+                note_document_finished(&browser_label, payload.url().as_str());
+                // A title reported before the document had an authority was refused.
+                let _ = page_webview.eval(browser_title_initialization_script());
             }
             let phase = match payload.event() {
                 PageLoadEvent::Started => "started",
@@ -2371,6 +2619,14 @@ fn ensure_browser(
                     navigation_token,
                 },
             );
+        })
+        .on_new_window(move |url, _features| {
+            // A link with target="_blank", or window.open: the pane opens web
+            // pages as tabs, and no window of the page's own.
+            if let Some(request) = new_window_request(&window_label, &url) {
+                let _ = app_for_window.emit_to("main", "browser:new-window", request);
+            }
+            NewWindowResponse::Deny
         });
 
     let builder = if let Some(profile) = acceptance::profile() {
@@ -2533,10 +2789,12 @@ fn retire_browser_webview_for_navigation(app: &AppHandle, label: &str) -> Result
                 detach_browser_navigation_callbacks(&webview, label);
                 detach_browser_native_focus_callback(&webview);
                 retire_browser_focus_label(label);
+                forget_document(label);
             },
         )?;
     } else {
         retire_browser_focus_label(label);
+        forget_document(label);
     }
     app.state::<BrowserShortcutAuthorizations>().remove(label);
     app.state::<BrowserAutomationAuthorizations>().remove(label);
@@ -2564,6 +2822,7 @@ async fn start_browser_navigation(
                     .ok_or_else(|| "browser navigation delegate is unavailable".to_string())?;
                 let delegate_object = &*((&*delegate) as *const _ as *const AnyObject);
                 install_browser_navigation_identity_hook(delegate_object)?;
+                wk_webview.setNavigationDelegate(Some(&delegate));
                 let url_string = NSString::from_str(&url);
                 let native_url = NSURL::URLWithString(&url_string)
                     .ok_or_else(|| "browser navigation URL is invalid".to_string())?;
@@ -3120,6 +3379,7 @@ async fn browser_navigate(
                 requested_url: url.clone(),
                 native_view: None,
                 navigation_identity: None,
+                committed: false,
                 completion: Some(completion),
             },
         );
@@ -3157,8 +3417,15 @@ async fn browser_navigate(
     }
     match tokio::time::timeout(std::time::Duration::from_secs(30), receiver).await {
         Ok(Ok(Ok(result))) => {
-            let live_focus_identity = browser_focus_identity(&label)
-                .ok_or_else(|| "browser focus identity is unavailable".to_string())?;
+            let Some(live_focus_identity) = browser_focus_identity(&label) else {
+                // The page went on to another document as soon as it arrived (a
+                // redirect of its own), which retired the authority just installed.
+                return adopt_browser_document(&webview, &label, generation, &navigation_token)
+                    .await
+                    .map(|document| BrowserNavigationResult {
+                        terminal_url: document.url,
+                    });
+            };
             if live_focus_identity.generation != generation
                 || live_focus_identity.navigation_token != navigation_token
             {
@@ -3174,6 +3441,26 @@ async fn browser_navigate(
         }
         Ok(Err(_)) => Err("browser navigation was cancelled".to_string()),
         Err(_) => {
+            // A page still loading after this long has arrived all the same.
+            let committed = {
+                let mut waiters = BROWSER_NAVIGATION_WAITERS.lock();
+                let committed = waiters
+                    .get(&label)
+                    .is_some_and(|waiter| waiter.token == navigation_token && waiter.committed);
+                if committed {
+                    waiters.remove(&label);
+                }
+                committed
+            };
+            if committed {
+                if let Ok(document) =
+                    adopt_browser_document(&webview, &label, generation, &navigation_token).await
+                {
+                    return Ok(BrowserNavigationResult {
+                        terminal_url: document.url,
+                    });
+                }
+            }
             let _ = retire_browser_webview_for_navigation(&app, &label);
             Err("browser navigation timed out".to_string())
         }
@@ -3244,11 +3531,13 @@ fn destroy_browser_webview(app: &AppHandle, label: Option<String>) -> Result<(),
                 detach_browser_navigation_callbacks(&webview, &label);
                 detach_browser_native_focus_callback(&webview);
                 retire_browser_focus_label(&label);
+                forget_document(&label);
             },
         )?;
     } else {
         BROWSER_NAVIGATION_WAITERS.lock().remove(&label);
         retire_browser_focus_label(&label);
+        forget_document(&label);
     }
     app.state::<BrowserShortcutAuthorizations>().remove(&label);
     app.state::<BrowserAutomationAuthorizations>()
@@ -3313,7 +3602,7 @@ fn browser_current_url(
     let browser = app
         .get_webview(&label)
         .ok_or_else(|| "browser webview missing".to_string())?;
-    let url = browser.url().map_err(|error| error.to_string())?;
+    let url = browser_view_url(&browser)?;
     match url.scheme() {
         "http" | "https" | "about" => Ok(url.to_string()),
         _ => Err("browser document URL is unsupported".to_string()),
@@ -3345,7 +3634,7 @@ fn browser_eval(
     ensure_trusted_browser_caller(webview.label())?;
     let label = safe_browser_label(label);
     if let Some(webview) = app.get_webview(&label) {
-        let current_url = webview.url().map_err(|error| error.to_string())?;
+        let current_url = live_browser_document_url(&webview, &label)?;
         ensure_live_browser_document_authority(&label, current_url.as_str())?;
         if let Some(correlation) = automation_receipt {
             let authorizations = app.state::<BrowserAutomationAuthorizations>();
@@ -3495,8 +3784,7 @@ async fn browser_script(
     let browser = app
         .get_webview(&label)
         .ok_or_else(|| "target_unavailable".to_string())?;
-    let before_url = browser
-        .url()
+    let before_url = live_browser_document_url(&browser, &label)
         .map_err(|_| "target_unavailable".to_string())?;
     ensure_live_browser_document_authority(&label, before_url.as_str())
         .map_err(|_| "target_unavailable".to_string())?;
@@ -3522,7 +3810,7 @@ async fn browser_script(
         browser_script_execution_world_name().to_string(),
     )
     .await;
-    let after_url = browser.url().map_err(|_| "effect_unknown".to_string())?;
+    let after_url = browser_view_url(&browser).map_err(|_| "effect_unknown".to_string())?;
     if after_url != before_url {
         return Err("effect_unknown".to_string());
     }
@@ -3614,7 +3902,7 @@ async fn browser_snapshot(
     let webview = app
         .get_webview(&label)
         .ok_or_else(|| "browser webview missing".to_string())?;
-    let current_url = webview.url().map_err(|error| error.to_string())?;
+    let current_url = live_browser_document_url(&webview, &label)?;
     #[cfg(target_os = "macos")]
     let document_authority = ensure_live_browser_document_authority(&label, current_url.as_str())?;
     #[cfg(not(target_os = "macos"))]
@@ -3686,7 +3974,7 @@ async fn browser_snapshot(
             .await
             .map_err(|_| "browser snapshot timed out".to_string())?
             .map_err(|_| "browser snapshot callback was dropped".to_string())??;
-        let observed_url = webview.url().map_err(|error| error.to_string())?;
+        let observed_url = browser_view_url(&webview)?;
         let observed_identity =
             ensure_live_browser_document_authority(&label, observed_url.as_str()).ok();
         if !browser_document_authority_unchanged(

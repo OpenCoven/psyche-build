@@ -1202,6 +1202,7 @@ describe('Tauri native browser lifecycle', () => {
       'browser_destroy',
       'browser_destroy_many',
       'browser_current_url',
+      'browser_adopt_document',
       'browser_reload',
     ]    );
 

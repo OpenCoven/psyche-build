@@ -219,7 +219,7 @@ describe('Tauri browser control provider contract', () => {
 
   it('reads the current embedded document URL through a trusted native command', () => {
     expect(lib).toMatch(
-      /fn browser_current_url\([\s\S]{0,500}ensure_trusted_browser_caller\(webview\.label\(\)\)\?;[\s\S]{0,500}get_webview\(&label\)[\s\S]{0,300}\.url\(\)/,
+      /fn browser_current_url\([\s\S]{0,500}ensure_trusted_browser_caller\(webview\.label\(\)\)\?;[\s\S]{0,500}get_webview\(&label\)[\s\S]{0,300}browser_view_url\(&browser\)/,
     );
     expect(lib).toMatch(
       /generate_handler!\[[\s\S]*browser_current_url/,

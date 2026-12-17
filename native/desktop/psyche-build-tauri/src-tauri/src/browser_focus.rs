@@ -9,11 +9,16 @@ use tauri::{webview::PlatformWebview, AppHandle, Emitter, Manager, Webview};
 #[cfg(target_os = "macos")]
 use objc2::rc::Retained;
 #[cfg(target_os = "macos")]
-use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly};
+use objc2::runtime::AnyObject;
+#[cfg(target_os = "macos")]
+use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly, Message};
 #[cfg(target_os = "macos")]
 use objc2_app_kit::NSClickGestureRecognizer;
 #[cfg(target_os = "macos")]
-use objc2_foundation::{NSObject, NSObjectProtocol};
+use objc2_foundation::{
+    NSKeyValueObservingOptions, NSObject, NSObjectNSKeyValueObserverRegistration, NSObjectProtocol,
+    NSString,
+};
 #[cfg(target_os = "macos")]
 use objc2_web_kit::WKWebView;
 
@@ -199,7 +204,7 @@ fn dispatch_browser_native_focus<E>(
         })
 }
 
-#[cfg(any(target_os = "windows", test))]
+#[cfg(any(target_os = "windows", target_os = "macos", test))]
 fn dispatch_browser_native_route<E>(
     native_view: usize,
     registration_id: u64,
@@ -212,8 +217,66 @@ fn dispatch_browser_native_route<E>(
         registration_id,
         current_url,
         current_title,
-        dispatch,
+        |payload| {
+            crate::browser_document::note_document_route(&payload.label, &payload.url);
+            dispatch(payload)
+        },
     )
+}
+
+/// The label a registered native view belongs to.
+fn registered_browser_label(native_view: usize, registration_id: Option<u64>) -> Option<String> {
+    BROWSER_NATIVE_FOCUS_VIEWS
+        .lock()
+        .get(&native_view)
+        .filter(|registration| {
+            registration_id.is_none_or(|expected| registration.registration_id == expected)
+        })
+        .map(|registration| registration.label.clone())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct BrowserActivityPayload {
+    pub(crate) label: String,
+    pub(crate) loading: bool,
+}
+
+/// The view started or stopped loading: a link was followed, or a page arrived.
+#[cfg(target_os = "macos")]
+fn emit_browser_native_activity(native_view: usize, registration_id: u64, loading: bool) -> bool {
+    let (Some(app), Some(label)) = (
+        BROWSER_NATIVE_FOCUS_APP.get(),
+        registered_browser_label(native_view, Some(registration_id)),
+    ) else {
+        return false;
+    };
+    app.emit_to(
+        "main",
+        "browser:activity",
+        BrowserActivityPayload { label, loading },
+    )
+    .is_ok()
+}
+
+/// A link the page followed could not be opened; the page stays where it was.
+#[cfg(target_os = "macos")]
+pub(crate) fn emit_browser_native_load_failure(native_view: usize, message: &str) -> bool {
+    let (Some(app), Some(label)) = (
+        BROWSER_NATIVE_FOCUS_APP.get(),
+        registered_browser_label(native_view, None),
+    ) else {
+        return false;
+    };
+    app.emit_to(
+        "main",
+        "browser:load-failed",
+        crate::browser_document::BrowserLoadFailure {
+            label,
+            message: message.to_string(),
+        },
+    )
+    .is_ok()
 }
 
 fn emit_browser_native_focus(
@@ -234,7 +297,7 @@ fn emit_browser_native_focus(
     )
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 fn emit_browser_native_route(
     native_view: usize,
     registration_id: u64,
@@ -244,7 +307,7 @@ fn emit_browser_native_route(
     let Some(app) = BROWSER_NATIVE_FOCUS_APP.get() else {
         return false;
     };
-    dispatch_browser_native_focus(
+    dispatch_browser_native_route(
         native_view,
         registration_id,
         current_url,
@@ -351,6 +414,105 @@ define_class!(
 );
 
 #[cfg(target_os = "macos")]
+struct BrowserDocumentObserverIvars {
+    webview: Retained<WKWebView>,
+    native_view: usize,
+    registration_id: u64,
+}
+
+// Watches a view's address, title and loading state. A page on its way announces
+// itself through page-load events, so a new address or title counts only once
+// the view has settled: then the page moved within itself, as single-page apps do.
+#[cfg(target_os = "macos")]
+define_class!(
+    #[unsafe(super = NSObject)]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = BrowserDocumentObserverIvars]
+    struct BrowserDocumentObserver;
+
+    unsafe impl NSObjectProtocol for BrowserDocumentObserver {}
+
+    impl BrowserDocumentObserver {
+        #[unsafe(method(observeValueForKeyPath:ofObject:change:context:))]
+        fn observe_value(
+            &self,
+            key_path: Option<&NSString>,
+            _object: Option<&AnyObject>,
+            _change: Option<&AnyObject>,
+            _context: *mut std::ffi::c_void,
+        ) {
+            let ivars = self.ivars();
+            let loading = unsafe { ivars.webview.isLoading() };
+            match key_path.map(|key| key.to_string()).as_deref() {
+                Some("loading") => {
+                    emit_browser_native_activity(ivars.native_view, ivars.registration_id, loading);
+                }
+                Some("URL" | "title") if !loading => {
+                    let current_url = unsafe { ivars.webview.URL() }
+                        .and_then(|url| url.absoluteString())
+                        .map(|url| url.to_string())
+                        .unwrap_or_default();
+                    let current_title = unsafe { ivars.webview.title() }
+                        .map(|title| title.to_string())
+                        .unwrap_or_default();
+                    emit_browser_native_route(
+                        ivars.native_view,
+                        ivars.registration_id,
+                        &current_url,
+                        &current_title,
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+);
+
+#[cfg(target_os = "macos")]
+const BROWSER_OBSERVED_KEY_PATHS: [&str; 3] = ["URL", "title", "loading"];
+
+#[cfg(target_os = "macos")]
+impl BrowserDocumentObserver {
+    fn new(
+        mtm: MainThreadMarker,
+        webview: Retained<WKWebView>,
+        native_view: usize,
+        registration_id: u64,
+    ) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(BrowserDocumentObserverIvars {
+            webview,
+            native_view,
+            registration_id,
+        });
+        let observer: Retained<Self> = unsafe { msg_send![super(this), init] };
+        for key_path in BROWSER_OBSERVED_KEY_PATHS {
+            unsafe {
+                observer
+                    .ivars()
+                    .webview
+                    .addObserver_forKeyPath_options_context(
+                        &observer,
+                        &NSString::from_str(key_path),
+                        NSKeyValueObservingOptions::New,
+                        std::ptr::null_mut(),
+                    );
+            }
+        }
+        observer
+    }
+
+    fn stop(&self) {
+        for key_path in BROWSER_OBSERVED_KEY_PATHS {
+            unsafe {
+                self.ivars()
+                    .webview
+                    .removeObserver_forKeyPath(self, &NSString::from_str(key_path));
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
 impl BrowserFocusGestureTarget {
     fn new(mtm: MainThreadMarker, native_view: usize, registration_id: u64) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(BrowserFocusGestureTargetIvars {
@@ -362,12 +524,27 @@ impl BrowserFocusGestureTarget {
 }
 
 #[cfg(target_os = "macos")]
+struct BrowserMacosCallbacks {
+    registration_id: u64,
+    webview: Retained<WKWebView>,
+    _target: Retained<BrowserFocusGestureTarget>,
+    recognizer: Retained<NSClickGestureRecognizer>,
+    observer: Retained<BrowserDocumentObserver>,
+}
+
+#[cfg(target_os = "macos")]
+impl BrowserMacosCallbacks {
+    fn detach(self) {
+        self.webview.removeGestureRecognizer(&self.recognizer);
+        self.observer.stop();
+    }
+}
+
+#[cfg(target_os = "macos")]
 std::thread_local! {
     static BROWSER_MACOS_FOCUS_TARGETS:
-        std::cell::RefCell<HashMap<usize, (
-            Retained<BrowserFocusGestureTarget>,
-            Retained<NSClickGestureRecognizer>,
-        )>> = std::cell::RefCell::new(HashMap::new());
+        std::cell::RefCell<HashMap<usize, BrowserMacosCallbacks>> =
+            std::cell::RefCell::new(HashMap::new());
 }
 
 #[cfg(target_os = "macos")]
@@ -391,14 +568,20 @@ fn install_platform_browser_focus_callback(
     };
     recognizer.setDelaysPrimaryMouseButtonEvents(false);
     webview.addGestureRecognizer(&recognizer);
-    BROWSER_MACOS_FOCUS_TARGETS.with(|targets| {
-        if let Some((_old_target, old_recognizer)) = targets
-            .borrow_mut()
-            .insert(native_view, (target, recognizer))
-        {
-            webview.removeGestureRecognizer(&old_recognizer);
-        }
-    });
+    let observer =
+        BrowserDocumentObserver::new(mtm, webview.retain(), native_view, registration_id);
+    let callbacks = BrowserMacosCallbacks {
+        registration_id,
+        webview: webview.retain(),
+        _target: target,
+        recognizer,
+        observer,
+    };
+    let previous = BROWSER_MACOS_FOCUS_TARGETS
+        .with(|targets| targets.borrow_mut().insert(native_view, callbacks));
+    if let Some(previous) = previous {
+        previous.detach();
+    }
     Ok(())
 }
 
@@ -527,14 +710,34 @@ fn install_platform_browser_focus_callback(
 pub(crate) fn detach_browser_native_focus_callback(webview: &Webview) {
     #[cfg(target_os = "macos")]
     {
-        let _ = webview.with_webview(|platform_webview| {
-            let webview = unsafe { &*(platform_webview.inner().cast::<WKWebView>()) };
-            let native_view = webview as *const WKWebView as usize;
-            BROWSER_MACOS_FOCUS_TARGETS.with(|targets| {
-                if let Some((_target, recognizer)) = targets.borrow_mut().remove(&native_view) {
-                    webview.removeGestureRecognizer(&recognizer);
-                }
-            });
+        // The view may already be closed, so its callbacks are found through the
+        // registry rather than through the view.
+        let registrations: Vec<(usize, u64)> = BROWSER_NATIVE_FOCUS_VIEWS
+            .lock()
+            .iter()
+            .filter(|(_, registration)| registration.label == webview.label())
+            .map(|(native_view, registration)| (*native_view, registration.registration_id))
+            .collect();
+        let _ = webview.app_handle().run_on_main_thread(move || {
+            let detached: Vec<BrowserMacosCallbacks> =
+                BROWSER_MACOS_FOCUS_TARGETS.with(|targets| {
+                    let mut targets = targets.borrow_mut();
+                    registrations
+                        .into_iter()
+                        .filter_map(|(native_view, registration_id)| {
+                            if targets.get(&native_view).is_some_and(|callbacks| {
+                                callbacks.registration_id == registration_id
+                            }) {
+                                targets.remove(&native_view)
+                            } else {
+                                None
+                            }
+                        })
+                        .collect()
+                });
+            for callbacks in detached {
+                callbacks.detach();
+            }
         });
     }
     #[cfg(target_os = "windows")]

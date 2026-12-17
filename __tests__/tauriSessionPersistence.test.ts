@@ -2426,7 +2426,7 @@ describe('Tauri workspace persistence model', () => {
     expect(reconcile).toContain('reconcile_startup_roots_for(&roots, document)');
     expect(reconcile).not.toContain('main_document()');
 
-    const open = body(lib, '#[cfg(desktop)]\n#[tauri::command]\nasync fn native_project_open(');
+    const open = body(lib, 'async fn native_project_open(');
     expect(open).toMatch(/document: u64,/);
     expect(open).toContain('if authority.main_document() != document {');
     expect(open).toContain('authorize_native_open_for(&selected, document)');

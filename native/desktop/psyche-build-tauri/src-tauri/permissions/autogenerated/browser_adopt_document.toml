@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-browser-adopt-document"
+description = "Enables the browser_adopt_document command without any pre-configured scope."
+commands.allow = ["browser_adopt_document"]
+
+[[permission]]
+identifier = "deny-browser-adopt-document"
+description = "Denies the browser_adopt_document command without any pre-configured scope."
+commands.deny = ["browser_adopt_document"]
