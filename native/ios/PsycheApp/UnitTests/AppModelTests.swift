@@ -336,6 +336,108 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(model.hostName, "studio.local")
     }
 
+    func testTailscalePairingRequiresPinnedEndpointAndASCIICode() throws {
+        let pin = String(repeating: "ab", count: 32)
+        for host in ["100.64.0.1", "100.127.255.254", "studio.team.ts.net"] {
+            let input = try XCTUnwrap(TailnetPairing(address: " wss://\(host):4242#\(pin) ", code: "012345"))
+            XCTAssertEqual(input.endpoint, HostEndpoint(host: host, port: 4242, certificateFingerprint: pin))
+        }
+        for invalid in ["100.63.255.255", "100.128.0.1", "100.64.0.256", "100.064.0.1",
+                        "localhost", "bad@studio.team.ts.net", "a.ts.net.evil", "x..ts.net",
+                        "studio.team.ts.net/path", "studio.team.ts.net?x"] {
+            XCTAssertNil(TailnetPairing(address: "wss://\(invalid):4242#\(pin)", code: "012345"))
+        }
+        let base = "wss://100.64.0.1"
+        for bad in ["\(base):0#\(pin)", "\(base):65536#\(pin)", "\(base):4242", "\(base):42#abc",
+                    "ws://100.64.0.1:42#\(pin)", "\(base):42#\(pin)?code=012345"] {
+            XCTAssertNil(TailnetPairing(address: bad, code: "012345"))
+        }
+        XCTAssertNil(TailnetPairing(address: "\(base):42#\(pin)", code: "１２３４５６"))
+    }
+
+    func testTailnetPairingUsesBridgeAndWaitsForLiveWorkspace() async throws {
+        let transport = FakeTransport()
+        let hosts = PairedHostStore(secureStore: InMemorySecureStore())
+        let composition = MobileAppComposition(transport: transport, pairedHostStore: hosts)
+        let model = AppModel(productionComposition: composition)
+        let pin = String(repeating: "a", count: 64)
+        let input = try XCTUnwrap(TailnetPairing(address: "wss://100.64.0.1:4242#\(pin)", code: "012345"))
+        let host = makeHost(serverID: "test", serverName: "Studio", host: "100.64.0.1", fingerprint: pin)
+        let attempt = Task { try await model.pair(input) }
+        try await waitForHello(on: transport)
+        await transport.emit(.legacy(.welcome(makeWelcome(for: host))))
+        try await waitForPairRequest(on: transport)
+        let before = try await hosts.hosts()
+        XCTAssertTrue(before.isEmpty)
+        await transport.emit(.legacy(.pairAccepted(PairAcceptedPayload(token: "synthetic"))))
+        let request = try await waitForSnapshotRequest(on: transport)
+        XCTAssertNotEqual(composition.hostReadiness.state, .ready)
+        await transport.emit(.control(.workspaceSnapshot(MobileWorkspaceSnapshotResult(
+            requestID: request, sequence: 1, workspace: try makeWorkspace(revision: 1)
+        ))))
+        try await attempt.value
+        XCTAssertEqual(composition.hostReadiness.state, .ready)
+        let selected = try await hosts.selectedHost()
+        XCTAssertEqual(selected?.endpoint, input.endpoint)
+        XCTAssertEqual(model.hostName, "Studio")
+        await composition.connectionManager.disconnect()
+    }
+
+    func testTailnetPairingRefusesChangedPinBeforeSendingCode() async throws {
+        let transport = FakeTransport()
+        let hosts = PairedHostStore(secureStore: InMemorySecureStore())
+        let saved = makeHost(serverID: "test", serverName: "Studio", host: "100.64.0.1",
+                             fingerprint: String(repeating: "a", count: 64))
+        try await hosts.save(saved)
+        let composition = MobileAppComposition(transport: transport, pairedHostStore: hosts)
+        let model = AppModel(productionComposition: composition)
+        let pin = String(repeating: "b", count: 64)
+        let input = try XCTUnwrap(TailnetPairing(address: "wss://100.64.0.1:4242#\(pin)", code: "012345"))
+        let attempt = Task { try await model.pair(input) }
+        try await waitForHello(on: transport)
+        await transport.emit(.legacy(.welcome(makeWelcome(for: saved))))
+        do {
+            try await attempt.value
+            XCTFail("A different fingerprint must not silently replace an existing pin")
+        } catch {
+            XCTAssertEqual(error as? TailnetPairingError, .changedPin)
+        }
+        let sent = await transport.sentMessages
+        XCTAssertEqual(sent.count, 1)
+        let stored = try await hosts.selectedHost()
+        XCTAssertEqual(stored, saved)
+    }
+
+    func testTailnetRejectionAndCancellationNeverReportSuccess() async throws {
+        for cancel in [false, true] {
+            let transport = FakeTransport()
+            let hosts = PairedHostStore(secureStore: InMemorySecureStore())
+            let graph = MobileAppComposition(transport: transport, pairedHostStore: hosts)
+            let model = AppModel(productionComposition: graph)
+            let pin = String(repeating: "b", count: 64)
+            let input = try XCTUnwrap(TailnetPairing(address: "wss://100.64.0.1:4242#\(pin)", code: "012345"))
+            let host = makeHost(serverID: "test", serverName: "Studio", host: "100.64.0.1", fingerprint: pin)
+            let attempt = Task { try await model.pair(input) }
+            try await waitForHello(on: transport)
+            await transport.emit(.legacy(.welcome(makeWelcome(for: host))))
+            try await waitForPairRequest(on: transport)
+            if cancel {
+                attempt.cancel()
+            } else {
+                await transport.emit(.legacy(.pairRejected(PairRejectedPayload(reason: "invalid_code"))))
+            }
+            do {
+                try await attempt.value
+                XCTFail("Only an accepted pairing and published workspace can succeed")
+            } catch {
+                if !cancel { XCTAssertEqual(error as? TailnetPairingError, .rejected) }
+            }
+            let records = try await hosts.hosts()
+            XCTAssertTrue(records.isEmpty)
+            XCTAssertNil(model.hostName)
+        }
+    }
+
     private func makeHost(
         serverID: String,
         serverName: String,

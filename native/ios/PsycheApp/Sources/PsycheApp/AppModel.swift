@@ -97,6 +97,44 @@ final class AppModel: ObservableObject {
     /// Fixed so UI tests can assert host context without a paired record.
     static let fixtureHostName = "psyche-demo.local"
 
+    private var pairingInProgress = false
+
+    func pair(_ input: TailnetPairing) async throws {
+        guard let composition, !pairingInProgress else { throw TailnetPairingError.unavailable }
+        pairingInProgress = true
+        defer { pairingInProgress = false }
+        connectionError = nil
+        let manager = composition.connectionManager
+        do {
+            try await withThrowingTaskGroup(of: Void.self) { group in
+                group.addTask {
+                    try await manager.connectAndPair(to: input.endpoint, code: input.code)
+                }
+                group.addTask {
+                    try await Task.sleep(for: .seconds(30))
+                    throw TailnetPairingError.timeout
+                }
+                defer { group.cancelAll() }
+                try await group.next()
+            }
+            await refreshHostContext()
+        } catch PairedHostStoreError.identityChanged {
+            throw TailnetPairingError.changedPin
+        } catch PairingError.rejected {
+            throw TailnetPairingError.rejected
+        } catch let error as TailnetPairingError {
+            throw error
+        } catch PairingError.notConnected {
+            if let transport = composition.transport as? URLSessionControlTransport,
+               await transport.lastFailure() == .certificatePinRejected {
+                throw TailnetPairingError.changedPin
+            }
+            throw TailnetPairingError.unavailable
+        } catch {
+            throw TailnetPairingError.interrupted
+        }
+    }
+
     func recordPairedHostName(_ name: String) {
         guard composition != nil else {
             hostName = name

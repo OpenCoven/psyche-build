@@ -153,6 +153,7 @@ public actor ConnectionManager {
     private var welcomeIdentity: WelcomeIdentity?
     private var pairingWaiter: PairingWaiter?
     private var pairingRequiresReconnect = false
+    private var pairingConfirmation: (generation: ConnectionGeneration, signal: AsyncStream<Void>.Continuation)?
     private var messageTask: Task<Void, Never>?
     private var snapshotRequestTask: Task<Void, Never>?
     private var nextConnectionGeneration: UInt64 = 0
@@ -265,6 +266,61 @@ public actor ConnectionManager {
             ),
             intentEpoch: intentEpoch
         )
+    }
+
+    /// Only a fresh, tokenless connection may receive a manually entered code.
+    /// Neither a v3 welcome nor a token alone confirms a usable workspace.
+    public func connectAndPair(to endpoint: HostEndpoint, code: String) async throws {
+        guard connectExecutionOwner == nil, pairingWaiter == nil else {
+            throw PairingError.alreadyInProgress
+        }
+        let previous = activeGeneration
+        lifecycleIntentEpoch &+= 1
+        let intent = lifecycleIntentEpoch
+        await connect(
+            using: ConnectionConfiguration(
+                endpoint: endpoint,
+                credentials: ConnectionCredentials(clientID: manualCredentials.clientID, token: nil),
+                readinessIntent: .pairing
+            ),
+            intentEpoch: intent
+        )
+        guard lifecycleIntentEpoch == intent, let generation = activeGeneration,
+              generation !== previous, isActive(generation: generation),
+              activeConnection?.endpoint == endpoint, let identity = welcomeIdentity else {
+            throw PairingError.notConnected
+        }
+        do {
+            let status = try await pairedHostStore.pairingStatus(
+                forServerID: identity.serverID, certificateFingerprint: endpoint.certificateFingerprint
+            )
+            guard status != .requiresRePairing else {
+                throw PairedHostStoreError.identityChanged(serverID: identity.serverID)
+            }
+            try Task.checkCancellation()
+            guard lifecycleIntentEpoch == intent, isActive(generation: generation),
+                  welcomeIdentity?.serverID == identity.serverID else {
+                throw PairingError.connectionChanged
+            }
+            // Install before sending. The first snapshot can arrive before
+            // the pairing continuation resumes on this actor.
+            let (confirmations, signal) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+            pairingConfirmation = (generation, signal)
+            defer {
+                signal.finish()
+                if pairingConfirmation?.generation === generation { pairingConfirmation = nil }
+            }
+            _ = try await pair(code: code)
+            var iterator = confirmations.makeAsyncIterator()
+            guard await iterator.next() != nil, isActive(generation: generation),
+                  activeTeardown == nil, lifecycleIntentEpoch == intent else {
+                throw PairingError.connectionChanged
+            }
+            try Task.checkCancellation()
+        } catch {
+            await tearDownActiveConnection(generation: generation, finalState: .disconnected)
+            throw error
+        }
     }
 
     private func connect(
@@ -653,6 +709,9 @@ public actor ConnectionManager {
                         .unsupportedProtocolVersion(payload.protocolVersion)
                         .localizedDescription
                 )
+            }
+            if let welcomeIdentity, welcomeIdentity.serverID != payload.serverID {
+                return .failed("The host identity changed during the connection.")
             }
             welcomeIdentity = WelcomeIdentity(
                 serverID: payload.serverID,
@@ -1206,6 +1265,9 @@ public actor ConnectionManager {
                 await MainActor.run {
                     machine.acknowledgeReadyHostSelectionFinalization(finalizationID)
                 }
+                if pairingConfirmation?.generation === generation {
+                    pairingConfirmation?.signal.yield(())
+                }
                 return nil
             case .indeterminate(let reason):
                 let error = ConnectionManagerError.hostIdentityIndeterminate(reason)
@@ -1481,6 +1543,8 @@ public actor ConnectionManager {
         await endReadinessFlow(reason: readinessError)
         completePairing(for: generation, with: .failure(PairingError.connectionChanged))
         generation.invalidate()
+        pairingConfirmation?.signal.finish()
+        pairingConfirmation = nil
         activeGeneration = nil
         activeConnectAttempt = nil
         if connectExecutionOwner == attempt {

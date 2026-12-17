@@ -241,7 +241,10 @@ const PsycheApp: React.FC<PsycheAppProps> = ({
     shouldUseCompactSidePanel(layoutWidth)
   )
   const [sidePanelManualOverride, setSidePanelManualOverride] = useState(false)
-  const sidePanelWidth = getSidePanelWidth(sidePanelCollapsed)
+  // Temporarily give the pairing banner room on the four-column rail.
+  // Closing it restores the user's layout without changing their preference.
+  const [pairBanner, setPairBanner] = useState<PairBannerState | null>(null)
+  const sidePanelWidth = getSidePanelWidth(sidePanelCollapsed && !pairBanner)
   const toggleSidePanel = useCallback(() => {
     setSidePanelManualOverride(true)
     setSidePanelCollapsed((current) => {
@@ -275,9 +278,6 @@ const PsycheApp: React.FC<PsycheAppProps> = ({
   const [currentToast, setCurrentToast] = useState<any>(null)
   const [toastQueueLength, setToastQueueLength] = useState(0)
   const [toastQueuePosition, setToastQueuePosition] = useState<number | null>(null)
-
-  // Bridge daemon pair banner state
-  const [pairBanner, setPairBanner] = useState<PairBannerState | null>(null)
 
   // Tmux hooks prompt state
   const [showHooksPrompt, setShowHooksPrompt] = useState(false)
@@ -1822,7 +1822,7 @@ const PsycheApp: React.FC<PsycheAppProps> = ({
 
     // Pairing and side panel
     bridgeDaemon,
-    showPairBanner: (opts: { code: string; expiresAt: Date }) => setPairBanner(opts),
+    showPairBanner: setPairBanner,
     sidePanelCollapsed,
     sidePanelWidth,
     onToggleSidePanel: toggleSidePanel,
@@ -1899,6 +1899,18 @@ const PsycheApp: React.FC<PsycheAppProps> = ({
     <Box key={`theme-${selectedThemeName}-${themeRefreshNonce}`} flexDirection="column" height={terminalHeight}>
       {/* Main content area - height dynamically adjusts for status messages */}
       <Box flexDirection="column" height={contentHeight} overflow="hidden">
+        {pairBanner && (
+          <PairBanner
+            {...pairBanner}
+            onDismiss={() => {
+              setPairBanner(null);
+              if (bridgeDaemon) {
+                bridgeDaemon.pairingEvents?.close?.("manual");
+              }
+            }}
+          />
+        )}
+
         {sidePanelCollapsed ? (
           <SidePanelRail />
         ) : (
@@ -1922,19 +1934,6 @@ const PsycheApp: React.FC<PsycheAppProps> = ({
         )}
 
         <StartupPrimer show={showStartupPrimer} />
-
-        {pairBanner && (
-          <PairBanner
-            code={pairBanner.code}
-            expiresAt={pairBanner.expiresAt}
-            onDismiss={() => {
-              setPairBanner(null);
-              if (bridgeDaemon) {
-                bridgeDaemon.pairingEvents?.close?.("manual");
-              }
-            }}
-          />
-        )}
 
         {showCommandPrompt && (
           <CommandPromptDialog
