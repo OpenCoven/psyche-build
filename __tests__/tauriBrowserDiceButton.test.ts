@@ -52,7 +52,7 @@ describe('Tauri browser dice shortcut', () => {
       /async function openBlankBrowserTab\(options\)\s*\{\s*options = options \|\| \{\};/
     );
     expect(mainJs).toContain(
-      'if (options.requireNew || existing || !browser.tabs.length) {'
+      'if (options.requireNew || (existing && browser.tabs.length)) {'
     );
     expect(mainJs).toContain(
       'return tab || (options.requireNew ? null : currentBrowserTab(project));'

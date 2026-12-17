@@ -27,6 +27,20 @@
             <line x1="5.5" y1="2.5" x2="5.5" y2="13.5" stroke="currentColor" stroke-width="1.3"/>
           </svg>
         </button>
+        <button
+          id="project-select"
+          class="project-select"
+          type="button"
+          aria-expanded="false"
+          aria-controls="project-menu"
+        >
+          <span class="project-select-filter" id="project-select-filter">All projects</span>
+          <span class="project-select-more" id="project-select-more" hidden></span>
+          <span class="project-select-name" id="project-select-name">Workspace</span>
+          <span class="project-select-branch" id="project-select-branch" hidden></span>
+          <svg class="project-select-chevron" viewBox="0 0 10 16" width="8" height="13" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 6l3-3 3 3M2 10l3 3 3-3"/></svg>
+        </button>
+        <div class="project-menu" id="project-menu" role="menu" aria-label="Projects" tabindex="-1" hidden></div>
         <div class="titlebar-sidebar" data-tauri-drag-region>
           <span class="traffic-gutter" aria-hidden="true"></span>
           <div class="sidebar-switch" role="group" aria-label="Sidebar view">
@@ -39,7 +53,6 @@
           </div>
         </div>
         <div class="titlebar-workspace" data-tauri-drag-region>
-          <span class="titlebar-separator" aria-hidden="true"></span>
           <h1 class="titlebar-title" id="titlebar-title" data-tauri-drag-region>
             <span class="titlebar-title-project" id="titlebar-title-project">Workspace</span>
             <span class="titlebar-title-branch" id="titlebar-title-branch" hidden></span>
@@ -56,41 +69,13 @@
                 id="rail-new-tab"
                 class="rail-btn new-session-button has-tooltip"
                 type="button"
-                data-tooltip="Create a new session"
-                title="Create a new session (t / a / w)"
-                aria-label="Create a new session"
-                aria-haspopup="menu"
-                aria-expanded="false"
-                aria-controls="new-pane-menu"
+                data-tooltip="Start a shell in this project"
+                title="New session (⌘T)"
               >New Session</button>
             </div>
           </div>
 
-          <div class="new-pane-menu" id="new-pane-menu" role="menu" aria-label="New pane" hidden>
-            <div class="new-pane-menu-head" id="new-pane-menu-head">New pane</div>
-            <button id="new-pane-term" class="new-pane-item" type="button" role="menuitem">
-              <span class="new-pane-glyph mono">❯_</span>Shell — login shell<span class="new-pane-key">⌃T</span>
-            </button>
-            <button id="new-pane-agent" class="new-pane-item" type="button" role="menuitem">
-              <span class="new-pane-glyph">✳</span>Agent — Coven CLI<span class="new-pane-key">⌃A</span>
-            </button>
-            <button id="new-pane-web" class="new-pane-item" type="button" role="menuitem">
-              <span class="new-pane-glyph">◍</span>Browser — web<span class="new-pane-key">Web +</span>
-            </button>
-            <button id="new-pane-git" class="new-pane-item" type="button" role="menuitem">
-              <span class="new-pane-glyph">⑂</span>Git — changes and commits<span class="new-pane-key">⌘G</span>
-            </button>
-            <div class="new-pane-sep" role="separator"></div>
-            <button id="new-pane-set" class="new-pane-item" type="button" role="menuitem"
-                    title="Multi-select panes, then create the set">
-              <span class="new-pane-glyph">▩</span>Focus set — pick panes<span class="new-pane-key">multi</span>
-            </button>
-            <button id="new-pane-project" class="new-pane-item" type="button" role="menuitem">
-              <span class="new-pane-glyph">▦</span>Open project…<span class="new-pane-key">⌘O</span>
-            </button>
-          </div>
-
-          <div class="session-list" id="session-list" role="tree" aria-label="Sessions by project, branch, and category"></div>
+          <div class="session-list" id="session-list" role="tree" aria-label="Sessions by project"></div>
 
           <div class="sidebar-files" id="sidebar-files" hidden>
             <div class="sidebar-subbar">
@@ -275,7 +260,7 @@
           </header>
           <div id="browser-tab-strip" class="browser-tab-strip"></div>
           <div id="preview" class="preview-placeholder">
-            <div class="preview-empty">No browser tab yet — type a URL above or press +</div>
+            <div class="preview-empty">Enter an address above</div>
           </div>
         </div>
       </div>
@@ -462,6 +447,24 @@
             <span class="help-sub">esc to close</span>
             <button id="help-close" class="support-button" type="button">Close</button>
           </div>
+          <section class="settings-section" aria-labelledby="settings-projects-title">
+            <h3 class="settings-section-title" id="settings-projects-title">Projects</h3>
+            <div class="projects-location" role="group" aria-labelledby="projects-location-label">
+              <div class="projects-location-text">
+                <span id="projects-location-label">Default location</span>
+                <span class="projects-location-path" id="projects-location-path">Not set</span>
+              </div>
+              <button id="projects-location-clear" class="support-button" type="button" hidden>Clear</button>
+              <button id="projects-location-choose" class="support-button" type="button">Choose…</button>
+            </div>
+          </section>
+          <section class="settings-section" aria-labelledby="settings-terminal-title">
+            <h3 class="settings-section-title" id="settings-terminal-title">Terminal</h3>
+            <label class="update-checks-row" title="Faint text after the cursor: → takes it, ⌥→ a word. Only files in the project are suggested.">
+              <input id="shell-suggestions" type="checkbox" checked />
+              <span>Suggest as you type</span>
+            </label>
+          </section>
           <section class="settings-section" aria-labelledby="settings-shortcuts-title">
             <h3 class="settings-section-title" id="settings-shortcuts-title">Keyboard shortcuts</h3>
             <div class="help-grid" id="help-grid"></div>
@@ -494,28 +497,6 @@
           </div>
         </section>
       </div>
-
-      <div class="agent-picker-overlay" id="agent-picker-overlay" hidden>
-        <section
-          class="agent-picker"
-          id="agent-picker"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="agent-picker-title"
-        >
-          <div class="agent-picker-head">
-            <span class="agent-picker-title" id="agent-picker-title">Choose agent</span>
-            <span class="agent-picker-hint">prompt required except Coven CLI · enter to launch · esc to close</span>
-          </div>
-          <div
-            class="agent-picker-list"
-            id="agent-picker-list"
-            role="listbox"
-            tabindex="0"
-            aria-label="Coding agents"
-          ></div>
-        </section>
-      </div>
     </div>
     <dialog
       class="file-decision-dialog"
@@ -536,6 +517,47 @@
           <button id="dirty-file-reload" class="primary" type="button">Reload</button>
         </div>
       </div>
+    </dialog>
+    <dialog class="add-project-dialog" id="add-project-dialog" aria-labelledby="add-project-title" data-step="start">
+      <form class="add-project" id="add-project-form" novalidate>
+        <button id="add-project-close" class="add-project-close" type="button" aria-label="Close">
+          <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="m3.5 3.5 9 9m0-9-9 9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+        </button>
+
+        <div class="add-project-step" id="add-project-start">
+          <h2 id="add-project-title">Add a project</h2>
+          <div class="add-project-field">
+            <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
+            <input id="add-project-source" type="text" placeholder="GitHub link or org/repo" aria-label="GitHub link or org/repo" aria-describedby="add-project-error" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" maxlength="2048" />
+            <button id="add-project-submit" class="add-project-button primary" type="submit" hidden>Choose location…</button>
+          </div>
+          <p class="add-project-error" id="add-project-error" role="alert" hidden></p>
+          <div class="add-project-or" aria-hidden="true">or</div>
+          <button id="add-project-folder" class="add-project-folder" type="button">
+            <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M1.75 12.25v-8.5a1 1 0 0 1 1-1h3.1l1.6 1.75h5.8a1 1 0 0 1 1 1v6.75a1 1 0 0 1-1 1H2.75a1 1 0 0 1-1-1Z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>
+            <span>Open a folder on this computer</span>
+            <span class="add-project-key">⌘O</span>
+          </button>
+        </div>
+
+        <div class="add-project-step" id="add-project-cloning" role="status" hidden>
+          <h2>Getting <span id="add-project-cloning-name"></span></h2>
+          <p class="add-project-path" id="add-project-cloning-path"></p>
+          <progress id="add-project-progress" class="add-project-progress" max="100" aria-label="Download progress"></progress>
+          <div class="add-project-actions">
+            <button id="add-project-cancel" class="add-project-button" type="button">Cancel</button>
+          </div>
+        </div>
+
+        <div class="add-project-step" id="add-project-git" hidden>
+          <h2 id="add-project-git-title"></h2>
+          <p id="add-project-git-text"></p>
+          <div class="add-project-actions">
+            <button id="add-project-git-back" class="add-project-button" type="button" aria-describedby="add-project-git-title add-project-git-text">Back</button>
+            <button id="add-project-git-confirm" class="add-project-button" type="button" aria-describedby="add-project-git-title add-project-git-text">Set up Git</button>
+          </div>
+        </div>
+      </form>
     </dialog>
     <script src="./control.bundle.js" defer></script>
     <script src="./editor.bundle.js" defer></script>

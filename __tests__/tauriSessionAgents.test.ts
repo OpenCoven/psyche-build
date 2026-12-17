@@ -1,0 +1,165 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { describe, expect, it, vi } from 'vitest';
+
+const app = 'native/desktop/psyche-build-tauri';
+const mainJs = readFileSync(`${app}/web/main.js`, 'utf8');
+const native = readFileSync(`${app}/src-tauri/src/session_activity.rs`, 'utf8');
+const sessions = await import(pathToFileURL(resolve(`${app}/web/sessions/session-entry.js`)).href);
+const { AGENT_MARKS } = await import(pathToFileURL(resolve(`${app}/web/sessions/agent-marks.mjs`)).href);
+
+function functionSource(name: string): string {
+  const start = mainJs.search(new RegExp(`(?:async )?function ${name}\\(`));
+  if (start === -1) throw new Error(`missing function ${name}`);
+  let depth = 0;
+  for (let index = mainJs.indexOf('{', start); index < mainJs.length; index += 1) {
+    if (mainJs[index] === '{') depth += 1;
+    if (mainJs[index] === '}' && --depth === 0) return mainJs.slice(start, index + 1);
+  }
+  throw new Error(`unterminated function ${name}`);
+}
+
+describe('agent marks', () => {
+  it('covers every agent the native side can name', () => {
+    const table = native.slice(native.indexOf('const AGENTS'), native.indexOf('];', native.indexOf('const AGENTS')));
+    const ids = [...table.matchAll(/^    \("([a-z]+)", &\[/gm)].map((match) => match[1]);
+    expect(ids).toEqual(expect.arrayContaining(['coven', 'codex', 'claude', 'agy', 'grok', 'opencode', 'hermes', 'openclaw']));
+    expect(ids.sort()).toEqual(Object.keys(AGENT_MARKS).sort());
+  });
+
+  it('draws each one as a single plain shape', () => {
+    const doc = { createElementNS: (namespace: string, tag: string) => ({
+      namespace, tag, attributes: {} as Record<string, string>, children: [] as unknown[],
+      setAttribute(name: string, value: string) { this.attributes[name] = value; },
+      appendChild(child: unknown) { this.children.push(child); },
+    }) };
+    for (const [id, mark] of Object.entries<any>(AGENT_MARKS)) {
+      expect(mark.path, id).toMatch(/^[MmLlHhVvCcSsQqTtAaZz0-9.,\s-]+$/);
+      expect(mark.label).toMatch(/^[A-Z]/);
+      const svg = sessions.createAgentMark(doc, id);
+      expect(svg.attributes).toMatchObject({ viewBox: '0 0 24 24', fill: mark.tint ?? 'currentColor', 'aria-hidden': 'true' });
+      expect(svg.children).toMatchObject([{ tag: 'path', attributes: { d: mark.path } }]);
+    }
+    for (const id of ['vim', '', null, 'constructor', '__proto__']) expect(sessions.createAgentMark(doc, id)).toBeNull();
+  });
+});
+
+describe('a session running an agent', () => {
+  const project = { id: 'p', name: 'repo', root: '/repo', worktrees: [{ path: '/repo', branch: 'main', is_main: true }] };
+  const thread = { id: 't', name: 'session 1', projectId: 'p', kind: 'shell', worktreePath: '/repo', status: 'running', launch: { command: '/bin/zsh', args: [] } };
+  const row = (extra: object) => sessions.buildSidebarProjectModel({ project, localSessions: [{ ...thread, ...extra }] }).rows[0];
+
+  it('carries the agent in its row, and its shell again afterwards', () => {
+    expect(row({ agent: 'claude' })).toMatchObject({ agent: { id: 'claude', label: 'Claude' }, meta: 'Claude' });
+    expect(row({ agent: null })).toMatchObject({ agent: null, meta: 'zsh' });
+    expect(row({ agent: 'made-up' })).toMatchObject({ agent: null, meta: 'zsh' });
+  });
+
+  it('stays the same row, in the same place, and is found by the agent name', () => {
+    expect(row({ agent: 'codex' }).selectionKey).toBe(row({}).selectionKey);
+    expect(row({ agent: 'codex' }).type).toBe('shells');
+    const found = (query: string) => sessions.buildSidebarProjectModel({ project, localSessions: [{ ...thread, agent: 'codex' }], query }).rows.length;
+    expect([found('codex'), found('claude')]).toEqual([1, 0]);
+  });
+
+  it('shows a Coven session by the agent it runs', () => {
+    const coven = (harness: string) => sessions.buildSidebarProjectModel({
+      project, covenSessions: [{ id: 's', title: 'task', harness, status: 'running', cwd: '/repo', projectRoot: '/repo', labels: ['source:psyche-build'] }],
+    }).rows[0]?.agent?.id;
+    expect([coven('claude'), coven('something-new')]).toEqual(['claude', 'coven']);
+  });
+});
+
+describe('looking up what sessions run', () => {
+  function page(threads: Array<Record<string, unknown>>) {
+    const document = { hidden: false };
+    const answers: unknown[] = [];
+    const invoke = vi.fn(async () => answers.shift() ?? []);
+    const syncThreadPaneMetadata = vi.fn();
+    const renderSessionList = vi.fn();
+    const scheduleShellSuggestion = vi.fn();
+    const api = Function(
+      'document', 'invoke', 'findThread', 'syncThreadPaneMetadata', 'renderSessionList', 'PsycheSessions', 'scheduleShellSuggestion',
+      `"use strict"; var SESSION_ACTIVITY_DELAY_MS = 500, SESSION_ACTIVITY_SOON_MS = 250, SESSION_ACTIVITY_INTERVAL_MS = 2500, sessionActivityTimer = 0, sessionActivityAt = 0;
+      ${functionSource('scheduleSessionActivity')}
+      ${functionSource('refreshSessionActivity')}
+      return { scheduleSessionActivity, refreshSessionActivity };`,
+    )(document, invoke, (id: string) => threads.find((thread) => thread.id === id) ?? null, syncThreadPaneMetadata, renderSessionList, sessions, scheduleShellSuggestion);
+    return { ...api, document, answers, invoke, syncThreadPaneMetadata, renderSessionList, scheduleShellSuggestion };
+  }
+
+  it('updates only the sessions that changed', async () => {
+    const threads = [{ id: 'a' }, { id: 'b', agent: 'codex' }, { id: 'c', agent: 'claude' }] as Array<Record<string, unknown>>;
+    const { refreshSessionActivity, answers, syncThreadPaneMetadata, renderSessionList } = page(threads);
+    answers.push([{ id: 'a', agent: 'claude' }, { id: 'b', agent: null }, { id: 'c', agent: 'claude' }, { id: 'closed', agent: 'grok' }, null]);
+    await expect(refreshSessionActivity()).resolves.toBe(true);
+    expect(threads.map(({ agent }) => agent)).toEqual(['claude', null, 'claude']);
+    expect(syncThreadPaneMetadata).toHaveBeenCalledTimes(2);
+    answers.push([{ id: 'a', agent: 'claude' }, { id: 'b', agent: 'not-an-agent' }]);
+    await expect(refreshSessionActivity()).resolves.toBe(false);
+    expect(renderSessionList).toHaveBeenCalledTimes(1);
+  });
+
+  it('looks soon after a session prints, then at most every few seconds, and not in a hidden window', async () => {
+    vi.useFakeTimers({ now: 100_000 });
+    try {
+      const { scheduleSessionActivity, document, invoke } = page([]);
+      for (let index = 0; index < 50; index += 1) scheduleSessionActivity();
+      await vi.advanceTimersByTimeAsync(499);
+      expect(invoke).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(invoke.mock.calls).toEqual([['native_session_activity']]);
+      scheduleSessionActivity();
+      await vi.advanceTimersByTimeAsync(2400);
+      expect(invoke).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(invoke).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(invoke).toHaveBeenCalledTimes(2);
+      document.hidden = true;
+      scheduleSessionActivity();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(invoke).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(mainJs).toContain('document.addEventListener("visibilitychange", function () { scheduleSessionActivity(); });');
+  });
+
+  it('looks again a moment after Enter, without waiting out the interval', async () => {
+    vi.useFakeTimers({ now: 100_000 });
+    try {
+      const { scheduleSessionActivity, invoke } = page([]);
+      scheduleSessionActivity();
+      await vi.advanceTimersByTimeAsync(500);
+      scheduleSessionActivity();
+      scheduleSessionActivity(true);
+      await vi.advanceTimersByTimeAsync(249);
+      expect(invoke).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(invoke).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(invoke).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('notes which shells wait at their prompt, and where', async () => {
+    const threads = [{ id: 'a' }, { id: 'b' }] as Array<Record<string, unknown>>;
+    const { refreshSessionActivity, answers, scheduleShellSuggestion } = page(threads);
+    answers.push([{ id: 'a', agent: null, atPrompt: true, cwd: '/repo/src' }, { id: 'b', agent: 'claude', atPrompt: 'yes', cwd: 7 }]);
+    await refreshSessionActivity();
+    expect(threads.map(({ atPrompt, promptCwd }) => [atPrompt, promptCwd])).toEqual([[true, '/repo/src'], [false, '']]);
+    expect(scheduleShellSuggestion.mock.calls).toEqual([[threads[0]]]);
+  });
+
+  it('keeps command lines on the native side', () => {
+    const payload = native.slice(native.indexOf('pub(crate) struct NativeSessionActivity'), native.indexOf('#[derive(Debug, PartialEq, Eq)]'));
+    expect([...payload.matchAll(/pub\(crate\) (\w+):/g)].map((match) => match[1])).toEqual(['id', 'agent', 'at_prompt', 'cwd']);
+    expect(payload).toContain("agent: Option<&'static str>");
+    expect(native).toContain('ensure_trusted_caller(webview.label())?;');
+    expect(native).toContain('tmux_off_main_thread(read_session_activity).await');
+  });
+});

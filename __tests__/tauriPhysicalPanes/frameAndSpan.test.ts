@@ -17,7 +17,6 @@ describe('Tauri physical terminal panes', () => {
       spanRoot?: unknown;
       spanSignature?: string | null;
       maximizedLeafId?: string | null;
-      activeSetId?: string | null;
     };
 
     function tree(): Record<string, unknown> {
@@ -28,28 +27,23 @@ describe('Tauri physical terminal panes', () => {
       };
     }
 
-    type FocusSet = { id: string; index: number; name: string; key: string; threadIds: string[] };
 
     function compileModeHelpers(
       layout: Layout,
       extras: Record<string, unknown> = {},
-      sets: FocusSet[] = [],
     ) {
       const factory = Function(
         'PsychePanes', 'activePaneLayout', 'paneLayoutFor', 'state',
-        'focusThread', 'renderPaneWorkspace', 'paneSurfaceFocusEligible', 'seedSets',
+        'focusThread', 'renderPaneWorkspace', 'paneSurfaceFocusEligible',
         `"use strict";
          var SPAN_ORIENTATION = { column: "row", row: "column" };
-         var focusSets = seedSets;
-         var findFocusSet = ${functionSource('findFocusSet')};
-         var scopedPaneRoot = ${functionSource('scopedPaneRoot')};
          var spanSignature = ${functionSource('spanSignature')};
          var effectivePaneRoot = ${functionSource('effectivePaneRoot')};
          var paneLayoutForThread = ${functionSource('paneLayoutForThread')};
          var cyclePaneSpan = ${functionSource('cyclePaneSpan')};
          var togglePaneMaximize = ${functionSource('togglePaneMaximize')};
          var exitPaneMaximize = ${functionSource('exitPaneMaximize')};
-         return { effectivePaneRoot, scopedPaneRoot, cyclePaneSpan, togglePaneMaximize,
+         return { effectivePaneRoot, cyclePaneSpan, togglePaneMaximize,
                   exitPaneMaximize };`,
       );
       return factory(
@@ -60,10 +54,8 @@ describe('Tauri physical terminal panes', () => {
         extras.focusThread ?? (() => undefined),
         extras.renderPaneWorkspace ?? (() => undefined),
         extras.paneSurfaceFocusEligible ?? (() => true),
-        sets,
       ) as {
         effectivePaneRoot: (value: Layout) => Record<string, unknown> | null;
-        scopedPaneRoot: (value: Layout) => Record<string, unknown> | null;
         cyclePaneSpan: (thread: { id: string }) => void;
         togglePaneMaximize: (thread: { id: string }) => void;
         exitPaneMaximize: () => boolean;
@@ -95,7 +87,6 @@ describe('Tauri physical terminal panes', () => {
         activeProject: () => project,
         activeWorkspaceRoot: () => '/repo',
         activePaneLayout: () => layout,
-        scopedPaneRoot: (value: Layout) => value.root,
         activeFilesPane: () => null,
         findThread: (id: string) => threads.get(id) || null,
         PsychePanes,
@@ -137,7 +128,6 @@ describe('Tauri physical terminal panes', () => {
       const paneMinimapItems = compileFunction<
         (value: Layout, activeFile: { id: string; name: string; rel: string } | null) => Array<unknown>
       >(functionSource('paneMinimapItems'), {
-        scopedPaneRoot: (value: Layout) => value.root,
         PsychePanes,
         findThread: (id: string) => threads.get(id) || null,
         canvasSurfaceById: (id: string) => threads.get(id) || null,
@@ -203,7 +193,6 @@ describe('Tauri physical terminal panes', () => {
       const paneMinimapItems = compileFunction<
         (value: Layout, activeFile: typeof file | null) => Array<unknown>
       >(functionSource('paneMinimapItems'), {
-        scopedPaneRoot: (value: Layout) => value.root,
         PsychePanes,
         findThread: (id: string) => id === thread.id ? thread : null,
         canvasSurfaceById: (id: string) => {
@@ -326,72 +315,6 @@ describe('Tauri physical terminal panes', () => {
       expect(functionSource('updateActiveSplit'))
         .toMatch(/var spanning = Boolean\(layout\.spanMode\)[\s\S]*if \(spanning\) layout\.spanRoot = nextRoot;/);
     });
-
-    describe('focus-set scoping', () => {
-      const set = (threadIds: string[]): FocusSet => ({
-        id: 'set-1', index: 1, name: 'Set 1', key: 'k', threadIds,
-      });
-
-      it('draws only the set\'s panes without editing the tiling', () => {
-        const layout: Layout = { root: tree(), focusedLeafId: 'leaf-a', activeSetId: 'set-1' };
-        const snapshot = JSON.stringify(layout.root);
-        const helpers = compileModeHelpers(layout, {}, [set(['thread-b'])]);
-
-        const scoped = helpers.effectivePaneRoot(layout) as unknown as Leaf;
-        expect(scoped.type).toBe('leaf');
-        expect(scoped.threadId).toBe('thread-b');
-        expect(JSON.stringify(layout.root)).toBe(snapshot);
-      });
-
-      it('stops scoping when the set has lost every pane', () => {
-        const layout: Layout = { root: tree(), focusedLeafId: 'leaf-a', activeSetId: 'set-1' };
-        const helpers = compileModeHelpers(layout, {}, [set([])]);
-
-        expect(helpers.effectivePaneRoot(layout)).toBe(layout.root);
-        expect(layout.activeSetId).toBeNull();
-      });
-
-      it('stops scoping when the set names panes that are no longer tiled', () => {
-        const layout: Layout = { root: tree(), focusedLeafId: 'leaf-a', activeSetId: 'set-1' };
-        const helpers = compileModeHelpers(layout, {}, [set(['thread-gone'])]);
-
-        expect(helpers.effectivePaneRoot(layout)).toBe(layout.root);
-        expect(layout.activeSetId).toBeNull();
-      });
-
-      it('ignores an activeSetId that names no set at all', () => {
-        const layout: Layout = { root: tree(), focusedLeafId: 'leaf-a', activeSetId: 'ghost' };
-        const helpers = compileModeHelpers(layout, {}, []);
-
-        expect(helpers.effectivePaneRoot(layout)).toBe(layout.root);
-        expect(layout.activeSetId).toBeNull();
-      });
-
-      it('spans within the set, not around it', () => {
-        // Three panes, two of them in the set: spanning inside the set must
-        // stack only the set's other member beside the spanned pane.
-        const root = PsychePanes.insertBelow(
-          tree(), 'leaf-b', PsychePanes.createLeaf('leaf-c', 'thread-c'), 'split-2',
-        );
-        const layout: Layout = {
-          root, focusedLeafId: 'leaf-a', spanMode: 'column', activeSetId: 'set-1',
-        };
-        const helpers = compileModeHelpers(layout, {}, [set(['thread-a', 'thread-c'])]);
-
-        const spanned = helpers.effectivePaneRoot(layout);
-        expect(PsychePanes.leafIds(spanned)).toEqual(['leaf-a', 'leaf-c']);
-      });
-
-      it('keeps focus mode above scoping — one pane means one pane', () => {
-        const layout: Layout = {
-          root: tree(), focusedLeafId: 'leaf-a', activeSetId: 'set-1', maximizedLeafId: 'leaf-a',
-        };
-        const helpers = compileModeHelpers(layout, {}, [set(['thread-b'])]);
-
-        const shown = helpers.effectivePaneRoot(layout) as unknown as Leaf;
-        expect(shown.threadId).toBe('thread-a');
-      });
-    });
   });
 
   describe('pane frame', () => {
@@ -492,7 +415,7 @@ describe('Tauri physical terminal panes', () => {
       );
     });
   });
-  it('restores project focus-set membership when pane teardown rolls back', async () => {
+  it('restores the project\'s panes when pane teardown rolls back', async () => {
     const project = {
       id: 'project',
       root: '/repo',
@@ -509,19 +432,11 @@ describe('Tauri physical terminal panes', () => {
       threads: [first, second],
       openFiles: [],
     };
-    const focusSets = [{
-      id: 'set-1',
-      key: 'project\u0000/repo',
-      name: 'Set 1',
-      index: 1,
-      threadIds: [first.id],
-    }];
     const removeProject = compileFunction<(
       id: string,
     ) => Promise<boolean>>(functionSource('removeProject'), {
       findProject: () => project,
       state,
-      focusSets,
       fileNavigationInFlight: false,
       fileDecisionInFlight: false,
       guardDirtyFiles: async () => true,
@@ -530,7 +445,6 @@ describe('Tauri physical terminal panes', () => {
       closeThread: async (id: string) => {
         if (id === first.id) {
           state.threads = state.threads.filter(thread => thread.id !== id);
-          focusSets.splice(0, focusSets.length);
           return true;
         }
         return false;
@@ -554,13 +468,6 @@ describe('Tauri physical terminal panes', () => {
     await expect(removeProject(project.id)).resolves.toBe(false);
 
     expect(state.threads).toEqual([first, second]);
-    expect(focusSets).toEqual([{
-      id: 'set-1',
-      key: 'project\u0000/repo',
-      name: 'Set 1',
-      index: 1,
-      threadIds: [first.id],
-    }]);
   });
 
   it('restores a project without revoking authority when removal persistence fails', async () => {

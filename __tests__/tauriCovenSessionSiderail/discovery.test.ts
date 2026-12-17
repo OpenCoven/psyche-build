@@ -84,8 +84,6 @@ describe('Tauri Coven session project rail', () => {
     expect(groups).toHaveLength(1);
     expect(textOf(renderer.sessionListEl.querySelectorAll('.session-project-name')))
       .toEqual(['Alpha']);
-    expect(textOf(renderer.sessionListEl.querySelectorAll('.session-category-name')))
-      .toEqual(['Agents', 'Shells']);
     const populated = groups.find((group) => group.querySelector('.session-row'));
     expect(populated?.querySelectorAll('.session-row').map((row) => row.dataset.threadId))
       .toEqual(['attached', 'local']);
@@ -227,16 +225,15 @@ describe('Tauri Coven session project rail', () => {
     });
 
     renderer.render();
-    const worktrees = renderer.sessionListEl.querySelectorAll('.session-branch');
-    expect(worktrees).toHaveLength(1);
-    expect(worktrees[0].querySelectorAll('.session-row')
+    expect(textOf(renderer.sessionListEl.querySelectorAll('.session-row-branch-name')))
+      .toEqual(['feature', 'feature']);
+    expect(renderer.sessionListEl.querySelectorAll('.session-row')
       .find((row) => row.dataset.threadId === 'local-feature')).toBeDefined();
     const badges = renderer.sessionListEl.querySelectorAll('.session-attention-badge');
-    expect(textOf(badges)).toEqual(['!2', '!2']);
-    expect(renderer.sessionListEl.querySelector('.session-project-count')?.getAttribute('aria-label'))
-      .toBe('2 sessions, 2 need attention');
-    expect(renderer.sessionListEl.querySelector('.session-branch-count')?.getAttribute('aria-label'))
-      .toBe('2 sessions, 2 need attention');
+    expect(textOf(badges)).toEqual(['!2']);
+    expect(badges[0].getAttribute('aria-label')).toBe('2 need attention');
+    expect(renderer.sessionListEl.querySelector('.session-project')?.getAttribute('aria-label'))
+      .toContain('2 sessions, 2 need attention');
     expect(textOf(renderer.sessionListEl.querySelectorAll('.session-status-label')))
       .toEqual(['REPLY', 'REPLY']);
   });
@@ -276,12 +273,12 @@ describe('Tauri Coven session project rail', () => {
     expect(textOf(renderer.sessionListEl.querySelectorAll('.session-project-name')))
       .toEqual(['Alpha', 'Beta']);
     expect(renderer.sessionListEl.textContent).not.toContain('Hidden Alpha');
-    expect(renderer.sessionListEl.querySelectorAll('.session-worktree-group')).toHaveLength(1);
+    expect(renderer.sessionListEl.querySelectorAll('.session-row')).toHaveLength(1);
     expect(renderer.sessionListEl.querySelector('.session-row')?.dataset.threadId)
       .toBe('visible-beta');
   });
 
-  it('keeps unresolved sessions visible because their fallback group is populated', async () => {
+  it('keeps a session whose worktree is unknown visible and focusable', async () => {
     const renderer = createRenderer({
       projects: [{
         id: 'alpha', name: 'Alpha', root: '/alpha',
@@ -297,26 +294,17 @@ describe('Tauri Coven session project rail', () => {
 
     renderer.render();
 
-    const branch = renderer.sessionListEl.querySelector('.session-worktree-group');
-    const head = renderer.sessionListEl.querySelector('.session-worktree-head');
-    const disclosure = head?.children[0];
     const row = renderer.sessionListEl.querySelector('.session-row');
-
-    expect(renderer.sessionListEl.querySelectorAll('.session-worktree-group')).toHaveLength(1);
-    expect(branch?.getAttribute('aria-disabled')).toBeNull();
-    expect(branch?.getAttribute('aria-label')).toContain('sessions with no available worktree');
-    expect(head?.title).toBe('Sessions with no available worktree');
-    expect(head?.dataset.tooltip).toBe('Sessions with no available worktree');
-    expect(disclosure?.getAttribute('aria-disabled')).toBe('true');
-    expect(disclosure?.title).toBe('Sessions with no available worktree');
-    expect((disclosure as FakeElement | undefined)?.disabled).toBe(true);
+    expect(row?.querySelector('.session-row-branch-name')?.textContent).toBe('No worktree');
+    expect(row?.querySelector('.session-row-branch-state')).toBeNull();
+    expect(row?.querySelector('.session-row-branch')?.classList.contains('is-missing')).toBe(false);
     expect(row?.dataset.threadId).toBe('orphan');
 
     await row?.emit('click');
     expect(renderer.focusThread).toHaveBeenCalledWith('orphan');
   });
 
-  it('keeps missing worktrees activatable only through their session descendants', async () => {
+  it('says when the worktree of a session is missing and keeps the session focusable', async () => {
     const renderer = createRenderer({
       projects: [{
         id: 'alpha',
@@ -342,19 +330,12 @@ describe('Tauri Coven session project rail', () => {
 
     renderer.render();
 
-    const branch = renderer.sessionListEl.querySelector('.session-worktree-group');
-    const head = renderer.sessionListEl.querySelector('.session-worktree-head');
-    const disclosure = head?.children[0];
     const row = renderer.sessionListEl.querySelector('.session-row');
-
-    expect(branch?.getAttribute('aria-disabled')).toBeNull();
-    expect(branch?.getAttribute('aria-label')).toContain('worktree is missing');
-    expect(head?.title).toBe('/alpha/missing — worktree is missing');
-    expect(disclosure?.getAttribute('aria-disabled')).toBe('true');
-    expect((disclosure as FakeElement | undefined)?.disabled).toBe(true);
-
-    await branch?.emit('click', { target: head ?? undefined });
-    expect(renderer.activateProjectWorktree).not.toHaveBeenCalled();
+    expect(row?.querySelector('.session-row-branch-name')?.textContent).toBe('feat/orphaned');
+    expect(row?.querySelector('.session-row-branch-state')?.textContent).toBe('missing');
+    expect(row?.querySelector('.session-row-branch')?.classList.contains('is-missing')).toBe(true);
+    expect(row?.title).toContain('feat/orphaned (worktree is missing)');
+    expect(row?.title).toContain('/alpha/missing');
 
     await row?.emit('click');
     expect(renderer.focusThread).toHaveBeenCalledWith('missing-session');

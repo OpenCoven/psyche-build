@@ -549,7 +549,7 @@ describe('desktop shell wiring', () => {
 
   it('routes terminal input through the attention-aware sender', () => {
     expect(mainJs).toMatch(
-      /function routeTerminalData\(thread, data\) \{\s*if \(consumeTerminalDataSuppression\(thread, data\)\) return false;\s*sendToThread\(thread, data\);\s*return true;\s*\}/
+      /function routeTerminalData\(thread, data\) \{\s*if \(consumeTerminalDataSuppression\(thread, data\)\) return false;\s*noteShellInput\(thread, data\);\s*sendToThread\(thread, data\);\s*return true;\s*\}/
     );
     expect(mainJs).toMatch(
       /onData: function \(data\) \{\s*routeTerminalData\(thread, data\);\s*\}/
@@ -568,6 +568,7 @@ describe('desktop shell wiring', () => {
     const ordinary = 'git status\r';
     const sendCalls: Array<[typeof thread, string]> = [];
     const suppressionChecks: Array<[typeof thread, string]> = [];
+    const noted: string[] = [];
     const routeTerminalData = compileFunction<(
       currentThread: typeof thread,
       data: string,
@@ -578,6 +579,9 @@ describe('desktop shell wiring', () => {
       },
       sendToThread(currentThread: typeof thread, data: string) {
         sendCalls.push([currentThread, data]);
+      },
+      noteShellInput(_currentThread: typeof thread, data: string) {
+        noted.push(data);
       },
     });
 
@@ -590,6 +594,7 @@ describe('desktop shell wiring', () => {
       [thread, suppressed],
       [thread, ordinary],
     ]);
+    expect(noted).toEqual([ordinary]);
   });
 
   it('distinguishes interrupts from answers before applying attention state', () => {
@@ -662,7 +667,7 @@ describe('desktop shell wiring', () => {
     expect(rowSource).toMatch(/rowModel\.needsAttention \? " needs-attention" : ""/);
     // The rendered badge text and accessible labels are exercised in
     // tauriCovenSessionSiderail/discovery with both local and remote sessions.
-    expect(sessionEntry).toContain('createProjectGroup, createBranchGroup');
+    expect(sessionEntry).toContain("export { createProjectGroup } from './session-groups.mjs';");
     expect(mainJs).toContain('label.textContent = status.label;');
     expect(mainJs).toContain('classList.toggle("needs-attention", !!thread.needsAttention)');
     expect(mainJs).toMatch(/thread\.needsAttention \? " attention" : ""/);

@@ -63,8 +63,6 @@ describe('Tauri Coven session project rail', () => {
     });
 
     renderer.render();
-    expect(textOf(renderer.sessionListEl.querySelectorAll('.session-category-name')))
-      .toEqual(['Agents']);
     const rows = renderer.sessionListEl.querySelectorAll('.session-row');
     expect(rows.map((row) => row.dataset.threadId ?? row.dataset.sessionId))
       .toEqual(['remote', 'attached']);
@@ -121,7 +119,7 @@ describe('Tauri Coven session project rail', () => {
     expect(renderer.sessionListEl.querySelectorAll('.session-row')
       .filter((row) => Boolean(row.dataset.sessionId))).toHaveLength(1);
     expect(textOf(renderer.sessionListEl.querySelectorAll('.session-attention-badge')))
-      .toEqual(['!1', '!1']);
+      .toEqual(['!1']);
     expect(renderer.sessionListEl.querySelector('.session-status-label')?.textContent)
       .toBe('REPLY');
   });

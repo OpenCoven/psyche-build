@@ -578,6 +578,7 @@ describe('Tauri native browser lifecycle', () => {
       markActiveSurface: () => calls.push('surface'),
       ensureBrowserModel: () => browser,
       createBrowserTab: () => { throw new Error('must not create'); },
+      browserStartTab: () => activeTab,
       renderBrowserTabs: () => calls.push('render'),
       syncProjectBrowser: () => calls.push('sync'),
       restoreDormantBrowserTab: async (_: typeof project, tab: typeof activeTab) => {
@@ -590,6 +591,121 @@ describe('Tauri native browser lifecycle', () => {
 
     await expect(openBlankBrowserTab()).resolves.toBe(activeTab);
     expect(calls).toEqual(['surface', 'render', 'sync', 'restore:tab-a', 'focus']);
+  });
+
+  describe('home page', () => {
+    type Tab = {
+      id: string; url: string; title?: string; created: boolean;
+      history: string[]; historyIndex: number;
+    };
+    const HOME = mainJs.match(/var BROWSER_HOME_URL = "([^"]+)";/)?.[1] ?? '';
+    const blank = (id: string): Tab => (
+      { id, url: 'about:blank', title: 'New tab', created: false, history: [], historyIndex: -1 }
+    );
+    function harness(tabs: Tab[], existingPane: object | null = null) {
+      const project = { id: 'project-a' };
+      const browser = { tabs, activeTabId: tabs[0]?.id ?? null as string | null };
+      const loaded: string[] = [];
+      const tabTitle = compileFunction<(url: string) => string>(functionSource(mainJs, 'tabTitle'), {});
+      const createBrowserTab = (_: unknown, url: string) => {
+        const atHome = url !== 'about:blank';
+        const tab: Tab = {
+          id: `new-${tabs.length}`, url, title: tabTitle(url), created: false,
+          history: atHome ? [url] : [], historyIndex: atHome ? 0 : -1,
+        };
+        tabs.push(tab);
+        browser.activeTabId = tab.id;
+        return tab;
+      };
+      const currentBrowserTab = () => (
+        tabs.find((tab) => tab.id === browser.activeTabId) ?? tabs[0] ?? null
+      );
+      const shared = { ensureBrowserModel: () => browser, createBrowserTab, currentBrowserTab };
+      const browserStartTab = compileFunction<(project: unknown, path: string) => Tab | null>(
+        functionSource(mainJs, 'browserStartTab'),
+        { ...shared, tabTitle, BROWSER_HOME_URL: HOME },
+      );
+      const open = compileFunction<(options?: { requireNew?: boolean }) => Promise<Tab | null>>(
+        functionSource(mainJs, 'openBlankBrowserTab'),
+        {
+          ...browserLifecycleHarness(), ...shared, browserStartTab,
+          activeProject: () => project,
+          activeWorkspaceRoot: () => '/workspace',
+          findBrowserPane: () => existingPane,
+          createBrowserPane: async () => existingPane ?? { id: 'web-pane' },
+          markActiveSurface: () => {}, renderBrowserTabs: () => {}, syncProjectBrowser: () => {},
+          restoreDormantBrowserTab: async (_: unknown, tab: Tab) => {
+            if (tab.url === 'about:blank') return false;
+            loaded.push(tab.url);
+            tab.created = true;
+            return true;
+          },
+          urlInput: null,
+        },
+      );
+      return { browser, loaded, open, start: () => browserStartTab(project, '/workspace') };
+    }
+
+    it('is OpenCoven.ai', () => {
+      expect(HOME).toBe('https://opencoven.ai/');
+    });
+
+    it('opens first in a browser that has no tabs', async () => {
+      const { browser, loaded, open } = harness([]);
+      await open();
+      expect(loaded).toEqual([HOME]);
+      expect(browser.tabs.map((tab) => tab.url)).toEqual([HOME]);
+    });
+
+    it('opens in place of blank tabs that never went anywhere', async () => {
+      const { browser, loaded, open } = harness([blank('a'), blank('b')]);
+      await open();
+      expect(loaded).toEqual([HOME]);
+      expect(browser.tabs.map((tab) => tab.url)).toEqual([HOME, 'about:blank']);
+      expect(browser.tabs[0]).toMatchObject({
+        title: 'opencoven.ai', history: [HOME], historyIndex: 0,
+      });
+    });
+
+    it('never replaces a page that was already open', () => {
+      const page = {
+        ...blank('page'), url: 'http://localhost:5173', history: ['http://localhost:5173'], historyIndex: 0,
+      };
+      const { browser, start } = harness([blank('a'), page]);
+      expect(start()?.id).toBe('a');
+      expect(browser.tabs.map((tab) => tab.url)).toEqual(['about:blank', 'http://localhost:5173']);
+    });
+
+    it('leaves tabs added afterwards blank', async () => {
+      const home = { ...blank('home'), url: HOME, created: true, history: [HOME], historyIndex: 0 };
+      const added = harness([home], { id: 'web-pane' });
+      expect((await added.open())?.url).toBe('about:blank');
+      expect(added.loaded).toEqual([]);
+
+      // A caller that brings its own address gets a blank tab to load it in.
+      const own = harness([]);
+      expect((await own.open({ requireNew: true }))?.url).toBe('about:blank');
+      expect(own.loaded).toEqual([]);
+    });
+
+    it('does not replace an address being typed when a page finishes loading', () => {
+      const tab = { id: 'a', url: HOME, created: true, loading: false };
+      const urlInput = { value: 'localhost:51' };
+      const sync = (urlDraftTabId: string | null) => compileFunction<() => void>(
+        functionSource(mainJs, 'syncUrlInput'),
+        {
+          currentBrowserTab: () => tab, urlInput, urlDraftTabId,
+          previewEmpty: null, preview: null, updateBrowserControls: () => {},
+        },
+      )();
+      sync('a');
+      expect(urlInput.value).toBe('localhost:51');
+      sync('other-tab');
+      expect(urlInput.value).toBe(HOME);
+      urlInput.value = 'localhost:51';
+      sync(null);
+      expect(urlInput.value).toBe(HOME);
+    });
   });
 });
 

@@ -338,48 +338,37 @@ describe('Tauri physical terminal panes', () => {
     expect(syncCalls).toBe(2);
   });
 
-  it('restores an eligible scoped pane when the remembered pane is outside the active set', async () => {
+  it('falls back to a visible pane when the revisibleed one is hidden', async () => {
     const project = {
       id: 'project-b',
       selectedWorktreePath: '/repo-b',
-      lastActiveThreadId: 'thread-excluded',
+      lastActiveThreadId: 'thread-revisibleed',
     };
-    const excluded = {
-      id: 'thread-excluded',
+    const revisibleed = {
+      id: 'thread-revisibleed',
       projectId: project.id,
       worktreePath: project.selectedWorktreePath,
-      hidden: false,
+      hidden: true,
     };
-    const member = {
-      id: 'thread-member',
+    const visible = {
+      id: 'thread-visible',
       projectId: project.id,
       worktreePath: project.selectedWorktreePath,
       hidden: false,
     };
     const layout: PaneFocusLayout = {
       root: PsychePanes.insertBelow(
-        PsychePanes.createLeaf('leaf-excluded', excluded.id),
-        'leaf-excluded',
-        PsychePanes.createLeaf('leaf-member', member.id),
+        PsychePanes.createLeaf('leaf-revisibleed', revisibleed.id),
+        'leaf-revisibleed',
+        PsychePanes.createLeaf('leaf-visible', visible.id),
         'split-b',
       ),
-      focusedLeafId: 'leaf-excluded',
-      activeSetId: 'set-b',
+      focusedLeafId: 'leaf-revisibleed',
     };
-    const focusSets = [{ id: 'set-b', threadIds: [member.id] }];
-    const findFocusSet = compileFunction<
-      (id: string) => { id: string; threadIds: string[] } | null
-    >(functionSource('findFocusSet'), { focusSets });
-    const scopedPaneRoot = compileFunction<
-      (value: PaneFocusLayout) => Record<string, unknown> | null
-    >(functionSource('scopedPaneRoot'), { findFocusSet, PsychePanes });
-    const paneFocusEligible = compileFunction<
-      (value: PaneFocusLayout | null, threadId: string) => boolean
-    >(functionSource('paneFocusEligible'), { scopedPaneRoot, PsychePanes });
     const state = {
       activeProjectId: 'project-a',
       activeThreadId: 'thread-a' as string | null,
-      threads: [excluded, member],
+      threads: [revisibleed, visible],
     };
     const focusCalls: string[] = [];
     const renderedThreadIds: Array<string | null> = [];
@@ -392,12 +381,9 @@ describe('Tauri physical terminal panes', () => {
         loadAgentSkills: () => undefined,
         activeWorkspaceRoot: (value: typeof project) => value.selectedWorktreePath,
         paneLayoutFor: () => layout,
-        scopedPaneRoot,
-        paneFocusEligible,
         PsychePanes,
         focusThread: async (id: string) => {
           focusCalls.push(id);
-          if (!paneFocusEligible(layout, id)) return false;
           state.activeThreadId = id;
           project.lastActiveThreadId = id;
           renderedThreadIds.push(id);
@@ -414,25 +400,25 @@ describe('Tauri physical terminal panes', () => {
 
     await expect(setActiveProject(project.id)).resolves.toBe(true);
     expect(state.activeProjectId).toBe(project.id);
-    expect(state.activeThreadId).toBe(member.id);
-    expect(project.lastActiveThreadId).toBe(member.id);
-    expect(focusCalls).toEqual([member.id]);
-    expect(renderedThreadIds).toEqual([member.id]);
+    expect(state.activeThreadId).toBe(visible.id);
+    expect(project.lastActiveThreadId).toBe(visible.id);
+    expect(focusCalls).toEqual([visible.id]);
+    expect(renderedThreadIds).toEqual([visible.id]);
   });
 
-  it('clears the previous project thread when the active set has no eligible live pane', async () => {
+  it('clears the previous project thread when every pane is hidden', async () => {
     const project = {
       id: 'project-b',
       selectedWorktreePath: '/repo-b',
-      lastActiveThreadId: 'thread-excluded',
+      lastActiveThreadId: 'thread-remembered',
     };
-    const excluded = {
-      id: 'thread-excluded',
+    const remembered = {
+      id: 'thread-remembered',
       projectId: project.id,
       worktreePath: project.selectedWorktreePath,
-      hidden: false,
+      hidden: true,
     };
-    const hiddenMember = {
+    const other = {
       id: 'thread-hidden',
       projectId: project.id,
       worktreePath: project.selectedWorktreePath,
@@ -440,28 +426,17 @@ describe('Tauri physical terminal panes', () => {
     };
     const layout: PaneFocusLayout = {
       root: PsychePanes.insertBelow(
-        PsychePanes.createLeaf('leaf-excluded', excluded.id),
-        'leaf-excluded',
-        PsychePanes.createLeaf('leaf-hidden', hiddenMember.id),
+        PsychePanes.createLeaf('leaf-remembered', remembered.id),
+        'leaf-remembered',
+        PsychePanes.createLeaf('leaf-hidden', other.id),
         'split-b',
       ),
-      focusedLeafId: 'leaf-excluded',
-      activeSetId: 'set-b',
+      focusedLeafId: 'leaf-remembered',
     };
-    const focusSets = [{ id: 'set-b', threadIds: [hiddenMember.id] }];
-    const findFocusSet = compileFunction<
-      (id: string) => { id: string; threadIds: string[] } | null
-    >(functionSource('findFocusSet'), { focusSets });
-    const scopedPaneRoot = compileFunction<
-      (value: PaneFocusLayout) => Record<string, unknown> | null
-    >(functionSource('scopedPaneRoot'), { findFocusSet, PsychePanes });
-    const paneFocusEligible = compileFunction<
-      (value: PaneFocusLayout | null, threadId: string) => boolean
-    >(functionSource('paneFocusEligible'), { scopedPaneRoot, PsychePanes });
     const state = {
       activeProjectId: 'project-a',
       activeThreadId: 'thread-a' as string | null,
-      threads: [excluded, hiddenMember],
+      threads: [remembered, other],
     };
     const focusCalls: string[] = [];
     const renderCalls: Array<{ projectId: string; threadId: string | null }> = [];
@@ -474,13 +449,11 @@ describe('Tauri physical terminal panes', () => {
         loadAgentSkills: () => undefined,
         activeWorkspaceRoot: (value: typeof project) => value.selectedWorktreePath,
         paneLayoutFor: () => layout,
-        scopedPaneRoot,
-        paneFocusEligible,
         PsychePanes,
         focusThread: async (id: string) => {
           focusCalls.push(id);
           const thread = state.threads.find((candidate) => candidate.id === id);
-          if (!thread || thread.hidden || !paneFocusEligible(layout, id)) return false;
+          if (!thread || thread.hidden) return false;
           state.activeThreadId = id;
           return true;
         },
@@ -504,7 +477,6 @@ describe('Tauri physical terminal panes', () => {
     expect(focusCalls).toEqual([]);
     expect(renderCalls).toEqual([{ projectId: project.id, threadId: null }]);
   });
-
 
   it('refreshes direct focusThread by default and allows batched suppression', async () => {
     const state = { activeProjectId: 'project', activeThreadId: null as string | null };

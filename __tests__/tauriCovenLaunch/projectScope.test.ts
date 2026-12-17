@@ -12,6 +12,8 @@ import {
   rustFunctionSource,
   compileFunction,
   flushPromises,
+  gitProject,
+  openPickedFolderSource,
 } from './fixtures.js';
 
 describe('Tauri Coven launch project scope', () => {
@@ -142,7 +144,7 @@ describe('Tauri Coven launch project scope', () => {
     );
     expect(boot).not.toContain('authorizeRestoredProject');
 
-    const picker = functionSource('openProjectPicker');
+    const picker = functionSource('admitProject');
     expect(picker).toContain('nativeAuthorityReady: true');
     expect(picker).toContain('addProject(selected, admission)');
   });
@@ -290,15 +292,15 @@ describe('Tauri Coven launch project scope', () => {
         setStatus: () => undefined,
       },
     );
-    const openProjectPicker = compileFunction<() => Promise<void>>(
-      functionSource('openProjectPicker'),
+    const openPickedFolder = compileFunction<() => Promise<void>>(
+      openPickedFolderSource,
       {
         state,
         invoke: async (command: string) => {
           invocations.push(command);
           if (command === 'native_project_open') {
             pickerOpens += 1;
-            return '/repo';
+            return gitProject('/repo');
           }
           return true;
         },
@@ -307,8 +309,8 @@ describe('Tauri Coven launch project scope', () => {
       },
     );
 
-    const first = openProjectPicker();
-    const second = openProjectPicker();
+    const first = openPickedFolder();
+    const second = openPickedFolder();
     await flushPromises();
     reveal.resolve(true);
     await Promise.all([first, second]);
@@ -646,7 +648,7 @@ describe('Tauri Coven launch project scope', () => {
       commands.push(command);
       if (command === 'workspace_load') return null;
       if (command === 'native_project_reconcile') return true;
-      if (command === 'native_project_open') return '/legacy/repo';
+      if (command === 'native_project_open') return gitProject('/legacy/repo');
       if (command === 'native_session_list' || command === 'native_session_create') {
         throw new Error(`legacy boot must not call ${command}`);
       }
@@ -750,8 +752,8 @@ describe('Tauri Coven launch project scope', () => {
         setStatus: () => undefined,
       },
     );
-    const openProjectPicker = compileFunction<() => Promise<void>>(
-      functionSource('openProjectPicker'),
+    const openPickedFolder = compileFunction<() => Promise<void>>(
+      openPickedFolderSource,
       {
         state,
         invoke,
@@ -760,7 +762,7 @@ describe('Tauri Coven launch project scope', () => {
       },
     );
 
-    await openProjectPicker();
+    await openPickedFolder();
 
     expect(state.projects).toEqual([
       expect.objectContaining({

@@ -1453,8 +1453,11 @@ describe('Tauri workspace persistence model', () => {
       indexHtml.indexOf('src="./main.js"'),
     );
     expect(Object.keys(workspaceEntry).sort()).toEqual([
+      'createAddProjectController',
+      'displayPath',
       'importWorkspaceV2',
       'isSafeCovenAttachmentId',
+      'parseRepository',
       'reconcileSessions',
       'refreshProjectWorktrees',
       'sanitizePaneTree',
@@ -2094,7 +2097,7 @@ describe('Tauri workspace persistence model', () => {
       ['ensureFilesPane', null],
       ['createBrowserPane', null],
       ['openOrFocusGitPane', null],
-      ['openProjectPicker', undefined],
+      ['openAddProject', undefined],
     ] as const)('refuses %s before changing a workspace still being restored', async (name, refusal) => {
       const setStatus = vi.fn();
       const invoke = vi.fn();
@@ -2263,7 +2266,7 @@ describe('Tauri workspace persistence model', () => {
       const state = { threads: [thread], activeThreadId: null, workspaceNotRestored: true };
       const close = compileFunction<(id: string) => Promise<boolean>>(functionSource('closeThread'), {
         state, findThread: () => thread, isPersistentThread: () => false, noteStatusActivity: noop,
-        detachThreadPane: noop, forgetThreadInSets: noop, resolvePaneFocusSuccessor: noop, paneLayoutForThread: noop,
+        detachThreadPane: noop, resolvePaneFocusSuccessor: noop, paneLayoutForThread: noop,
         renderPaneWorkspace: noop, refreshSidebar: noop, refreshTabs: noop, attentionTracker: { forget: noop },
         saveWorkspaceNow: async () => { throw new Error('nothing was saved'); },
       });
@@ -2395,8 +2398,11 @@ describe('Tauri workspace persistence model', () => {
     for (const call of reconciles) {
       expect(call.slice(0, call.indexOf(');'))).toContain(`document: ${page}`);
     }
-    const open = mainSource.slice(mainSource.indexOf('invoke("native_project_open"'));
-    expect(open.slice(0, open.indexOf(');'))).toContain(`document: ${page}`);
+    for (const command of ['open', 'location', 'init', 'clone']) {
+      const calls = mainSource.split(`invoke("native_project_${command}",`).slice(1);
+      expect(calls).toHaveLength(1);
+      expect(calls[0].slice(0, calls[0].indexOf('});'))).toContain(`document: ${page}`);
+    }
     const attach = functionSource('attachThreadClient');
     const options = attach.slice(attach.indexOf('attachPtyAfterReload({'));
     expect(options.slice(0, options.indexOf('.then('))).toContain(`document: ${page}`);
@@ -2473,25 +2479,17 @@ describe('Tauri workspace persistence model', () => {
     expect(restore).not.toContain('native_session_create');
   });
 
-  test('reserves Control-T for shells and Control-A for Coven agents', () => {
+  test('starts a shell from Control-T and leaves Control-A and Control-D to the shell', () => {
     const shortcuts = functionSource('routeGlobalShortcut');
     expect(shortcuts).toMatch(
       /e\.ctrlKey && !e\.metaKey[\s\S]*e\.code === "KeyT"[\s\S]*runNewShellCommand/,
     );
-    expect(shortcuts).toMatch(
-      /e\.ctrlKey && !e\.metaKey[\s\S]*e\.code === "KeyA"[\s\S]*runNewThreadCommand/,
-    );
+    expect(shortcuts).not.toMatch(/KeyA|=== "d"/);
     expect(shortcuts).toMatch(/var meta = e\.metaKey \|\| e\.ctrlKey/);
   });
-
-  test('shows the Control shortcuts in the menu and help overlay', () => {
-    expect(indexHtml).toContain(
-      'Shell — login shell<span class="new-pane-key">⌃T</span>',
-    );
-    expect(indexHtml).toContain(
-      'Agent — Coven CLI<span class="new-pane-key">⌃A</span>',
-    );
-    expect(mainSource).toContain('["New shell pane", "⌃T"]');
-    expect(mainSource).toContain('["New agent pane (Coven CLI)", "⌃A"]');
+  test('lists one way to start a session and one to add a project in the help', () => {
+    expect(mainSource).toContain('["New session", "⌘T · ⌃T"]');
+    expect(mainSource).toContain('["Add a project", "⌘O"]');
+    expect(mainSource).not.toMatch(/\["(?:New agent|Choose an agent)/);
   });
 });

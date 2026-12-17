@@ -158,7 +158,6 @@ describe('Tauri physical terminal panes', () => {
     );
     const thread = await createThread({ project, command: '/bin/zsh' });
     const closeThread = compileFunction<(id: string) => Promise<boolean>>(functionSource('closeThread'), {
-      forgetThreadInSets: () => undefined,
       findThread: () => thread,
       detachThreadPane: () => null,
       retainFileFocusAfterThreadRemoval: () => false,
@@ -234,7 +233,6 @@ describe('Tauri physical terminal panes', () => {
     const starting = spawnPty(thread);
     expect(thread.startInFlight).toBe(true);
     const closeThread = compileFunction<(id: string) => Promise<boolean>>(functionSource('closeThread'), {
-      forgetThreadInSets: () => undefined,
       findThread: () => thread,
       detachThreadPane: () => null,
       retainFileFocusAfterThreadRemoval: () => false,
@@ -301,7 +299,6 @@ describe('Tauri physical terminal panes', () => {
     let renders = 0;
     let focused = 0;
     const closeThread = compileFunction<(id: string) => Promise<boolean>>(functionSource('closeThread'), {
-      forgetThreadInSets: () => undefined,
       findThread: (id: string) => state.threads.find((thread) => thread.id === id) || null,
       detachThreadPane: () => threadB.id,
       retainFileFocusAfterThreadRemoval,
@@ -416,7 +413,6 @@ describe('Tauri physical terminal panes', () => {
     });
     const focused: string[] = [];
     const closeThread = compileFunction<(id: string) => Promise<boolean>>(functionSource('closeThread'), {
-      forgetThreadInSets: () => undefined,
       findThread: (id: string) => state.threads.find((thread) => thread.id === id) || null,
       detachThreadPane: () => 'files-pane',
       retainFileFocusAfterThreadRemoval,
@@ -513,7 +509,6 @@ describe('Tauri physical terminal panes', () => {
       filesPaneHasCanvasFocus: () => true,
     });
     const closeThread = compileFunction<(id: string) => Promise<boolean>>(functionSource('closeThread'), {
-      forgetThreadInSets: () => undefined,
       findThread: (id: string) => state.threads.find((thread) => thread.id === id) || null,
       detachThreadPane: () => null,
       retainFileFocusAfterThreadRemoval,

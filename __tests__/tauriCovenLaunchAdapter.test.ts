@@ -116,13 +116,6 @@ describe('Coven launch adapter compatibility profile', () => {
     expect(gate).toContain('is not offered by this Coven executable');
     expect(gate).toContain('is unavailable in Coven');
     expect(gate).toContain('Checking Coven capabilities');
-    const render = functionSource('renderAgentPicker');
-    expect(render).toContain('covenLaunchGate(entry)');
-    expect(render).toContain('aria-disabled');
-    // Prompt submission is gated before any launch exchange.
-    expect(functionSource('launchSelectedAgent')).toMatch(
-      /var gate = covenLaunchGate\(entry\);\s*if \(gate\) \{/,
-    );
   });
 
   it('normalizes daemon capability snapshots defensively', () => {

@@ -150,6 +150,9 @@ export function compileFunction<T extends (...args: never[]) => unknown>(
     removeBrowserControlResource: async () => true,
     publishBrowserControlResource: async () => true,
     installBrowserAutomationForPair: async () => true,
+    browserReplacementInProgress: () => null,
+    reclaimBrowserDocument: () => {},
+    browserTabHasView: (tab: { created?: boolean } | null) => tab?.created === true,
     browserControlTitle: (url: string) => `Browser (${new URL(url).hostname})`,
     PsycheControl: { browserAutomationSource: () => 'trusted-automation-source' },
     browserTabForNativeLabel: () => null,
@@ -711,6 +714,7 @@ export function browserNativeEventHandlers(options: {
   const markBrowserTabLoaded = compileFunction<
     (nativeLabel: string, url: string, title: string) => boolean
   >(functionSource(mainJs, 'markBrowserTabLoaded'), {
+    browserUrlsMatch,
     browserNativeEventContext,
     browserTabLifecycle: lifecycle.browserTabLifecycle,
     normaliseBrowserEventTitle,

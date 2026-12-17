@@ -627,7 +627,6 @@ describe('Tauri Coven session project rail', () => {
   });
 
   it('keeps local row controls and scoped mixed-source styles', () => {
-    expect(styles).toMatch(/\.session-subsection-label\s*\{[^}]*text-transform:\s*uppercase;[^}]*letter-spacing:/s);
     expect(styles).toMatch(/\.session-row-wrap\s*\{[^}]*position:\s*relative;/s);
     expect(styles).toMatch(/\.session-row\.inline-edit-hidden\s*\{[^}]*visibility:\s*hidden;/s);
     expect(styles).toMatch(/\.session-row-wrap\s*>\s*\.inline-edit\s*\{[^}]*position:\s*absolute;/s);
@@ -645,7 +644,6 @@ describe('Tauri Coven session project rail', () => {
     // Selection is a neutral fill; only the focus bar is violet.
     expect(styles).toMatch(/\.session-row\.active\s*\{[^}]*background:\s*var\(--surface-3\);/s);
     expect(styles).toMatch(/\.session-glyph\.git-dirty\s*\{\s*color:\s*var\(--warn\);/);
-    expect(styles).toMatch(/\.session-set-swatch\s*\{[^}]*border-radius:\s*2px;/s);
     expect(styles).toMatch(/\.session-disclosure\s*\{[^}]*background:\s*transparent;/s);
     expect(styles).toMatch(
       /\.session-status\s*\{[^}]*flex-direction:\s*row;[^}]*white-space:\s*nowrap;/s,
@@ -670,12 +668,12 @@ describe('Tauri Coven session project rail', () => {
     expect(rowSource).not.toContain('document.createElement("button")');
     expect(rowSource).toContain('role", "treeitem');
     expect(rowSource).toContain('aria-selected');
-    expect(rowSource).toContain('paneGlyphFor(rowModel.kind)');
+    expect(rowSource).toContain('setSessionGlyph(icon, rowModel.agent, rowModel.kind);');
   });
 
   it('keeps honest shell sequencing and promotes the rendered list to a tree', () => {
     expect(indexHtml).toContain(
-      '<div class="session-list" id="session-list" role="tree" aria-label="Sessions by project, branch, and category"></div>',
+      '<div class="session-list" id="session-list" role="tree" aria-label="Sessions by project"></div>',
     );
     const rendererSource = extractFunctionSource(mainJs, 'renderSessionList');
     expect(rendererSource).toContain('sessionListEl.setAttribute("role", "tree")');
@@ -685,8 +683,8 @@ describe('Tauri Coven session project rail', () => {
     renderer.render();
     const tree = renderer.sessionListEl;
     expect(tree.querySelector('.session-project')?.getAttribute('aria-level')).toBe('1');
-    expect(tree.querySelector('.session-branch')?.getAttribute('aria-level')).toBe('2');
-    expect(tree.querySelector('.session-branch')?.getAttribute('aria-disabled')).toBeNull();
-    expect(tree.querySelector('.session-row')?.getAttribute('aria-level')).toBe('3');
+    // Two levels: the branch leads the row's second line instead of a group.
+    expect(tree.querySelector('.session-branch')).toBeNull();
+    expect(tree.querySelector('.session-row')?.getAttribute('aria-level')).toBe('2');
   });
 });

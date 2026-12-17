@@ -44,34 +44,11 @@ function compileFunction<T extends (...args: never[]) => unknown>(
   )(...Object.values(resolvedDependencies)) as T;
 }
 
-function compileScopedPaneRoot() {
-  return compileFunction<(layout: { root: unknown; activeSetId?: string | null }) => unknown>(
-    extractFunctionSource('scopedPaneRoot'),
-    {
-      findFocusSet: () => null,
-      canvasSurfaceById: () => null,
-      PsychePanes,
-    },
-  );
-}
-
-function compilePaneFocusEligible() {
-  return compileFunction<(layout: { root: unknown; activeSetId?: string | null }, threadId: string) => boolean>(
-    extractFunctionSource('paneFocusEligible'),
-    {
-      scopedPaneRoot: compileScopedPaneRoot(),
-      PsychePanes,
-    },
-  );
-}
-
 function compilePaneSurfaceFocusEligible() {
   return compileFunction<(
-    layout: { root?: unknown; activeSetId?: string | null } | null,
     surface: { id: string; kind?: string; hidden?: boolean; closing?: boolean; closeStarted?: boolean } | null,
   ) => boolean>(extractFunctionSource('paneSurfaceFocusEligible'), {
     browserPaneIsClosing: () => false,
-    paneFocusEligible: compilePaneFocusEligible(),
   });
 }
 
@@ -79,13 +56,12 @@ function compileResolvePaneFocusSuccessor(
   canvasSurfaceById: (id: string) => { id: string; kind?: string; hidden?: boolean; closing?: boolean; closeStarted?: boolean } | null,
 ) {
   return compileFunction<(
-    layout: { root?: unknown; activeSetId?: string | null } | null,
+    layout: { root?: unknown } | null,
     preferredId: string | null,
     threadsOnly?: boolean,
   ) => string | null>(extractFunctionSource('resolvePaneFocusSuccessor'), {
     canvasSurfaceById,
     paneSurfaceFocusEligible: compilePaneSurfaceFocusEligible(),
-    scopedPaneRoot: compileScopedPaneRoot(),
     PsychePanes,
   });
 }
@@ -167,14 +143,15 @@ describe('native Files pane layout contract', () => {
     const key = 'project-a\0/worktree';
     const paneLayouts = new Map([[
       key,
-      { root: terminalLeaf, focusedLeafId: terminalLeaf.id, activeSetId: 'set-a' },
+      { root: terminalLeaf, focusedLeafId: terminalLeaf.id, spanMode: 'row' },
     ]]);
     let counter = 0;
     const prepare = compileFunction<(pane: {
       id: string; projectId: string; workspaceRoot: string;
     }) => { key: string; value: Record<string, unknown> }>(
-      extractFunctionSource('prepareFilesPanePlacement'),
+      `(() => { ${extractFunctionSource('paneAnchor')}; return ${extractFunctionSource('prepareFilesPanePlacement')}; })()`,
       {
+        findThread: () => null,
         filesPaneKey: () => key,
         paneLayouts,
         PsychePanes,
@@ -192,7 +169,7 @@ describe('native Files pane layout contract', () => {
     ]);
     expect(placement.value.focusedLeafId).toBe('files-pane');
     expect(placement.value.maximizedLeafId).toBe('files-pane');
-    expect(placement.value.activeSetId).toBe('set-a');
+    expect(placement.value.spanMode).toBe('row');
   });
 
   it('uses the Files leaf directly when the pane tree has no root', () => {
@@ -219,62 +196,6 @@ describe('native Files pane layout contract', () => {
     );
     expect(placement.value.focusedLeafId).toBe('files-pane');
     expect(placement.value.maximizedLeafId).toBeNull();
-  });
-
-  it('keeps Files in a focus-set projection without changing set membership', () => {
-    const terminalLeaf = PsychePanes.createLeaf('terminal-leaf', 'thread-a');
-    const filesLeaf = PsychePanes.createLeaf('files-pane', 'files-pane');
-    const layout = {
-      root: PsychePanes.insertRelative(
-        terminalLeaf, terminalLeaf.id, filesLeaf, 'split-a', 'right',
-      ),
-      activeSetId: 'set-a',
-    };
-    const set = { id: 'set-a', threadIds: ['thread-a'] };
-    const scopedPaneRoot = compileFunction<(value: typeof layout) => unknown>(
-      extractFunctionSource('scopedPaneRoot'),
-      {
-        findFocusSet: () => set,
-        canvasSurfaceById: (id: string) => id === 'files-pane'
-          ? { id, kind: 'files' }
-          : { id, kind: 'shell' },
-        PsychePanes,
-      },
-    );
-
-    expect(PsychePanes.leafIds(scopedPaneRoot(layout))).toEqual([
-      'terminal-leaf', 'files-pane',
-    ]);
-    expect(set.threadIds).toEqual(['thread-a']);
-  });
-
-  it('clears a stale focus set before adding Files to its projection', () => {
-    const terminalLeaf = PsychePanes.createLeaf('terminal-leaf', 'thread-b');
-    const filesLeaf = PsychePanes.createLeaf('files-pane', 'files-pane');
-    const layout = {
-      root: PsychePanes.insertRelative(
-        terminalLeaf, terminalLeaf.id, filesLeaf, 'split-a', 'right',
-      ),
-      activeSetId: 'set-a' as string | null,
-    };
-    const set = { id: 'set-a', threadIds: ['missing-thread'] };
-    const scopedPaneRoot = compileFunction<(value: typeof layout) => unknown>(
-      extractFunctionSource('scopedPaneRoot'),
-      {
-        findFocusSet: () => set,
-        canvasSurfaceById: (id: string) => id === 'files-pane'
-          ? { id, kind: 'files' }
-          : { id, kind: 'shell' },
-        PsychePanes,
-      },
-    );
-
-    expect(scopedPaneRoot(layout)).toBe(layout.root);
-    expect(PsychePanes.leafIds(layout.root)).toEqual([
-      'terminal-leaf', 'files-pane',
-    ]);
-    expect(layout.activeSetId).toBeNull();
-    expect(set.threadIds).toEqual(['missing-thread']);
   });
 
   it('renders a surviving Files surface after closing the active terminal', async () => {
@@ -316,9 +237,7 @@ describe('native Files pane layout contract', () => {
         },
         canvasThreadIds: () => [],
         paneLayoutForThread: () => layout,
-        paneFocusEligible: () => true,
         paneSurfaceFocusEligible,
-        forgetThreadInSets: () => undefined,
         detachThreadPane: () => { layout.focusedLeafId = filesPane.id; return filesPane.id; },
         retainFileFocusAfterThreadRemoval: () => false,
         pendingDataBuffers: new Map(),
@@ -358,7 +277,6 @@ describe('native Files pane layout contract', () => {
     for (const name of [
       'handlePtyExit',
       'resolveImageDropTarget',
-      'applySetScopeForThread',
     ]) {
       const source = extractFunctionSource(name);
       expect(source, name).toContain('findThread');

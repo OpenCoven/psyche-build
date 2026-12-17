@@ -121,6 +121,15 @@ describe('support bundle application controller', () => {
     dialog.key('Tab'); expect(doc.activeElement).toBe(action);
     dialog.key('Escape'); expect(dialog.hidden).toBe(true); expect(doc.activeElement).toBe(trigger);
   });
+  it('starts Help on its first setting and includes the settings in the Tab order', () => {
+    const doc: { activeElement: Element | null } = { activeElement: null };
+    const [dialog, trigger, action, close, choose, clear] = Array.from({ length: 6 }, () => new Element(doc));
+    const controller = createHelpModalController({ dialog, trigger, action, close, controls: [choose, clear], getActiveElement: () => doc.activeElement });
+    controller.setOpen(true); expect(doc.activeElement).toBe(choose);
+    const order = [clear, action, close, choose];
+    for (const next of order) { dialog.key('Tab'); expect(doc.activeElement).toBe(next); }
+    clear.visible = false; dialog.key('Tab'); expect(doc.activeElement).toBe(action);
+  });
   it('opens accessibly, displays collection progress and prevents duplicate starts', async () => {
     let resolve!: (value: any) => void;
     const pending = new Promise(r => { resolve = r; });

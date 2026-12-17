@@ -628,8 +628,7 @@ describe('native CodeMirror workspace editor surface', () => {
   });
 
   it('provides one accessible native decision dialog for dirty and conflict flows', () => {
-    expect(indexHtml.match(/<dialog\b/g)).toHaveLength(1);
-    expect(indexHtml).toMatch(/<dialog[^>]*id="dirty-file-dialog"[^>]*>/);
+    expect(indexHtml.match(/<dialog[^>]*id="dirty-file-dialog"[^>]*>/g)).toHaveLength(1);
     for (const id of [
       'dirty-file-title',
       'dirty-file-message',

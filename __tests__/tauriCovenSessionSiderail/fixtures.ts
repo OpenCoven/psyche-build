@@ -150,6 +150,10 @@ export class FakeElement {
           this.className = `${this.className} ${name}`.trim();
         }
       },
+      toggle: (name: string, force: boolean) => {
+        if (force) this.classList.add(name);
+        else this.classList.remove(name);
+      },
       remove: (name: string) => {
         this.className = this.className
           .split(/\s+/)
@@ -208,16 +212,6 @@ export class FakeElement {
       const onCanvas = new FakeElement('span');
       onCanvas.className = 'session-oncanvas';
       titleRow.appendChild(onCanvas);
-    }
-    // Focus-set membership swatches, one per set the pane belongs to.
-    for (const match of this.html.matchAll(
-      /<span class="session-set-swatch" data-set="(\d)" title="([^"]*)"/g,
-    )) {
-      const swatch = new FakeElement('span');
-      swatch.className = 'session-set-swatch';
-      swatch.dataset.set = match[1];
-      swatch.title = decodeHtml(match[2]);
-      titleRow.appendChild(swatch);
     }
     const subElement = new FakeElement('span');
     subElement.className = 'session-sub';
@@ -434,6 +428,8 @@ class FakeDocument {
     this.connectRoot(this.body);
   }
 
+  createElementNS(_namespace: string, tagName: string) { return this.createElement(tagName); }
+
   connectRoot(element: FakeElement) {
     this.connectedRoots.add(element);
   }
@@ -542,12 +538,10 @@ export function createRenderer(options: {
   openProjectAppearancePopover?: (project: Project, anchor: FakeElement) => unknown;
   realEdit?: boolean;
   canvasThreadIds?: string[];
-  focusSets?: Array<{ id: string; index: number; name: string; key: string; threadIds: string[] }>;
-  scopingSet?: { id: string; name: string; threadIds: string[] } | null;
   paneLayout?: { maximizedLeafId?: string | null };
-  setPicking?: { key: string; picked: string[] } | null;
   selectedSessionKey?: string;
   typeFilter?: string;
+  projectFilter?: string[];
   localStorageReadError?: unknown;
   localStorageWriteError?: unknown;
 } = {}) {
@@ -641,19 +635,10 @@ export function createRenderer(options: {
   const toastTimeouts: number[] = [];
   const onCanvasIds = options.canvasThreadIds ?? [];
   const canvasThreadIds = vi.fn(() => onCanvasIds);
-  // Focus sets: the membership model is real (setsForThread / isPicked run from
-  // main.js), while the actions that need a live pane layout are spied.
-  const focusSets = options.focusSets ?? [];
-  const scopingSet = options.scopingSet ?? null;
-  const removeFromFocusSet = vi.fn<(...args: unknown[]) => unknown>();
-  const applySetScopeForThread = vi.fn((_thread?: LocalThread) => {
-    if (options.paneLayout) options.paneLayout.maximizedLeafId = null;
-  });
-  const activateFocusSet = vi.fn<(...args: unknown[]) => unknown>();
-  const clearFocusSet = vi.fn<(...args: unknown[]) => unknown>();
   const settings = {
     selectedSessionKey: options.selectedSessionKey ?? '',
     sessionFilter: options.typeFilter ?? 'all',
+    projectFilter: options.projectFilter ?? [],
     sidebarTab: 'sessions',
   };
   const saveSettings = vi.fn<(...args: unknown[]) => unknown>();
@@ -677,8 +662,6 @@ export function createRenderer(options: {
     'var covenSessionCloseFlights = new Set();',
     'var covenSessionMutationGeneration = 0;',
     'var PROJECT_APPEARANCES_KEY = "psyche.tauri.project-appearances.v1";',
-    'var focusSets = seedFocusSets;',
-    'var setPicking = seedSetPicking;',
     'var deferredStatusMessages = [];',
     'var statusAlertEl = seedStatusAlertEl;',
     'var toastEl = seedToastEl;',
@@ -693,10 +676,6 @@ export function createRenderer(options: {
     extractFunctionSource(mainJs, 'loadProjectAppearances'),
     'var projectAppearances = loadProjectAppearances();',
     extractFunctionSource(mainJs, 'paneLayoutKey'),
-    extractFunctionSource(mainJs, 'findFocusSet'),
-    extractFunctionSource(mainJs, 'setsForThread'),
-    extractFunctionSource(mainJs, 'isPicked'),
-    extractFunctionSource(mainJs, 'toggleSetPick'),
     extractFunctionSource(mainJs, 'isDormantThread'),
     extractFunctionSource(mainJs, 'syncLocalSidebarStatusKeys'),
     extractFunctionSource(mainJs, 'covenRootDepth'),
@@ -720,7 +699,6 @@ export function createRenderer(options: {
     extractFunctionSource(mainJs, 'appendHighlightedText'),
     extractFunctionSource(mainJs, 'createDisclosure'),
     extractFunctionSource(mainJs, 'createStatusIndicator'),
-    extractFunctionSource(mainJs, 'createCategoryLabel'),
     extractFunctionSource(mainJs, 'visibleSessionTreeItems'),
     extractFunctionSource(mainJs, 'focusSessionTreeItem'),
     extractFunctionSource(mainJs, 'parentSessionTreeItem'),
@@ -732,6 +710,7 @@ export function createRenderer(options: {
     extractFunctionSource(mainJs, 'threadIsToolPane'),
     extractFunctionSource(mainJs, 'sessionCloseLabel'),
     extractFunctionSource(mainJs, 'localSessionContextActions'),
+    extractFunctionSource(mainJs, 'withBranchContextActions'),
     'var projectAppearancePopover = null;',
     'var projectAppearancePopoverRestoreKey = "";',
     extractFunctionSource(mainJs, 'closeProjectAppearancePopover'),
@@ -740,11 +719,22 @@ export function createRenderer(options: {
     extractFunctionSource(mainJs, 'applyProjectAppearance'),
     extractFunctionSource(mainJs, 'browserPaneLifecycle'),
     extractFunctionSource(mainJs, 'browserPaneIsClosing'),
+    // The project row's controls run in tauriProjectPaneToggle.test.ts.
+    'var filesPanes = new Map();',
+    'function filesPaneKey(projectId, root) { return projectId + "\\n" + root; }',
+    extractFunctionSource(mainJs, 'findBrowserPane'),
+    extractFunctionSource(mainJs, 'hiddenProjectPanes'),
+    extractFunctionSource(mainJs, 'projectBrowserIsOpen'),
+    'function showHiddenProjectPanes() {}',
+    'function toggleProjectBrowser() {}',
     extractFunctionSource(mainJs, 'findFocusableThread'),
     extractFunctionSource(mainJs, 'focusThreadFromSidebar'),
     // Tree motion is exercised in tauriBranchedTree.test.ts.
     'function captureSessionTreeMotion() { return null; }',
     'function settleSessionTreeMotion() {}',
+    extractFunctionSource(mainJs, 'activeProject'),
+    extractFunctionSource(mainJs, 'syncSidebarProjectFilter'),
+    extractFunctionSource(mainJs, 'setSessionGlyph'),
     extractFunctionSource(mainJs, 'wireLocalRow'),
     extractFunctionSource(mainJs, 'wireCovenRow'),
     extractFunctionSource(mainJs, 'renderSessionList'),
@@ -757,8 +747,7 @@ export function createRenderer(options: {
     'requestThreadClose', 'hideThread', 'renameThread', 'editLabelInline',
     'openCovenSession', 'setStatus',
     'canvasThreadIds', 'paneGlyphFor', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout',
-    'seedFocusSets', 'seedSetPicking', 'refreshSidebar', 'activeFocusSet', 'paneLayoutForThread',
-    'removeFromFocusSet', 'applySetScopeForThread', 'activateFocusSet', 'clearFocusSet',
+    'refreshSidebar', 'paneLayoutForThread',
     'settings', 'saveSettings', 'seedSessionTypeFilter', 'findThread', 'findProject',
     'saveWorkspaceSoon', 'activateProjectWorktree', 'showProjectFiles', 'setSessionTypeFilter',
     'openSessionContextMenu', 'openProjectAppearancePopover', 'removeProject',
@@ -773,8 +762,6 @@ export function createRenderer(options: {
       disarmSessionClose: disarmSessionClose,
       closeCovenSession: closeCovenSession,
       handleTreeKeydown: handleSessionTreeKeydown,
-      toggleSetPick: toggleSetPick,
-      picked: function () { return setPicking ? setPicking.picked.slice() : null; },
       saveProjectAppearances: saveProjectAppearances,
       applyProjectAppearance: applyProjectAppearance,
       browserPaneLifecycle: browserPaneLifecycle,
@@ -828,15 +815,8 @@ export function createRenderer(options: {
       return 1;
     },
     () => undefined,
-    focusSets,
-    options.setPicking ?? null,
     () => { harness.render(); },
-    () => scopingSet,
     () => options.paneLayout ?? null,
-    removeFromFocusSet,
-    applySetScopeForThread,
-    activateFocusSet,
-    clearFocusSet,
     settings,
     saveSettings,
     settings.sessionFilter,
@@ -863,8 +843,6 @@ export function createRenderer(options: {
     disarmSessionClose: (options?: { restoreFocus?: boolean }) => void;
     closeCovenSession: (session: RemoteSession) => Promise<boolean>;
     handleTreeKeydown: (event: FakeEvent) => void;
-    toggleSetPick: (threadId: string) => void;
-    picked: () => string[] | null;
     saveProjectAppearances: () => boolean;
     applyProjectAppearance: (
       project: Project | null | undefined,
@@ -886,11 +864,6 @@ export function createRenderer(options: {
     composerInputEl,
     state,
     discovery,
-    focusSets,
-    removeFromFocusSet,
-    applySetScopeForThread,
-    activateFocusSet,
-    clearFocusSet,
     settings,
     saveSettings,
     saveWorkspaceSoon,

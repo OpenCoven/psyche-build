@@ -138,7 +138,7 @@ describe('Tauri GPU diagnostics panel', () => {
         return thread.terminalController;
       },
       isLiveThread: () => state.threads.includes(thread), isPersistentThread: () => false,
-      setStatus: () => {}, forgetThreadInSets: () => {}, detachThreadPane: () => {},
+      setStatus: () => {}, detachThreadPane: () => {},
       renderPaneWorkspace: () => {}, refreshSidebar: () => {}, refreshTabs: () => {},
       syncThreadPaneMetadata: () => {}, paneLayouts: new Map(), setSidebarOpen: () => {},
       renderBrowserTabs: () => {}, syncUrlInput: () => {},
@@ -248,7 +248,7 @@ describe('Tauri GPU diagnostics panel', () => {
         }
       },
       syncUrlInput: () => {}, isPersistentThread: () => false, setStatus: () => {},
-      forgetThreadInSets: () => {}, detachThreadPane: () => {},
+      detachThreadPane: () => {},
       ensureBrowserModel: () => browser, browserTabLifecycle: () => lifecycle,
       browserLabelForTab: () => 'diagnostic-label', boundedBrowserError: String,
       installBrowserAutomationForPair: async () => true, invalidateBrowserNavigation: () => {},
@@ -380,7 +380,7 @@ describe('Tauri GPU diagnostics panel', () => {
     const deps = {
       state, invoke, findThread: (id: string) => state.threads.find((t) => t.id === id),
       isPersistentThread: () => false, setStatus: vi.fn(),
-      forgetThreadInSets: vi.fn(), detachThreadPane: vi.fn(),
+      detachThreadPane: vi.fn(),
       renderPaneWorkspace: vi.fn(), refreshSidebar: vi.fn(), refreshTabs: vi.fn(),
       controller,
       gpuDiagnosticsStressResources: resources,

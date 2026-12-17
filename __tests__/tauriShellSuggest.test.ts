@@ -1,0 +1,505 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { describe, expect, it, vi } from 'vitest';
+
+const app = 'native/desktop/psyche-build-tauri';
+const mainJs = readFileSync(`${app}/web/main.js`, 'utf8');
+const indexHtml = readFileSync(`${app}/web/index.html`, 'utf8');
+const stylesCss = readFileSync(`${app}/web/styles.css`, 'utf8');
+const input = await import(pathToFileURL(resolve(`${app}/web/input/input-entry.js`)).href);
+
+function functionSource(name: string): string {
+  const start = mainJs.search(new RegExp(`(?:async )?function ${name}\\(`));
+  if (start === -1) throw new Error(`missing function ${name}`);
+  let depth = 0;
+  for (let index = mainJs.indexOf('{', start); index < mainJs.length; index += 1) {
+    if (mainJs[index] === '{') depth += 1;
+    if (mainJs[index] === '}' && --depth === 0) return mainJs.slice(start, index + 1);
+  }
+  throw new Error(`unterminated function ${name}`);
+}
+
+const line = (text: string) => ({
+  translateToString: (_trim?: boolean, start = 0, end = text.length) => text.slice(start, end),
+});
+
+describe('what to suggest', () => {
+  it('offers the newest earlier line that fits, from this folder first', () => {
+    const history = input.createShellHistory();
+    history.add('pnpm test', '/elsewhere');
+    history.add('pnpm typecheck', '/repo');
+    history.add('pnpm test --watch', '/elsewhere');
+    expect(input.historySuggestion(history.entries, 'pnpm t', '/repo')).toBe('ypecheck');
+    expect(input.historySuggestion(history.entries, 'pnpm te', '/repo')).toBe('st --watch');
+    expect(input.historySuggestion(history.entries, 'pnpm typecheck', '/repo')).toBe('');
+    expect(input.historySuggestion(history.entries, ' ', '/repo')).toBe('');
+  });
+
+  it('keeps out lines the shell keeps out, ones that look secret, and repeats', () => {
+    const history = input.createShellHistory(3);
+    for (const kept of ['ls', 'git status', 'ls']) expect(history.add(kept, '/r')).toBe(true);
+    for (const dropped of [' export X=1', '', 'export GITHUB_TOKEN=abc', 'curl -H "Authorization: Bearer x"',
+      'mysql --password=hunter2', `echo ${'a'.repeat(501)}`, 'use sk-abcdefghijkl']) {
+      expect(history.add(dropped, '/r'), dropped).toBe(false);
+    }
+    expect(history.entries.map((entry: { line: string }) => entry.line)).toEqual(['ls', 'git status']);
+    history.add('pwd', '/r');
+    history.add('whoami', '/r');
+    expect(history.entries).toHaveLength(3);
+  });
+
+  it('never offers to run again what deletes, overwrites or forces', () => {
+    for (const risky of ['rm -rf build', 'sudo make install', 'git reset --hard HEAD~1', 'git clean -fdx',
+      'git push --force origin main', 'git push origin main -f', 'echo x > notes.md', 'cat a | tee b; rm b',
+      'git branch -D old', 'git checkout -- .', 'dd if=/dev/zero of=x', 'kill -9 1', ': > log']) {
+      expect(input.isRiskyLine(risky), risky).toBe(true);
+    }
+    for (const fine of ['git push origin main', 'git checkout main', 'git checkout -b new', 'pnpm build', 'ls -la',
+      'echo x >> notes.md', 'pnpm test 2>&1 | less', 'make 2>/dev/null', 'git log | head']) {
+      expect(input.isRiskyLine(fine), fine).toBe(false);
+    }
+    const history = input.createShellHistory();
+    history.add('rm -rf dist', '/r');
+    expect(input.historySuggestion(history.entries, 'rm', '/r')).toBe('');
+  });
+
+  it('knows whether a command, subcommand, script or path comes next', () => {
+    const at = (typed: string) => input.completionRequest(typed, '/repo/app');
+    expect(at('gi')).toEqual({ kind: 'command', prefix: 'gi' });
+    expect(at('g')).toBeNull();
+    expect(at('git sw')).toEqual({ kind: 'subcommand', command: 'git', prefix: 'sw' });
+    expect(at('git ')).toBeNull();
+    expect(at('pnpm t')).toEqual({ kind: 'script', command: 'pnpm', prefix: 't', scriptsOnly: false });
+    expect(at('npm run b')).toEqual({ kind: 'script', command: 'npm', prefix: 'b', scriptsOnly: true });
+    expect(at('cat src/ma')).toEqual({ kind: 'path', directory: '/repo/app/src', prefix: 'ma', directoriesOnly: false });
+    expect(at('cd ../li')).toEqual({ kind: 'path', directory: '/repo', prefix: 'li', directoriesOnly: true });
+    expect(at('./scr')).toEqual({ kind: 'path', directory: '/repo/app', prefix: 'scr', directoriesOnly: false });
+    expect(at('vim my\\ no')).toEqual({ kind: 'path', directory: '/repo/app', prefix: 'my no', directoriesOnly: false });
+    expect(at('ls && cat RE')).toEqual({ kind: 'path', directory: '/repo/app', prefix: 'RE', directoriesOnly: false });
+    expect(at('NODE_ENV=test pn')).toEqual({ kind: 'command', prefix: 'pn' });
+    expect(at('CI=1 pnpm t')).toMatchObject({ kind: 'script', command: 'pnpm' });
+    for (const none of ['cat "my no', "echo 'x", 'ls -l', 'cat ~/x', 'cat a=b', 'cat a\\']) expect(at(none), none).toBeNull();
+    expect(input.completionRequest('cat x', '')).toBeNull();
+  });
+
+  it('completes a name as the shell would need it typed', () => {
+    const entries = [
+      { name: 'node_modules', isDir: true }, { name: 'notes (old).md', isDir: false },
+      { name: 'src', isDir: true }, { name: 'scripts', isDir: true }, { name: '.env', isDir: false },
+      { name: 'README.md', isDir: false },
+    ];
+    const complete = (prefix: string, directoriesOnly = false) =>
+      input.completeFromEntries(entries, { prefix, directoriesOnly });
+    expect(complete('no')).toEqual({ text: 'tes\\ \\(old\\).md', count: 2 });
+    expect(complete('s')).toEqual({ text: 'rc/', count: 2 });
+    expect(complete('R')).toEqual({ text: 'EADME.md', count: 1 });
+    expect(complete('README.md')).toEqual({ text: '', count: 0 });
+    expect(complete('')).toMatchObject({ count: 5 });
+    expect(complete('.')).toEqual({ text: 'env', count: 1 });
+    expect(complete('R', true)).toEqual({ text: '', count: 0 });
+    expect(input.completeFromWords(['status', 'switch', 'show'], 's')).toEqual({ text: 'tatus', count: 3 });
+  });
+
+  it('reads package scripts, and nothing from a broken file', () => {
+    expect(input.packageScripts('{"scripts":{"dev":"vite","test:unit":"vitest","bad name":"x"}}')).toEqual(['dev', 'test:unit']);
+    for (const broken of ['{', '{"scripts":"dev"}', 'null', '{}']) expect(input.packageScripts(broken)).toEqual([]);
+  });
+
+  it('tells keys from what the terminal sends by itself', () => {
+    for (const report of ['\x1b[I', '\x1b[O', '\x1b[<0;10;5M', '\x1b[<0;10;5m\x1b[<64;3;2M', '\x1b[M !!', '\x1b[12;3R',
+      '\x1b[?1;2c', '\x1b[0n', '\x1b]11;rgb:1a1a/1a1a/1a1a\x1b\\', '\x1b]10;rgb:ffff/ffff/ffff\x07']) {
+      expect(input.isTerminalReport(report), JSON.stringify(report)).toBe(true);
+    }
+    for (const key of ['a', 'ls', '\r', '\x1b[A', '\x1b[D', '\x1b[3~', '\x1bb', '\x1b', '\x1b[200~ls\x1b[201~', '\x1b[Ix']) {
+      expect(input.isTerminalReport(key), JSON.stringify(key)).toBe(false);
+    }
+  });
+
+  it('takes a word at a time', () => {
+    expect(input.nextWord('ommit -m "x"')).toBe('ommit ');
+    expect(input.nextWord('rc/lib/main.ts')).toBe('rc/');
+    expect(input.nextWord(' --watch')).toBe(' --watch');
+  });
+
+  it('reads what is typed only when it is plainly on the prompt line', () => {
+    const typed = (text: string, cursorX: number, anchor = { x: 2, y: 0 }, cursorY = 0) =>
+      input.typedAtPrompt({ anchor, cursorX, cursorY, line: line(text), cols: 40 });
+    expect(typed('$ git st', 8)).toBe('git st');
+    expect(typed('$ ', 2)).toBe('');
+    expect(typed('$ git st', 5)).toBeNull();
+    expect(typed('$ git stash', 8)).toBeNull();
+    expect(typed('$ git st', 8, { x: 2, y: 0 }, 1)).toBeNull();
+    expect(typed('$ git st', 1)).toBeNull();
+    expect(typed('$ git st', 8, null as never)).toBeNull();
+    expect(input.roomAfterCursor(line(`$ ls${' '.repeat(26)}main 10:42`), 4, 40)).toBe(25);
+    expect(input.roomAfterCursor(line('$ ls'), 4, 40)).toBe(36);
+  });
+});
+
+describe('suggestions in a shell pane', () => {
+  type Thread = Record<string, any>;
+
+  function page({ listing = {} as Record<string, Array<{ name: string; is_dir: boolean }>>, files = {} as Record<string, string> } = {}) {
+    const cols = 40;
+    const rows = Array.from({ length: 6 }, () => ' '.repeat(cols));
+    const buffer = {
+      baseY: 0, viewportY: 0, cursorX: 0, cursorY: 0,
+      getLine: (y: number) => (rows[y] === undefined ? undefined : line(rows[y])),
+    };
+    const print = (text: string) => {
+      for (const char of text) {
+        if (char === '\r') {
+          buffer.cursorY += 1;
+          buffer.cursorX = 0;
+          print('$ ');
+        } else if (char === '\x7f') {
+          buffer.cursorX -= 1;
+          rows[buffer.cursorY] = `${rows[buffer.cursorY].slice(0, buffer.cursorX)} ${rows[buffer.cursorY].slice(buffer.cursorX + 1)}`;
+        } else if (char >= ' ') {
+          const row = rows[buffer.cursorY];
+          rows[buffer.cursorY] = row.slice(0, buffer.cursorX) + char + row.slice(buffer.cursorX + 1);
+          buffer.cursorX += 1;
+        }
+      }
+    };
+    const shell = { echo: true, late: null as string[] | null, holdListing: false };
+    const held: Array<() => void> = [];
+    const ghosts: Array<Record<string, any>> = [];
+    const screen = {
+      clientWidth: 360, clientHeight: 96,
+      appendChild(child: Record<string, any>) { child.parentNode = screen; ghosts.push(child); },
+    };
+    const textarea = {};
+    const document: Record<string, any> = {
+      activeElement: textarea,
+      createElement: (tag: string) => (tag === 'canvas'
+        ? { getContext: () => ({ font: '', measureText: () => ({ width: 8 }) }) }
+        : { tag, style: {}, hidden: false, textContent: '', setAttribute: vi.fn() }),
+    };
+    const frames: Array<() => void> = [];
+    const settings = { shellSuggestions: true };
+    const invoke = vi.fn(async (command: string, args: { root: string; path: string }) => {
+      if (command === 'fs_list_dir') {
+        if (shell.holdListing) await new Promise<void>((done) => held.push(done));
+        if (!(args.path in listing)) throw new Error('not a directory');
+        return listing[args.path];
+      }
+      if (command === 'fs_read_text') {
+        if (!(args.path in files)) throw new Error('missing');
+        return { text: files[args.path], binary: false };
+      }
+      throw new Error(command);
+    });
+    const scheduleSessionActivity = vi.fn();
+    const sent: string[] = [];
+    const handlers: Record<string, Array<(...args: any[]) => any>> = { focusin: [], focusout: [] };
+    let keyHandler: (event: Record<string, any>) => boolean = () => true;
+    const thread: Thread = {
+      id: 't', kind: 'shell', projectId: 'p', worktreePath: '/repo', atPrompt: true, promptCwd: '/repo',
+      host: {
+        contains: (element: unknown) => element === textarea,
+        querySelector: (selector: string) => (selector === '.xterm-screen' ? screen : null),
+        addEventListener: (name: string, handler: () => void) => handlers[name].push(handler),
+      },
+      term: {
+        cols, rows: 6, options: { fontSize: 13, fontFamily: 'Menlo' }, buffer: { active: buffer },
+        onWriteParsed: (listener: () => void) => { parsed = listener; }, onScroll: vi.fn(),
+        attachCustomKeyEventHandler: (handler: typeof keyHandler) => { keyHandler = handler; },
+      },
+    };
+    const names = ['shellHistoryFor', 'shellSuggestionState', 'isShellThread', 'shellCursor', 'shellCompletionRoot',
+      'shellListing', 'shellScripts', 'shellCompletion', 'scheduleShellSuggestion', 'hideShellSuggestion',
+      'updateShellSuggestion', 'drawShellSuggestion', 'shellCharWidth', 'shellTypedNow', 'noteShellInput', 'acceptShellSuggestion',
+      'attachShellSuggestions'];
+    let api: Record<string, (...args: any[]) => any> = {};
+    let parsed = () => {};
+    const routeTerminalData = (target: Thread, data: string) => {
+      api.noteShellInput(target, data);
+      sent.push(data);
+      if (shell.late) {
+        shell.late.push(data);
+      } else if (shell.echo || data === '\r') {
+        print(data);
+        parsed();
+      }
+    };
+    api = Function(
+      'settings', 'document', 'requestAnimationFrame', 'invoke', 'findProject', 'isDormantThread',
+      'PsycheTerminalInput', 'scheduleSessionActivity', 'routeTerminalData',
+      `"use strict"; var shellHistories = new Map(), shellListings = new Map(), shellCharWidths = new Map(), SHELL_LISTING_TTL_MS = 4000;
+      ${names.map(functionSource).join('\n')}
+      return { ${names.join(', ')} };`,
+    )(settings, document, (callback: () => void) => frames.push(callback), invoke,
+      (id: string) => (id === 'p' ? { id: 'p', root: '/repo' } : null), () => false,
+      input, scheduleSessionActivity, routeTerminalData);
+    api.attachShellSuggestions(thread, thread.term);
+    print('$ ');
+    parsed();
+
+    const settle = async () => {
+      for (let round = 0; round < 4; round += 1) {
+        while (frames.length) frames.shift()!();
+        await new Promise((done) => setTimeout(done, 0));
+      }
+    };
+    const type = async (text: string) => {
+      for (const char of text) routeTerminalData(thread, char);
+      await settle();
+    };
+    const typeChunk = async (data: string) => {
+      routeTerminalData(thread, data);
+      await settle();
+    };
+    const press = async (key: string, extra: Record<string, boolean> = {}) => {
+      const event = { type: 'keydown', key, preventDefault: vi.fn(), ...extra };
+      const passed = keyHandler(event);
+      await settle();
+      return passed;
+    };
+    const ghost = () => {
+      const shown = ghosts.at(-1);
+      return shown && !shown.hidden ? shown.textContent : '';
+    };
+    const atPrompt = () => { thread.atPrompt = true; };
+    const echoNow = async () => {
+      const late = shell.late ?? [];
+      shell.late = null;
+      for (const data of late) print(data);
+      parsed();
+      await settle();
+    };
+    const release = async (index: number) => {
+      held.splice(index, 1)[0]();
+      await settle();
+    };
+    const focus = () => { document.activeElement = textarea; };
+    return { thread, type, typeChunk, press, echoNow, release, focus, settle, ghost, ghosts, sent, invoke, settings, shell, document, atPrompt, scheduleSessionActivity, handlers, rows };
+  }
+
+  it('shows the rest of a line run before, and takes it with the right arrow', async () => {
+    const pane = page();
+    await pane.type('git status --short\r');
+    expect(pane.scheduleSessionActivity).toHaveBeenCalledWith(true);
+    expect(pane.thread.atPrompt).toBe(false);
+    await pane.type('git s');
+    expect(pane.ghost()).toBe('');
+    pane.atPrompt();
+    await pane.type('\x7fs');
+    expect(pane.ghost()).toBe('');
+    await pane.type('\r');
+    pane.atPrompt();
+    await pane.type('git s');
+    expect(pane.ghost()).toBe('tatus --short');
+    expect(pane.ghosts.at(-1)).toMatchObject({ className: 'shell-ghost' });
+    expect(pane.ghosts.at(-1)!.style).toMatchObject({ transform: 'translate(63px, 32px)', lineHeight: '16px', letterSpacing: '1px' });
+    await pane.type('w');
+    expect(pane.ghost()).toBe('itch');
+    await pane.type('\x7f');
+    expect(pane.ghost()).toBe('tatus --short');
+    expect(await pane.press('ArrowRight')).toBe(false);
+    expect(pane.sent.at(-1)).toBe('tatus --short');
+    expect(pane.ghost()).toBe('');
+    expect(pane.rows[2].trimEnd()).toBe('$ git status --short');
+  });
+
+  it('takes one word with Option+Right, and leaves other keys to the shell', async () => {
+    const pane = page();
+    await pane.type('git commit -m "first"\r');
+    pane.atPrompt();
+    await pane.type('git c');
+    expect(pane.ghost()).toBe('ommit -m "first"');
+    expect(await pane.press('ArrowRight', { altKey: true })).toBe(false);
+    expect(pane.sent.at(-1)).toBe('ommit ');
+    expect(pane.ghost()).toBe('-m "first"');
+    for (const [key, extra] of [['ArrowLeft', {}], ['ArrowRight', { shiftKey: true }], ['ArrowRight', { metaKey: true }], ['a', {}]] as const) {
+      expect(await pane.press(key, extra), key).toBe(true);
+    }
+    expect(await pane.press('e', { ctrlKey: true })).toBe(false);
+    expect(pane.sent.at(-1)).toBe('-m "first"');
+    expect(await pane.press('ArrowRight')).toBe(true);
+  });
+
+  it('completes files and folders in the project, and lets Tab through when several fit', async () => {
+    const pane = page({
+      listing: {
+        '/repo': [{ name: 'README.md', is_dir: false }, { name: 'src', is_dir: true }, { name: 'scripts', is_dir: true }, { name: 'setup.sh', is_dir: false }],
+        '/repo/src': [{ name: 'main.ts', is_dir: false }],
+      },
+    });
+    await pane.type('cat RE');
+    expect(pane.ghost()).toBe('ADME.md');
+    expect(pane.invoke).toHaveBeenCalledWith('fs_list_dir', { root: '/repo', path: '/repo' });
+    expect(await pane.press('Tab')).toBe(false);
+    expect(pane.sent.at(-1)).toBe('ADME.md');
+    await pane.type(' s');
+    expect(pane.ghost()).toBe('rc/');
+    expect(await pane.press('Tab')).toBe(true);
+    await pane.type('r');
+    expect(await pane.press('Tab')).toBe(false);
+    await pane.type('m');
+    expect(pane.ghost()).toBe('ain.ts');
+    expect(pane.invoke.mock.calls.filter(([command]) => command === 'fs_list_dir')).toHaveLength(2);
+    await pane.type('\r');
+    pane.atPrompt();
+    await pane.type('cd s');
+    expect(pane.ghost()).toBe('rc/');
+    await pane.type('e');
+    expect(pane.ghost()).toBe('');
+  });
+
+  it('suggests package scripts and subcommands', async () => {
+    const pane = page({ files: { '/repo/package.json': '{"scripts":{"typecheck":"tsc","dev":"vite"}}' } });
+    await pane.type('pnpm ty');
+    expect(pane.ghost()).toBe('pecheck');
+    expect(pane.invoke).toHaveBeenCalledWith('fs_read_text', { root: '/repo', path: '/repo/package.json' });
+    await pane.type('\x7f\x7fd');
+    expect(pane.ghost()).toBe('ev');
+    await pane.type('\x7f\x7f\x7f\x7f\x7f\x7fcargo cl');
+    expect(pane.ghost()).toBe('ippy');
+    await pane.press('Tab');
+    expect(pane.sent.at(-1)).toBe('ippy');
+  });
+
+  it('lists nothing outside the project', async () => {
+    const pane = page({ listing: { '/repo': [], '/etc': [{ name: 'passwd', is_dir: false }] } });
+    await pane.type('cat ../etc/pa');
+    expect(pane.ghost()).toBe('');
+    pane.thread.promptCwd = '/etc';
+    await pane.type('s');
+    expect(pane.ghost()).toBe('');
+    pane.thread.promptCwd = '/repository-next-door';
+    await pane.type('\x7f');
+    expect(pane.invoke).not.toHaveBeenCalled();
+  });
+
+  it('stays quiet away from a waiting shell, unfocused, or switched off', async () => {
+    const pane = page();
+    await pane.type('ls -la\r');
+    pane.atPrompt();
+    await pane.type('ls');
+    expect(pane.ghost()).toBe(' -la');
+    pane.thread.atPrompt = false;
+    await pane.type(' ');
+    expect(pane.ghost()).toBe('');
+    pane.atPrompt();
+    await pane.type('\x7f');
+    expect(pane.ghost()).toBe(' -la');
+    pane.document.activeElement = {};
+    await pane.type(' ');
+    expect(pane.ghost()).toBe('');
+    pane.document.activeElement = undefined;
+    pane.handlers.focusout[0]();
+    expect(pane.ghost()).toBe('');
+    pane.focus();
+    await pane.type('\x7f');
+    expect(pane.ghost()).toBe(' -la');
+    pane.settings.shellSuggestions = false;
+    await pane.type(' ');
+    expect(pane.ghost()).toBe('');
+    pane.settings.shellSuggestions = true;
+    await pane.type('\x7f');
+    expect(pane.ghost()).toBe(' -la');
+    pane.settings.shellSuggestions = false;
+    await pane.type('\x7f');
+    expect(pane.ghost()).toBe('');
+    expect(await pane.press('ArrowRight')).toBe(true);
+  });
+
+  it('reads nothing that is not echoed, so a hidden answer is never kept', async () => {
+    const pane = page();
+    pane.shell.echo = false;
+    await pane.type('hunter2\r');
+    pane.shell.echo = true;
+    pane.atPrompt();
+    await pane.type('hu');
+    expect(pane.ghost()).toBe('');
+    await pane.type('\x7f\x7fls\r');
+    pane.atPrompt();
+    await pane.type('l');
+    expect(pane.ghost()).toBe('s');
+  });
+
+  it('records a pasted line only once it is on screen', async () => {
+    const pane = page();
+    await pane.type('git push origin main\r');
+    pane.atPrompt();
+    await pane.type('git pu');
+    expect(pane.ghost()).toBe('sh origin main');
+    await pane.type('\x7f\x7f\x7f\x7f\x7f\x7f');
+    await pane.typeChunk('git push --tags\r');
+    pane.atPrompt();
+    await pane.type('git push --');
+    expect(pane.ghost()).toBe('');
+    await pane.type('tags\r');
+    pane.atPrompt();
+    await pane.type('git push --');
+    expect(pane.ghost()).toBe('tags');
+  });
+
+  it('records nothing half typed, when part of a line is not yet on screen', async () => {
+    const pane = page();
+    await pane.type('git push --ta');
+    await pane.typeChunk('gs\r');
+    pane.atPrompt();
+    await pane.type('git push --');
+    expect(pane.ghost()).toBe('');
+    await pane.type('\x03');
+    pane.atPrompt();
+    await pane.type('git push --fo');
+    pane.shell.late = [];
+    await pane.type('llow-tags');
+    await pane.type('\r');
+    await pane.echoNow();
+    pane.atPrompt();
+    await pane.type('git push --');
+    expect(pane.ghost()).toBe('');
+  });
+
+  it('draws only the answer for what is typed now', async () => {
+    const pane = page({ listing: { '/repo': [{ name: 'README.md', is_dir: false }, { name: 'RELEASE.md', is_dir: false }] } });
+    pane.shell.holdListing = true;
+    await pane.type('cat R');
+    await pane.type('EA');
+    await pane.release(1);
+    expect(pane.ghost()).toBe('DME.md');
+    await pane.release(0);
+    expect(pane.ghost()).toBe('DME.md');
+  });
+
+  it('keeps its place through clicks and focus changes while a command runs', async () => {
+    const pane = page();
+    await pane.type('ls -la\r');
+    await pane.typeChunk('\x1b[<0;5;3M');
+    await pane.typeChunk('\x1b[O');
+    await pane.typeChunk('\x1b[I');
+    pane.atPrompt();
+    await pane.type('ls');
+    expect(pane.ghost()).toBe(' -la');
+  });
+
+  it('waits for the prompt when typing ahead of a running command', async () => {
+    const pane = page();
+    await pane.type('git log\r');
+    await pane.type('git');
+    pane.atPrompt();
+    await pane.type(' ');
+    expect(pane.ghost()).toBe('');
+    await pane.type('\x03');
+    pane.atPrompt();
+    await pane.type('git ');
+    expect(pane.ghost()).toBe('log');
+  });
+
+  it('is wired into every shell pane, with a switch in Settings', () => {
+    expect(functionSource('routeTerminalData')).toMatch(/noteShellInput\(thread, data\);\s+sendToThread\(thread, data\);/);
+    expect(mainJs).toContain('thread.term = controller.compatibilityTerminal();\n    attachShellSuggestions(thread, thread.term);');
+    expect(mainJs).toContain('shellSuggestions: saved.shellSuggestions !== false,');
+    expect(mainJs).toContain('["Take the shell suggestion", "→ · ⌥→ a word"],');
+    expect(indexHtml).toMatch(/<input id="shell-suggestions" type="checkbox" checked \/>\s*<span>Suggest as you type<\/span>/);
+    expect(mainJs).toMatch(/controls: \[projectsLocationChooseEl, projectsLocationClearEl, shellSuggestionsEl,/);
+    const ghost = stylesCss.slice(stylesCss.indexOf('.shell-ghost {'), stylesCss.indexOf('}', stylesCss.indexOf('.shell-ghost {')));
+    expect(ghost).toContain('pointer-events: none;');
+    expect(ghost).toContain('position: absolute;');
+  });
+});
