@@ -126,6 +126,13 @@ public enum PairingError: Error, Sendable, Equatable, LocalizedError {
     }
 }
 
+/// Both results have a live workspace. Only the durable one guarantees the
+/// new selection will be used at the next launch.
+public enum PairingSelection: Sendable, Equatable {
+    case durable
+    case sessionOnly
+}
+
 public actor ConnectionManager {
     public private(set) var state: ConnectionState = .disconnected
     public private(set) var stateHistory: [ConnectionState] = [.disconnected]
@@ -138,6 +145,7 @@ public actor ConnectionManager {
     /// commit and every readiness snapshot on this connection goes through it.
     public nonisolated let hostReadiness: HostReadinessMachine
 
+    private let terminalRegistry: TerminalSessionRegistry?
     private let transport: any PsycheTransport
     private let workspaceStore: WorkspaceStore
     private let pairedHostStore: PairedHostStore
@@ -153,7 +161,7 @@ public actor ConnectionManager {
     private var welcomeIdentity: WelcomeIdentity?
     private var pairingWaiter: PairingWaiter?
     private var pairingRequiresReconnect = false
-    private var pairingConfirmation: (generation: ConnectionGeneration, signal: AsyncStream<Void>.Continuation)?
+    private var pairingConfirmation: (generation: ConnectionGeneration, signal: AsyncStream<PairingSelection>.Continuation)?
     private var messageTask: Task<Void, Never>?
     private var snapshotRequestTask: Task<Void, Never>?
     private var nextConnectionGeneration: UInt64 = 0
@@ -186,6 +194,7 @@ public actor ConnectionManager {
         requestClient: ControlRequestClient,
         pairedHostStore: PairedHostStore,
         hostReadiness: HostReadinessMachine,
+        terminalRegistry: TerminalSessionRegistry? = nil,
         clientID: String = UUID().uuidString,
         clientName: String = "Psyche iOS",
         token: String? = nil,
@@ -194,6 +203,7 @@ public actor ConnectionManager {
         readinessFlowPublicationStart: @escaping @Sendable () async -> Void = {},
         readyHostSelectionFinalizationStart: @escaping @Sendable () async -> Void = {}
     ) {
+        self.terminalRegistry = terminalRegistry
         self.transport = transport
         self.workspaceStore = workspaceStore
         self.requestClient = requestClient
@@ -270,13 +280,29 @@ public actor ConnectionManager {
 
     /// Only a fresh, tokenless connection may receive a manually entered code.
     /// Neither a v3 welcome nor a token alone confirms a usable workspace.
-    public func connectAndPair(to endpoint: HostEndpoint, code: String) async throws {
-        guard connectExecutionOwner == nil, pairingWaiter == nil else {
+    public func connectAndPair(to endpoint: HostEndpoint, code: String) async throws -> PairingSelection {
+        try Task.checkCancellation()
+        guard pairingWaiter == nil, pairingConfirmation == nil else {
             throw PairingError.alreadyInProgress
         }
         let previous = activeGeneration
+        // An automatic launch reconnect may still be awaiting its first
+        // welcome. Retire only that attempt, never a competing manual pair.
+        if let owner = connectExecutionOwner {
+            guard case .reconnection = activeConnection?.readinessIntent,
+                  activeConnectAttempt == owner, previous != nil else {
+                throw PairingError.alreadyInProgress
+            }
+        }
         lifecycleIntentEpoch &+= 1
         let intent = lifecycleIntentEpoch
+        if connectExecutionOwner != nil, let previous {
+            await tearDownActiveConnection(
+                generation: previous,
+                readinessError: ConnectionManagerError.connectionCancelled,
+                finalState: .disconnected
+            )
+        }
         await connect(
             using: ConnectionConfiguration(
                 endpoint: endpoint,
@@ -304,7 +330,7 @@ public actor ConnectionManager {
             }
             // Install before sending. The first snapshot can arrive before
             // the pairing continuation resumes on this actor.
-            let (confirmations, signal) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+            let (confirmations, signal) = AsyncStream<PairingSelection>.makeStream(bufferingPolicy: .bufferingNewest(1))
             pairingConfirmation = (generation, signal)
             defer {
                 signal.finish()
@@ -312,11 +338,12 @@ public actor ConnectionManager {
             }
             _ = try await pair(code: code)
             var iterator = confirmations.makeAsyncIterator()
-            guard await iterator.next() != nil, isActive(generation: generation),
+            guard let selection = await iterator.next(), isActive(generation: generation),
                   activeTeardown == nil, lifecycleIntentEpoch == intent else {
                 throw PairingError.connectionChanged
             }
             try Task.checkCancellation()
+            return selection
         } catch {
             await tearDownActiveConnection(generation: generation, finalState: .disconnected)
             throw error
@@ -1187,6 +1214,7 @@ public actor ConnectionManager {
         generation: ConnectionGeneration
     ) async -> (any Error)? {
         let machine = hostReadiness
+        let registry = terminalRegistry
         switch await pairedHostStore.selectReadyHost(serverID: readyHostID, for: generation) {
         case .notCommitted(let reason):
             guard let reason else { return nil }
@@ -1219,6 +1247,9 @@ public actor ConnectionManager {
                         }
                         guard finalized, let finalizationID else {
                             return ReadyHostSelectionPublication.superseded
+                        }
+                        if let host = machine.committedHost {
+                            registry?.bindConnection(to: host)
                         }
                         return .finalized(finalizationID)
                     }
@@ -1266,7 +1297,11 @@ public actor ConnectionManager {
                     machine.acknowledgeReadyHostSelectionFinalization(finalizationID)
                 }
                 if pairingConfirmation?.generation === generation {
-                    pairingConfirmation?.signal.yield(())
+                    if case .committed = completion {
+                        pairingConfirmation?.signal.yield(.durable)
+                    } else {
+                        pairingConfirmation?.signal.yield(.sessionOnly)
+                    }
                 }
                 return nil
             case .indeterminate(let reason):
@@ -1560,6 +1595,7 @@ public actor ConnectionManager {
             transportCleanupGeneration = nil
         }
         hasActiveTransport = false
+        await terminalRegistry?.retireConnection()
         await resetPerConnectionState(generation: generation)
         if shouldDisconnectTransport {
             await transport.disconnect()

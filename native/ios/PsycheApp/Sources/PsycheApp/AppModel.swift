@@ -106,7 +106,7 @@ final class AppModel: ObservableObject {
         connectionError = nil
         let manager = composition.connectionManager
         do {
-            try await withThrowingTaskGroup(of: Void.self) { group in
+            let selection = try await withThrowingTaskGroup(of: PairingSelection.self) { group in
                 group.addTask {
                     try await manager.connectAndPair(to: input.endpoint, code: input.code)
                 }
@@ -115,7 +115,11 @@ final class AppModel: ObservableObject {
                     throw TailnetPairingError.timeout
                 }
                 defer { group.cancelAll() }
-                try await group.next()
+                guard let result = try await group.next() else { throw TailnetPairingError.interrupted }
+                return result
+            }
+            if selection == .sessionOnly {
+                connectionError = "Connected, but the Mac selection couldn’t be saved. Check the selected host after reopening the app."
             }
             await refreshHostContext()
         } catch PairedHostStoreError.identityChanged {

@@ -1236,6 +1236,34 @@ final class ConnectionManagerTests: XCTestCase {
         }
     }
 
+    func testManualPairingReportsLiveOnlySelectionAfterVerifiedRollback() async throws {
+        let store = FailableWriteSecureStore()
+        let previous = makeStoredHost()
+        try await PairedHostStore(secureStore: store).save(previous)
+        let fake = FakeTransport()
+        let composition = makeComposition(transport: fake, secureStore: store)
+        let candidate = testEndpoint()
+        let attempt = Task {
+            try await composition.manager.connectAndPair(to: candidate, code: "123456")
+        }
+        defer { attempt.cancel() }
+        try await waitForHello(on: fake)
+        await fake.emit(.legacy(.welcome(makeWelcome(serverID: "server-z"))))
+        try await waitForPairRequest(on: fake)
+        await fake.emit(.legacy(.pairAccepted(PairAcceptedPayload(token: "candidate-token"))))
+        let requestID = try await waitForSnapshotRequest(on: fake)
+        store.setBehavior(.succeedOnceThenFailCompletion)
+        await fake.emit(.control(.workspaceSnapshot(MobileWorkspaceSnapshotResult(
+            requestID: requestID, sequence: 1, workspace: makeWorkspace(revision: 2)
+        ))))
+        let selection = try await attempt.value
+        XCTAssertEqual(selection, .sessionOnly)
+        XCTAssertEqual(composition.hostReadiness.state, .ready)
+        let restarted = try await PairedHostStore(secureStore: store).selectedHost()
+        XCTAssertEqual(restarted, previous)
+        await composition.manager.disconnect()
+    }
+
     func testIndeterminateSelectionCompletionQuarantinesUnknownAuthority() async throws {
         let secureStore = FailableWriteSecureStore()
         let previouslyReady = makeStoredHost()
@@ -3786,6 +3814,7 @@ private final class FailableWriteSecureStore: SecureStore, @unchecked Sendable {
         case failWriteAndCompensation
         case mutateThenFailWrite
         case mutateThenFailWriteAndCompensation
+        case succeedOnceThenFailCompletion
         case succeedOnceThenFailCompletionCompensationAndReadback
     }
 
@@ -3806,7 +3835,7 @@ private final class FailableWriteSecureStore: SecureStore, @unchecked Sendable {
             self.behavior = behavior
             hasRefusedWrite = false
             successfulWritesRemaining =
-                behavior == .succeedOnceThenFailCompletionCompensationAndReadback
+                behavior == .succeedOnceThenFailCompletionCompensationAndReadback || behavior == .succeedOnceThenFailCompletion
                 ? 1
                 : 0
             failedWrites = 0
@@ -3852,6 +3881,13 @@ private final class FailableWriteSecureStore: SecureStore, @unchecked Sendable {
                     storage[key] = data
                 }
                 throw StoreError.denied
+            case .succeedOnceThenFailCompletion:
+                if successfulWritesRemaining == 0 && !hasRefusedWrite {
+                    hasRefusedWrite = true
+                    throw StoreError.denied
+                }
+                successfulWritesRemaining = 0
+                storage[key] = data
             case .succeedOnceThenFailCompletionCompensationAndReadback:
                 guard successfulWritesRemaining == 0 else {
                     successfulWritesRemaining -= 1

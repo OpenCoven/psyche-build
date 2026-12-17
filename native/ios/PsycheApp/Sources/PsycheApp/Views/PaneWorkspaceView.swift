@@ -166,6 +166,7 @@ struct PaneWorkspaceView: View {
     /// exactly what is on screen and nothing else.
     private var workspaceKey: String {
         [
+            String(registry.connectionRevision),
             requestedPrimaryPaneID ?? "",
             store.primaryPaneID ?? "",
             store.secondaryPaneID ?? "",

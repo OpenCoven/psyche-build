@@ -383,6 +383,96 @@ final class AppModelTests: XCTestCase {
         await composition.connectionManager.disconnect()
     }
 
+    func testTailnetTerminalFramesBindAfterStartupAndStayWithTheirHost() async throws {
+        let transport = FakeTransport()
+        let hosts = PairedHostStore(secureStore: InMemorySecureStore())
+        let graph = MobileAppComposition(transport: transport, pairedHostStore: hosts)
+        let model = AppModel(productionComposition: graph)
+        await model.start()
+        let registry = graph.terminalRegistry
+        for index in 1...2 {
+            let pin = String(repeating: String(index), count: 64)
+            let address = "wss://100.64.0.\(index):4242#\(pin)"
+            let input = try XCTUnwrap(TailnetPairing(address: address, code: "012345"))
+            let host = makeHost(serverID: "mac-\(index)", serverName: "Mac", host: input.endpoint.host, fingerprint: pin)
+            let attempt = Task { try await model.pair(input) }
+            try await waitForHello(on: transport, occurrence: index)
+            await transport.emit(.legacy(.welcome(makeWelcome(for: host))))
+            try await waitForSentMessage(on: transport, description: "pair") {
+                $0.filter { if case .legacy(.pair) = $0 { true } else { false } }.count == index
+            }
+            await transport.emit(.legacy(.pairAccepted(PairAcceptedPayload(token: "synthetic"))))
+            let request = try await waitForSnapshotRequest(on: transport, occurrence: index)
+            await transport.emit(.control(.workspaceSnapshot(MobileWorkspaceSnapshotResult(
+                requestID: request, sequence: 1, workspace: try makeWorkspace(revision: index)
+            ))))
+            try await attempt.value
+            XCTAssertNil(registry.session(forPane: "%1"))
+            XCTAssertNil(registry.outputByPaneID["%1"])
+            XCTAssertNil(registry.resumeSequence(forPane: "%1"))
+            let attach = Task { await registry.show(primary: "%1") }
+            try await waitForSentMessage(on: transport, description: "attach") {
+                if case .control(.attachPane) = $0.last { true } else { false }
+            }
+            guard case .control(.attachPane(let message)) = await transport.sentMessages.last else {
+                return XCTFail("Expected terminal attachment")
+            }
+            XCTAssertNil(message.sinceSequence)
+            await transport.emit(.control(.attachPane(MobilePaneAttachResult(
+                requestID: message.requestID, streamID: "same", id: "%1",
+                latestSequence: 0, hasReplay: false, replayMode: .replace
+            ))))
+            await attach.value
+            let bytes = Data("mac-\(index)".utf8)
+            await transport.emit(TerminalBinaryFrame(streamID: "same", sequence: 1, payload: bytes))
+            for _ in 0..<100 where registry.outputByPaneID["%1"] != bytes {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTAssertEqual(registry.outputByPaneID["%1"], bytes)
+        }
+        await graph.connectionManager.disconnect()
+    }
+
+    func testManualPairingSupersedesStalledStoredHelloWithoutReusingToken() async throws {
+        let transport = FakeTransport()
+        let hosts = PairedHostStore(secureStore: InMemorySecureStore())
+        let saved = makeHost(serverID: "old", serverName: "Old Mac", host: "100.64.0.1",
+                             fingerprint: String(repeating: "a", count: 64))
+        try await hosts.save(saved)
+        let graph = MobileAppComposition(transport: transport, pairedHostStore: hosts)
+        let model = AppModel(productionComposition: graph)
+        let startup = Task { await model.start() }
+        defer { startup.cancel() }
+        try await waitForHello(on: transport)
+
+        let pin = String(repeating: "b", count: 64)
+        let input = try XCTUnwrap(TailnetPairing(address: "wss://100.64.0.2:4242#\(pin)", code: "012345"))
+        let host = makeHost(serverID: "new", serverName: "New Mac", host: input.endpoint.host, fingerprint: pin)
+        let attempt = Task { try await model.pair(input) }
+        defer { attempt.cancel() }
+        try await waitForHello(on: transport, occurrence: 2)
+        let endpoints = await transport.connectionAttempts
+        XCTAssertEqual(endpoints, [saved.endpoint, input.endpoint])
+        guard case .legacy(.hello(let hello)) = await transport.sentMessages.last else {
+            return XCTFail("Expected a fresh hello")
+        }
+        XCTAssertNil(hello.token)
+        await transport.emit(.legacy(.welcome(makeWelcome(for: host))))
+        try await waitForPairRequest(on: transport)
+        let before = try await hosts.selectedHost()
+        XCTAssertEqual(before, saved)
+        await transport.emit(.legacy(.pairAccepted(PairAcceptedPayload(token: "synthetic"))))
+        let request = try await waitForSnapshotRequest(on: transport)
+        await transport.emit(.control(.workspaceSnapshot(MobileWorkspaceSnapshotResult(
+            requestID: request, sequence: 1, workspace: try makeWorkspace(revision: 1)
+        ))))
+        try await attempt.value
+        await startup.value
+        let selected = try await hosts.selectedHost()
+        XCTAssertEqual(selected?.serverID, host.serverID)
+        await graph.connectionManager.disconnect()
+    }
+
     func testTailnetPairingRefusesChangedPinBeforeSendingCode() async throws {
         let transport = FakeTransport()
         let hosts = PairedHostStore(secureStore: InMemorySecureStore())
