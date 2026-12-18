@@ -187,7 +187,7 @@ describe('Tauri desktop tab shortcuts', () => {
     expect(stylesCss).not.toMatch(/\.tab-strip \{[^}]*[^.]mask-image/);
   });
 
-  it('lets embedded browser webviews forward exact T/D/F and meta-shift K app shortcuts', () => {
+  it('lets embedded browser webviews forward exact T/F and meta-shift K app shortcuts', () => {
     const injection = browserShortcutInjectionSource();
     const invokeCapture = injection.indexOf('var invoke = core.invoke;');
     const promiseCapture = injection.indexOf('var promiseThen = Promise.prototype.then;');
@@ -234,6 +234,8 @@ describe('Tauri desktop tab shortcuts', () => {
     );
     expect(tauriLib).not.toContain('__PSYCHE_BROWSER_FOCUS_IDENTITY__');
     expect(tauriLib).not.toMatch(forbiddenBrowserNewTabShortcut);
+    // Native never sends a new-tab shortcut, so the page keeps no listener for one.
+    expect(mainJs).not.toMatch(forbiddenBrowserNewTabShortcut);
     expect(injection).toContain(
       'var key = event.key ? reflectApply(stringToLowerCase, event.key, []) : "";',
     );

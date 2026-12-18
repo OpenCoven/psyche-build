@@ -14417,9 +14417,6 @@
     if (!tab) return;
     await navigateBrowser(DICE_BROWSER_URL, { tabId: tab.id });
   }
-  listen("browser:shortcut-new-tab", function () {
-    openBlankBrowserTab();
-  }).catch(function () {});
   listen("browser:shortcut-terminal-pane", function () {
     createTerminalPane();
   }).catch(function () {});
