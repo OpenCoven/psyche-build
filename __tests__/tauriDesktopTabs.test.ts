@@ -187,7 +187,7 @@ describe('Tauri desktop tab shortcuts', () => {
     expect(stylesCss).not.toMatch(/\.tab-strip \{[^}]*[^.]mask-image/);
   });
 
-  it('lets embedded browser webviews forward exact T/D/F and meta-shift K app shortcuts', () => {
+  it('lets embedded browser webviews forward exact T/F and meta-shift K app shortcuts', () => {
     const injection = browserShortcutInjectionSource();
     const invokeCapture = injection.indexOf('var invoke = core.invoke;');
     const promiseCapture = injection.indexOf('var promiseThen = Promise.prototype.then;');
@@ -213,7 +213,9 @@ describe('Tauri desktop tab shortcuts', () => {
     expect(preventDefault).toBeLessThan(invokeCall);
     expect(injection).toContain('reflectApply(invoke, core, [');
     expect(injection).toContain('shortcut = "terminal-pane"');
-    expect(injection).toContain('shortcut = "agent-pane"');
+    // New sessions are shells only: ⌘D and ⌃D stay with the page.
+    expect(injection).not.toContain('agent-pane');
+    expect(injection).not.toContain('key === "d"');
     expect(injection).toContain('shortcut = "composer"');
     expect(injection).toContain('shortcut = "composer-toggle"');
     expect(injection).toContain('url: location.href');
@@ -232,13 +234,14 @@ describe('Tauri desktop tab shortcuts', () => {
     );
     expect(tauriLib).not.toContain('__PSYCHE_BROWSER_FOCUS_IDENTITY__');
     expect(tauriLib).not.toMatch(forbiddenBrowserNewTabShortcut);
+    // Native never sends a new-tab shortcut, so the page keeps no listener for one.
+    expect(mainJs).not.toMatch(forbiddenBrowserNewTabShortcut);
     expect(injection).toContain(
       'var key = event.key ? reflectApply(stringToLowerCase, event.key, []) : "";',
     );
     expect(injection).toContain('var primary = (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey;');
     expect(injection).toContain('if ((event.metaKey || event.ctrlKey) && key === "t") {');
     expect(injection).not.toContain('if (primary && key === "t") {');
-    expect(injection).toContain('else if (primary && key === "d") {');
     expect(injection).toContain('else if (primary && key === "f") {');
     expect(injection).not.toContain('key === "p"');
     // ⌘⇧K is meta-only so ⌃K and plain ⌘K stay the page's own shortcuts.
@@ -266,7 +269,7 @@ describe('Tauri desktop tab shortcuts', () => {
       /fn resolve_browser_app_shortcut\([^)]*label:\s*&str[^)]*shortcut:\s*&str[^)]*\)[\s\S]*label\.starts_with\(BROWSER_LABEL_PREFIX\)/,
     );
     expect(tauriLib).toMatch(/"terminal-pane"\s*=>\s*Ok\("browser:shortcut-terminal-pane"\)/);
-    expect(tauriLib).toMatch(/"agent-pane"\s*=>\s*Ok\("browser:shortcut-agent-pane"\)/);
+    expect(tauriLib).not.toContain('browser:shortcut-agent-pane');
     expect(tauriLib).toMatch(/"composer"\s*=>\s*Ok\("browser:shortcut-composer"\)/);
     expect(tauriLib).toMatch(/"composer-toggle"\s*=>\s*Ok\("browser:shortcut-composer-toggle"\)/);
     expect(tauriLib).toMatch(/unknown browser app shortcut/);

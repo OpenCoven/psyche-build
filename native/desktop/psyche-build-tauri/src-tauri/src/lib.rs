@@ -2401,8 +2401,6 @@ fn browser_shortcut_initialization_script(initial_secret: &str) -> Result<String
                 var shortcut = "";
                 if ((event.metaKey || event.ctrlKey) && key === "t") {
                   shortcut = "terminal-pane";
-                } else if (primary && key === "d") {
-                  shortcut = "agent-pane";
                 } else if (primary && key === "f") {
                   shortcut = "composer";
                 } else if (event.metaKey && !event.ctrlKey && !event.altKey && event.shiftKey && key === "k") {
@@ -2438,7 +2436,6 @@ fn resolve_browser_app_shortcut(label: &str, shortcut: &str) -> Result<&'static 
 
     match shortcut {
         "terminal-pane" => Ok("browser:shortcut-terminal-pane"),
-        "agent-pane" => Ok("browser:shortcut-agent-pane"),
         "composer" => Ok("browser:shortcut-composer"),
         "composer-toggle" => Ok("browser:shortcut-composer-toggle"),
         _ => Err(format!("unknown browser app shortcut: {shortcut}")),
