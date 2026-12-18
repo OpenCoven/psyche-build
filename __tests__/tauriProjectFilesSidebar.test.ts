@@ -626,6 +626,7 @@ function compileRenderSessionListFocusHarness(initial: {
     var PsycheSessions = {
       createProjectGroup,
       filterProjects: function (projects) { return projects; },
+      projectFolderHint: function () { return ""; },
       buildSidebarProjectModel: function (options) {
         return {
           key: "project:" + options.project.id,
@@ -827,6 +828,20 @@ describe('project Files sidebar navigation', () => {
     expect(sessionListEl.hidden).toBe(false);
     expect(sidebarFilesEl.hidden).toBe(true);
     expect(document.activeElement).toBe(origin);
+  });
+
+  it('names the folder after a project whose name another open project shares', () => {
+    const createProjectGroup = projectGroupRenderer();
+    const model = {
+      key: 'project:1', title: 'psyche-build', titleMatches: [], expanded: true, autoExpanded: false,
+      count: 0, attentionCount: 0, project: { id: 'project-1', root: '/Users/sam/work/psyche-build' },
+    };
+    const parts = (hint: string) => createProjectGroup(model, { current: false, tabindex: '-1', hiddenPaneCount: 0, hint })
+      .head.children.map((child) => [child.className, child.textContent]);
+    const named = parts('work');
+    expect(named.slice(1, 3)).toEqual([['session-project-name has-hint', 'psyche-build'], ['session-project-hint', 'work']]);
+    expect(parts('').map(([className]) => className)).not.toContain('session-project-hint');
+    expect(parts('')[1]).toEqual(['session-project-name', 'psyche-build']);
   });
 
   it('shows the indicator only while panes are hidden, and always offers the browser toggle', () => {

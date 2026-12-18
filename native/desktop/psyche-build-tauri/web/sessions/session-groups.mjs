@@ -34,8 +34,15 @@ export function createProjectGroup(projectModel, options, {
     head.appendChild(glyph);
   }
   const title = document.createElement("span");
-  title.className = "session-project-name";
+  title.className = "session-project-name" + (options.hint ? " has-hint" : "");
   appendHighlightedText(title, projectModel.title, projectModel.titleMatches);
+  // Another open project has this name: the folder this one is in tells them apart.
+  let hint = null;
+  if (options.hint) {
+    hint = document.createElement("span");
+    hint.className = "session-project-hint";
+    hint.textContent = options.hint;
+  }
   // Sessions are counted by their rows; only ones waiting on the user are
   // worth a mark here, where it still shows while the project is folded.
   let attention = null;
@@ -71,6 +78,7 @@ export function createProjectGroup(projectModel, options, {
   browser.setAttribute("aria-label", "Browser in " + projectModel.title);
   browser.setAttribute("aria-pressed", options.browserOpen ? "true" : "false");
   head.appendChild(title);
+  if (hint) head.appendChild(hint);
   if (attention) head.appendChild(attention);
   if (panes) head.appendChild(panes);
   head.appendChild(browser);
