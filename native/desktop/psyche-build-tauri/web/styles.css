@@ -1419,8 +1419,10 @@ kbd {
 }
 .terminal-pane-glyph.is-agent { color: var(--accent); }
 .terminal-pane-glyph.is-term { font-size: 8px; }
+/* The session's name holds its place; the branch and agent beside it give way. */
 .terminal-pane-title {
-  flex: 0 1 auto;
+  flex: none;
+  max-width: 60%;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -4888,8 +4890,9 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
 .project-menu-row > .project-menu-item { padding-right: 10px; }
 .project-menu-row:hover > .project-menu-item,
 .project-menu-row:focus-within > .project-menu-item { background: var(--active-fill); color: var(--text); }
-.project-menu-row:hover .project-menu-name,
-.project-menu-row:focus-within .project-menu-name { margin-right: 40px; }
+/* Room for Only after the last text: the hint when there is one, else the name. */
+.project-menu-row:hover .project-menu-item > :last-child,
+.project-menu-row:focus-within .project-menu-item > :last-child { margin-right: 40px; }
 .project-menu-only {
   position: absolute;
   top: 6px;
@@ -5451,6 +5454,25 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
   font-size: 9px;
 }
 .session-list .session-project-name { color: var(--tree-ink); }
+/* Two projects with one name: the folder each is in tells them apart. */
+.session-project-name.has-hint { flex: 0 1 auto; }
+.session-project-hint {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0;
+  text-overflow: ellipsis;
+  text-transform: none;
+  white-space: nowrap;
+}
+.titlebar-title-hint {
+  margin-left: 6px;
+  color: var(--muted);
+  font-weight: 400;
+}
 .session-list .session-project.is-current .session-project-name { color: var(--text); }
 .session-list .session-project.is-current::before {
   content: "";
@@ -5523,7 +5545,7 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
 
 /* A row's second line: its branch, then anything the title and status leave
    unsaid. When the line runs short the branch gives way first; the detail
-   keeps up to half the line, so a short one stays whole. */
+   keeps up to two thirds of the line, so an agent's name stays whole. */
 .session-list .session-sub {
   display: flex;
   align-items: center;
@@ -5555,7 +5577,7 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
 }
 .session-row-branch-state { flex: none; }
 .session-row-branch.is-missing { color: var(--warn); }
-.session-row-detail { flex: none; max-width: 50%; }
+.session-row-detail { flex: none; max-width: 66%; }
 .session-row-detail::before { content: "·"; margin: 0 5px; color: var(--faint); }
 
 /* Rows: muted ink at rest, full ink under the pointer, accent when active.

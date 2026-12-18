@@ -434,3 +434,74 @@ describe('the projects the sidebar lists', () => {
     expect(sync).toContain('{ keepClosed: state.workspaceNotRestored === true }');
   });
 });
+
+describe('telling projects apart when they share a name', () => {
+  const work = { name: 'psyche-build', root: '/Users/sam/work/psyche-build' };
+  const code = { name: 'psyche-build', root: '/Users/sam/code/psyche-build' };
+  const coven = { name: 'coven', root: '/Users/sam/code/coven' };
+
+  it('names the folder each is in, and nothing when the name is unique', () => {
+    const projects = [work, code, coven];
+    expect(filters.projectFolderHint(projects, work)).toBe('work');
+    expect(filters.projectFolderHint(projects, code)).toBe('code');
+    expect(filters.projectFolderHint(projects, coven)).toBe('');
+    expect(filters.projectFolderHint([work], work)).toBe('');
+  });
+
+  it('shows that folder in the sidebar, the title bar and the menu', () => {
+    expect(mainJs).toContain('hint: PsycheSessions.projectFolderHint(state.projects, project),');
+    expect(functionSource('projectMenuHint')).toContain('PsycheSessions.projectFolderHint(state.projects, project)');
+    const elements: Record<string, any> = {};
+    const node = () => ({ textContent: '', hidden: false, children: [] as any[], appendChild(child: any) { this.children.push(child); }, setAttribute() {}, removeAttribute() {} });
+    for (const id of ['titlebar-title-project', 'titlebar-title-branch', 'project-select-name', 'project-select-filter', 'project-select-more', 'project-select-branch', 'project-select']) elements[id] = node();
+    let active: Record<string, string> = work;
+    const state = { projects: [work, code, coven] };
+    const render = Function(
+      'document', 'activeProject', 'selectedWorktree', 'state', 'settings', 'PsycheSessions',
+      `"use strict"; return (${functionSource('renderWorkspaceTitle')});`,
+    )(
+      { getElementById: (id: string) => elements[id] ?? null, createElement: () => node() },
+      () => active, () => ({ branch: 'main' }), state, { projectFilter: [] }, filters,
+    ) as () => void;
+    render();
+    expect(elements['titlebar-title-project'].textContent).toBe('psyche-build');
+    expect(elements['titlebar-title-project'].children.map((child: any) => [child.className, child.textContent]))
+      .toEqual([['titlebar-title-hint', 'work']]);
+    active = coven;
+    elements['titlebar-title-project'].children = [];
+    render();
+    expect(elements['titlebar-title-project'].children).toEqual([]);
+  });
+});
+
+describe('long names on a narrow window', () => {
+  const rule = (selector: string) => {
+    const start = stylesCss.indexOf(`\n${selector} {`);
+    expect(start, selector).toBeGreaterThan(-1);
+    return stylesCss.slice(start, stylesCss.indexOf('}', start));
+  };
+
+  it('keeps Only clear of a project\'s folder hint in the menu', () => {
+    expect(stylesCss).toMatch(/\.project-menu-row:hover \.project-menu-item > :last-child,\n\.project-menu-row:focus-within \.project-menu-item > :last-child \{ margin-right: 40px; \}/);
+    expect(stylesCss).not.toMatch(/\.project-menu-row:hover \.project-menu-name/);
+  });
+
+  it('lets the branch give way before the session name in a pane header', () => {
+    const title = stylesCss.slice(stylesCss.lastIndexOf('\n.terminal-pane-title {'));
+    expect(title.slice(0, title.indexOf('}'))).toMatch(/flex: none;\s*max-width: 60%;/);
+    expect(rule('.terminal-pane-meta')).toMatch(/flex: 0 4 auto;\s*min-width: 0;/);
+  });
+
+  it('keeps the agent whole on a session row and shortens only the branch', () => {
+    expect(stylesCss).toContain('.session-row-detail { flex: none; max-width: 66%; }');
+    expect(rule('.session-row-branch')).toMatch(/flex: 0 1 auto;/);
+  });
+
+  it('gives the folder hint a muted place after the project name', () => {
+    expect(stylesCss).toContain('.session-project-name.has-hint { flex: 0 1 auto; }');
+    expect(rule('.session-project-hint')).toMatch(/color: var\(--muted\);/);
+    // Lowercase, as the menu shows it, so it does not read as part of the name.
+    expect(rule('.session-project-hint')).toMatch(/text-transform: none;/);
+    expect(rule('.titlebar-title-hint')).toMatch(/color: var\(--muted\);/);
+  });
+});

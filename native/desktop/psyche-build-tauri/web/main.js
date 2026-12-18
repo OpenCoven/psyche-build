@@ -8091,7 +8091,15 @@
     var project = activeProject();
     var worktree = project ? selectedWorktree(project) : null;
     var branch = worktree && worktree.branch ? String(worktree.branch).replace(/^refs\/heads\//, "") : "";
-    document.getElementById("titlebar-title-project").textContent = project ? project.name : "Workspace";
+    var titleProject = document.getElementById("titlebar-title-project");
+    titleProject.textContent = project ? project.name : "Workspace";
+    var titleHint = project ? PsycheSessions.projectFolderHint(state.projects, project) : "";
+    if (titleHint) {
+      var hintEl = document.createElement("span");
+      hintEl.className = "titlebar-title-hint";
+      hintEl.textContent = titleHint;
+      titleProject.appendChild(hintEl);
+    }
     document.getElementById("project-select-name").textContent = project ? project.name : "Add project";
     var listed = PsycheSessions.describeProjectFilter(state.projects, settings.projectFilter);
     document.getElementById("project-select-filter").textContent = listed.name;
@@ -10045,6 +10053,7 @@
       var appearance = entry.appearance;
       var projectParts = PsycheSessions.createProjectGroup(projectModel, {
         appearance: appearance,
+        hint: PsycheSessions.projectFolderHint(state.projects, project),
         appearances: projectAppearances,
         current: project.id === state.activeProjectId,
         tabindex: "-1",
@@ -15255,10 +15264,7 @@
 
   // Two folders can share a name; only then is the parent folder worth the room.
   function projectMenuHint(project) {
-    var sharesName = state.projects.some(function (other) {
-      return other !== project && other.name === project.name;
-    });
-    return sharesName ? String(project.root).split("/").slice(-2, -1)[0] || "" : "";
+    return PsycheSessions.projectFolderHint(state.projects, project);
   }
 
   function createProjectMenuItem(role, parts, run) {

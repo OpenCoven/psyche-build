@@ -53,6 +53,12 @@ export function syncProjectFilter(projects, filter, activeRoot, { keepClosed = f
   return next.length === filter.length && next.every((root) => filter.includes(root)) ? filter : next;
 }
 
+/** The folder a project is in, when another open project shares its name; else ''. */
+export function projectFolderHint(projects, project) {
+  const sharesName = projects.some((other) => other !== project && other.name === project.name);
+  return sharesName ? String(project.root).split('/').slice(-2, -1)[0] || '' : '';
+}
+
 /** What the selector says: all, or the first name and how many come with it. */
 export function describeProjectFilter(projects, filter) {
   const chosen = filterProjects(projects, filter);

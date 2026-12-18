@@ -40,6 +40,7 @@ export {
   parseProjectFilter,
   syncProjectFilter,
   toggleProjectFilter,
+  projectFolderHint,
 } from './project-filter.mjs';
 export {
   normalizeProjectAppearanceKey,
