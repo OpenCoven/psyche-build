@@ -4508,7 +4508,8 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
   top: 0;
   left: 0;
   z-index: 5;
-  color: var(--faint);
+  /* Readable (about 5:1), and still plainly fainter than what was typed. */
+  color: var(--muted);
   white-space: pre;
   pointer-events: none;
   user-select: none;

@@ -327,12 +327,13 @@ describe('Tauri project/worktree/pane rail', () => {
     syncSidebarToggleState(true);
     expect(sidebarCollapseEl.getAttribute('aria-label')).toBe('Expand sidebar');
     expect(sidebarCollapseEl.getAttribute('title')).toBe('Expand sidebar (⌘B)');
-    expect(sidebarCollapseEl.getAttribute('aria-pressed')).toBe('true');
+    expect(sidebarCollapseEl.getAttribute('aria-pressed')).toBeNull();
 
     syncSidebarToggleState(false);
     expect(sidebarCollapseEl.getAttribute('aria-label')).toBe('Collapse sidebar');
     expect(sidebarCollapseEl.getAttribute('title')).toBe('Collapse sidebar (⌘B)');
-    expect(sidebarCollapseEl.getAttribute('aria-pressed')).toBe('false');
+    expect(sidebarCollapseEl.getAttribute('aria-pressed')).toBeNull();
+    expect(indexHtml).not.toMatch(/id="sidebar-collapse"[^>]*aria-pressed/);
   });
 
   it('routes sidebar state changes and handlers through the shared toggle helper', () => {

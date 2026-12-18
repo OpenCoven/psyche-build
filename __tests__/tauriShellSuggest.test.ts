@@ -584,5 +584,8 @@ describe('suggestions in a shell pane', () => {
     const ghost = stylesCss.slice(stylesCss.indexOf('.shell-ghost {'), stylesCss.indexOf('}', stylesCss.indexOf('.shell-ghost {')));
     expect(ghost).toContain('pointer-events: none;');
     expect(ghost).toContain('position: absolute;');
+    // A suggestion is meant to be read: the muted ink, not the decorative one.
+    expect(ghost).toContain('color: var(--muted);');
+    expect(ghost).not.toContain('--faint');
   });
 });
