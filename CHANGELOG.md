@@ -19,6 +19,8 @@
 - New session starts a shell in the current project, named "session 1", "session 2" and so on. Focus sets and the agent picker are gone. Agent sessions you already have still restore (#674).
 - The focused pane is marked by its border only; other panes no longer dim. The sidebar toggle stays at the left edge, and the window buttons hide while the sidebar is collapsed (#674).
 - The browser pane opens full height on the right. Followed links, redirects, form posts and links that open a new window load in it, and ⌘D reaches the page (#674, #676).
+- Two open projects with the same name show the folder each is in. On a narrow window, long branch names shorten before session and agent names do (#678).
+- Settings opens on Close, so Enter right away cannot open a folder picker. Shell suggestions are easier to read (#680).
 - The terminal's `:pair` banner lists the addresses, port and full certificate fingerprint for pairing the iOS companion over Tailscale. On macOS, pressing **c** copies the address with the fingerprint (#669).
 
 ### Security
