@@ -157,6 +157,7 @@ fn browser_navigation_waiter(url: &str) -> BrowserNavigationWaiter {
         requested_url: url.to_string(),
         native_view: None,
         navigation_identity: None,
+        committed: false,
         completion: Some(completion),
     }
 }
@@ -175,6 +176,7 @@ fn browser_navigation_waiters_correlate_only_exact_native_identity() {
             requested_url: "https://requested.example".to_string(),
             native_view: Some(410),
             navigation_identity: Some(41),
+            committed: false,
             completion: Some(requested_sender),
         },
     );
@@ -186,6 +188,7 @@ fn browser_navigation_waiters_correlate_only_exact_native_identity() {
             requested_url: "https://unrelated.example".to_string(),
             native_view: Some(420),
             navigation_identity: Some(42),
+            committed: false,
             completion: Some(unrelated_sender),
         },
     );
@@ -249,6 +252,133 @@ fn browser_navigation_waiters_correlate_only_exact_native_identity() {
 }
 
 #[test]
+fn a_redirect_after_the_requested_page_commits_completes_its_navigation() {
+    let label = "browser-native-successor".to_string();
+    let (sender, mut receiver) = tokio::sync::oneshot::channel();
+    BROWSER_NAVIGATION_WAITERS.lock().insert(
+        label.clone(),
+        BrowserNavigationWaiter {
+            generation: 81,
+            token: "successor".to_string(),
+            requested_url: "https://start.example".to_string(),
+            native_view: Some(810),
+            navigation_identity: Some(81),
+            committed: false,
+            completion: Some(sender),
+        },
+    );
+    // The view's first blank page finishing tells nothing about the request.
+    assert_eq!(browser_navigation_key_for_committed_successor(810, 7), None);
+    assert!(!mark_browser_navigation_committed(810, 7));
+    assert!(!mark_browser_navigation_committed(811, 81));
+    assert!(mark_browser_navigation_committed(810, 81));
+    assert_eq!(
+        browser_navigation_key_for_committed_successor(811, 82),
+        None
+    );
+    assert_eq!(
+        browser_navigation_key_for_committed_successor(810, 81),
+        None
+    );
+    let key = browser_navigation_key_for_committed_successor(810, 82).unwrap();
+    assert_eq!(key.navigation_identity, 81);
+    assert!(resolve_browser_navigation(
+        &key.label,
+        key.generation,
+        &key.token,
+        key.native_view,
+        key.navigation_identity,
+        Ok("https://landing.example/".to_string()),
+    ));
+    assert_eq!(
+        receiver.try_recv().unwrap().unwrap().terminal_url,
+        "https://landing.example/"
+    );
+    retire_browser_focus_label(&label);
+}
+
+#[test]
+fn navigation_failures_settle_the_request_or_tell_the_page() {
+    let waiter = |sender| BrowserNavigationWaiter {
+        generation: 91,
+        token: "failing".to_string(),
+        requested_url: "https://unreachable.example".to_string(),
+        native_view: Some(910),
+        navigation_identity: Some(91),
+        committed: false,
+        completion: Some(sender),
+    };
+    let label = "browser-native-failing".to_string();
+
+    // The requested page can't be reached: the request fails with the reason.
+    let (sender, mut receiver) = tokio::sync::oneshot::channel();
+    BROWSER_NAVIGATION_WAITERS
+        .lock()
+        .insert(label.clone(), waiter(sender));
+    assert!(!settle_failed_browser_navigation(
+        910,
+        91,
+        true,
+        false,
+        "No server",
+        ""
+    ));
+    assert_eq!(receiver.try_recv().unwrap().unwrap_err(), "No server");
+    assert_eq!(browser_focus_identity(&label), None);
+
+    // It arrived, then another document replaced it before it finished.
+    let (sender, mut receiver) = tokio::sync::oneshot::channel();
+    BROWSER_NAVIGATION_WAITERS
+        .lock()
+        .insert(label.clone(), waiter(sender));
+    assert!(mark_browser_navigation_committed(910, 91));
+    assert!(!settle_failed_browser_navigation(
+        910,
+        91,
+        false,
+        true,
+        "Cancelled",
+        ""
+    ));
+    assert!(receiver.try_recv().is_err());
+    // ...and that one could not be opened: the requested page stays.
+    assert!(settle_failed_browser_navigation(
+        910,
+        92,
+        true,
+        false,
+        "No server",
+        "https://start.example/"
+    ));
+    assert_eq!(
+        receiver.try_recv().unwrap().unwrap().terminal_url,
+        "https://start.example/"
+    );
+    retire_browser_focus_label(&label);
+
+    // No request: a link the page followed failed, and the page is told.
+    assert!(settle_failed_browser_navigation(
+        999,
+        1,
+        true,
+        false,
+        "No server",
+        ""
+    ));
+    assert!(!settle_failed_browser_navigation(
+        999,
+        1,
+        true,
+        true,
+        "Cancelled",
+        ""
+    ));
+    assert!(!settle_failed_browser_navigation(
+        999, 1, false, false, "Lost", ""
+    ));
+}
+
+#[test]
 fn browser_navigation_failure_does_not_publish_a_focus_identity() {
     let label = "browser-native-failure".to_string();
     let (sender, mut receiver) = tokio::sync::oneshot::channel();
@@ -260,6 +390,7 @@ fn browser_navigation_failure_does_not_publish_a_focus_identity() {
             requested_url: "https://failure.example".to_string(),
             native_view: Some(510),
             navigation_identity: Some(52),
+            committed: false,
             completion: Some(sender),
         },
     );
@@ -291,6 +422,7 @@ fn browser_title_identity_tracks_pending_then_live_native_navigation() {
             requested_url: "https://pending-title.example".to_string(),
             native_view: Some(610),
             navigation_identity: Some(62),
+            committed: false,
             completion: Some(sender),
         },
     );

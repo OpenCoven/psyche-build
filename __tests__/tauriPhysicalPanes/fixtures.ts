@@ -91,7 +91,6 @@ export function compileFunction<T extends (...args: never[]) => unknown>(
       || (() => Promise.resolve(true)),
     paneLayoutFor: () => null,
     paneLayoutForThread: () => null,
-    paneFocusEligible: () => true,
     paneSurfaceFocusEligible: () => true,
     resolvePaneFocusSuccessor: (
       _layout: PaneFocusLayout | null,
@@ -246,37 +245,12 @@ export type PaneFocusLayout = {
   root: Record<string, unknown>;
   focusedLeafId: string | null;
   maximizedLeafId?: string | null;
-  activeSetId?: string | null;
 };
 
-export function compilePaneFocusEligible(
-  focusSets: Array<{ id: string; threadIds: string[] }>,
-) {
-  const findFocusSet = compileFunction<
-    (id: string) => { id: string; threadIds: string[] } | null
-  >(functionSource('findFocusSet'), { focusSets });
-  const scopedPaneRoot = compileFunction<
-    (layout: PaneFocusLayout) => Record<string, unknown> | null
-  >(functionSource('scopedPaneRoot'), { findFocusSet, PsychePanes });
-  return compileFunction<
-    (layout: PaneFocusLayout | null, threadId: string) => boolean
-  >(functionSource('paneFocusEligible'), { scopedPaneRoot, PsychePanes });
-}
-
 export function compilePaneFocusSuccessor(
-  focusSets: Array<{ id: string; threadIds: string[] }>,
   canvasSurfaceById: (id: string) => PaneFocusThread | null,
-  paneSurfaceFocusEligible: (
-    layout: PaneFocusLayout | null,
-    surface: PaneFocusThread | null,
-  ) => boolean,
+  paneSurfaceFocusEligible: (surface: PaneFocusThread | null) => boolean,
 ) {
-  const findFocusSet = compileFunction<
-    (id: string) => { id: string; threadIds: string[] } | null
-  >(functionSource('findFocusSet'), { focusSets });
-  const scopedPaneRoot = compileFunction<
-    (layout: PaneFocusLayout) => Record<string, unknown> | null
-  >(functionSource('scopedPaneRoot'), { findFocusSet, PsychePanes });
   return compileFunction<(
     layout: PaneFocusLayout | null,
     preferredId: string | null,
@@ -284,7 +258,6 @@ export function compilePaneFocusSuccessor(
   ) => string | null>(functionSource('resolvePaneFocusSuccessor'), {
     canvasSurfaceById,
     paneSurfaceFocusEligible,
-    scopedPaneRoot,
     PsychePanes,
   });
 }
@@ -342,8 +315,6 @@ export function createPaneFocusHarness(
   activeThreadId: string,
   activeElement: unknown = null,
   layout: PaneFocusLayout | null = null,
-  paneFocusEligible: (layout: PaneFocusLayout | null, threadId: string) => boolean =
-    () => true,
 ) {
   threads.forEach((thread) => {
     if (thread.terminalController) return;
@@ -392,13 +363,9 @@ export function createPaneFocusHarness(
   >(functionSource('browserPaneIsClosing'), {
     browserPaneLifecycle,
   });
-  const paneSurfaceFocusEligible = compileFunction<(
-    layout: PaneFocusLayout | null,
-    surface: PaneFocusThread | null,
-  ) => boolean>(functionSource('paneSurfaceFocusEligible'), {
-    browserPaneIsClosing,
-    paneFocusEligible,
-  });
+  const paneSurfaceFocusEligible = compileFunction<
+    (surface: PaneFocusThread | null) => boolean
+  >(functionSource('paneSurfaceFocusEligible'), { browserPaneIsClosing });
   const isLiveThread = (thread: PaneFocusThread | null) => (
     Boolean(thread) && !thread?.closing && state.threads.includes(thread as PaneFocusThread)
   );
@@ -451,7 +418,6 @@ export function createPaneFocusHarness(
     activeWorkspaceRoot: (value: typeof project) => value.selectedWorktreePath,
     paneLayoutFor: () => layout,
     paneLayoutForThread: () => layout,
-    paneFocusEligible,
     paneSurfaceFocusEligible,
     PsychePanes,
     withTerminalFocusReportToken: tokens.withTerminalFocusReportToken,
@@ -482,52 +448,6 @@ export function createPaneFocusHarness(
     state,
     terminalHost,
   };
-}
-
-export function createScopedFullscreenFocusHarness() {
-  const member: PaneFocusThread = {
-    id: 'thread-member',
-    kind: 'shell',
-    projectId: 'project-a',
-    worktreePath: '/repo',
-    status: 'running',
-    pane: { id: 'pane-member' },
-    host: { contains: () => false },
-    term: null,
-  };
-  const excluded: PaneFocusThread = {
-    id: 'thread-excluded',
-    kind: 'shell',
-    projectId: 'project-a',
-    worktreePath: '/repo',
-    status: 'running',
-    pane: { id: 'pane-excluded' },
-    host: { contains: () => false },
-    term: null,
-  };
-  const layout: PaneFocusLayout = {
-    root: PsychePanes.insertBelow(
-      PsychePanes.createLeaf('leaf-excluded', excluded.id),
-      'leaf-excluded',
-      PsychePanes.createLeaf('leaf-member', member.id),
-      'split-member',
-    ),
-    focusedLeafId: 'leaf-member',
-    maximizedLeafId: 'leaf-member',
-    activeSetId: 'set-1',
-  };
-  const paneFocusEligible = compilePaneFocusEligible([{
-    id: 'set-1',
-    threadIds: [member.id],
-  }]);
-  const harness = createPaneFocusHarness(
-    [member, excluded],
-    member.id,
-    null,
-    layout,
-    paneFocusEligible,
-  );
-  return { excluded, harness, layout, member, paneFocusEligible };
 }
 
 export function createMinimapFocusHarness(targetKind: 'shell' | 'web') {
@@ -578,7 +498,8 @@ export function createMinimapFocusHarness(targetKind: 'shell' | 'web') {
       current: false,
       thread: target,
     }],
-    paneGlyphFor: () => '❯_',
+    setSessionGlyph: (element: { textContent: string }) => { element.textContent = '❯_'; },
+    PsycheSessions: { agentMark: () => null },
     sessionStatusClass: () => 'running',
     PsychePanes,
     filesPaneHasCanvasFocus: () => false,
@@ -652,22 +573,15 @@ export function createPaneRemovalLifecycleHarness(
     root,
     focusedLeafId: 'leaf-remove-source',
     maximizedLeafId: 'leaf-remove-browser',
-    activeSetId: 'set-remove',
   };
   const threads = includeHealthySuccessor
     ? [source, tearingBrowser, healthy]
     : [source, tearingBrowser];
-  const focusSets = [{
-    id: 'set-remove',
-    threadIds: threads.map((thread) => thread.id),
-  }];
-  const paneFocusEligible = compilePaneFocusEligible(focusSets);
   const harness = createPaneFocusHarness(
     threads,
     source.id,
     null,
     layout,
-    paneFocusEligible,
   );
   if (!staleDuringStop) {
     harness.browserPaneLifecycle(tearingBrowser).tearingDown = true;
@@ -676,7 +590,6 @@ export function createPaneRemovalLifecycleHarness(
     harness.state.threads.find((thread) => thread.id === id) || null
   );
   const resolvePaneFocusSuccessor = compilePaneFocusSuccessor(
-    focusSets,
     canvasSurfaceById,
     harness.paneSurfaceFocusEligible,
   );
@@ -690,7 +603,6 @@ export function createPaneRemovalLifecycleHarness(
     withTerminalFocusReportToken: harness.withTerminalFocusReportToken,
     paneLayoutKey: () => key,
     paneLayouts,
-    paneFocusEligible,
     paneSurfaceFocusEligible: harness.paneSurfaceFocusEligible,
     resolvePaneFocusSuccessor,
     PsychePanes,
@@ -711,7 +623,6 @@ export function createPaneRemovalLifecycleHarness(
     focusThread: harness.focusThread,
     canvasSurfaceById,
     paneLayoutForThread: () => layout,
-    paneFocusEligible,
     paneSurfaceFocusEligible: harness.paneSurfaceFocusEligible,
     resolvePaneFocusSuccessor,
     PsychePanes,
@@ -729,7 +640,6 @@ export function createPaneRemovalLifecycleHarness(
         functionSource('closeThread'),
         {
           ...sharedDependencies,
-          forgetThreadInSets: () => undefined,
           stopThreadPty: () => Promise.resolve().then(() => {
             if (staleDuringStop === 'tearing-down') {
               harness.browserPaneLifecycle(tearingBrowser).tearingDown = true;

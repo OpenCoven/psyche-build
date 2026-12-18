@@ -618,7 +618,7 @@ describe('Tauri physical terminal panes', () => {
     expect(mainJs).toMatch(/var PANE_MINIMUMS = \{ width: 200, height: 137, separator: 6 \};/);
     expect(functionSource('paneLayoutKey')).toMatch(/projectId[\s\S]*worktreePath/);
     expect(functionSource('preparePanePlacement')).toMatch(/PsychePanes\.createLeaf/);
-    expect(functionSource('preparePanePlacement')).toMatch(/PsychePanes\.insertBelow/);
+    expect(functionSource('preparePanePlacement')).toMatch(/PsychePanes\.insertRelative/);
     expect(functionSource('preparePanePlacement')).toMatch(/PsychePanes\.canFit/);
     expect(functionSource('detachThreadPane')).toMatch(/PsychePanes\.removeLeaf/);
     expect(functionSource('persistableProject')).not.toMatch(/paneLayouts|paneLeafId/);

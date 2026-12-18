@@ -81,17 +81,6 @@ function compilePaneFocusDependencies(
     functionSource(mainJs, 'canvasSurfaceById'),
     { findThread, findFilesPaneBySurfaceId },
   );
-  const findFocusSet = compileFunction<(id: string) => null>(
-    functionSource(mainJs, 'findFocusSet'),
-    { focusSets: [] },
-  );
-  const scopedPaneRoot = compileFunction<(layout: { root: unknown }) => unknown>(
-    functionSource(mainJs, 'scopedPaneRoot'),
-    { findFocusSet, canvasSurfaceById, PsychePanes },
-  );
-  const paneFocusEligible = compileFunction<
-    (layout: { root: unknown } | null, threadId: string) => boolean
-  >(functionSource(mainJs, 'paneFocusEligible'), { scopedPaneRoot, PsychePanes });
   const browserPaneLifecycle = compileFunction<
     (thread: object | null) => { tearingDown: boolean }
   >(functionSource(mainJs, 'browserPaneLifecycle'), {
@@ -102,15 +91,13 @@ function compilePaneFocusDependencies(
     { browserPaneLifecycle },
   );
   const paneSurfaceFocusEligible = compileFunction<
-    (layout: { root: unknown } | null, surface: object | null) => boolean
+    (surface: object | null) => boolean
   >(functionSource(mainJs, 'paneSurfaceFocusEligible'), {
     browserPaneIsClosing,
-    paneFocusEligible,
   });
   return {
     paneLayoutFor,
     paneLayoutForThread,
-    paneFocusEligible,
     paneSurfaceFocusEligible,
     PsychePanes,
   };

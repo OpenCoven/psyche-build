@@ -150,11 +150,9 @@ describe('Tauri project/worktree/pane rail', () => {
     expect(indexHtml).not.toContain('aria-label="Sidebar sections"');
     expect(indexHtml).not.toContain('data-sidebar-tab=');
     expect(railNewSessionButton).toContain('new-session-button');
-    expect(railNewSessionButton).toContain('aria-label="Create a new session"');
-    expect(railNewSessionButton).toContain('aria-haspopup="menu"');
-    expect(railNewSessionButton).toContain('aria-expanded="false"');
-    expect(railNewSessionButton).toContain('aria-controls="new-pane-menu"');
-    expect(railNewSessionButton).toContain('New Session');
+    // It starts a session outright; there is no menu behind it.
+    expect(railNewSessionButton).not.toMatch(/aria-(?:haspopup|expanded|controls)/);
+    expect(railNewSessionButton).toContain('>New Session<');
     expect(railNewSessionButton).not.toContain('<svg');
     // The title bar's switch replaced the Files view's own way back.
     expect(indexHtml).not.toContain('files-back');
@@ -168,16 +166,14 @@ describe('Tauri project/worktree/pane rail', () => {
     expect(indexHtml).not.toContain('session-status-legend');
     expect(indexHtml).not.toContain('Session status legend');
     expect(indexHtml).toMatch(
-      /id="session-list"[^>]*role="tree"[^>]*aria-label="Sessions by project, branch, and category"/,
+      /id="session-list"[^>]*role="tree"[^>]*aria-label="Sessions by project"/,
     );
     const renderSessionList = functionSource(mainJs, 'renderSessionList');
     expect(renderSessionList).toContain('sessionListEl.setAttribute("role", "tree")');
     expect(renderSessionList).toMatch(
-      /sessionListEl\.setAttribute\(\s*"aria-label",\s*"Sessions by project, branch, and category"\s*\)/,
+      /sessionListEl\.setAttribute\(\s*"aria-label",\s*"Sessions by project"\s*\)/,
     );
-    expect(renderSessionList).toContain('sessionListEl.setAttribute("aria-multiselectable", "true")');
-    expect(renderSessionList).toContain('sessionListEl.removeAttribute("aria-multiselectable")');
-    expect(indexHtml).toMatch(/id="rail-new-tab"[^>]*aria-label="Create a new session"/);
+    expect(renderSessionList).not.toContain('aria-multiselectable');
     expect(titlebar).toMatch(/id="sidebar-collapse"[^>]*aria-label="Collapse sidebar"/);
   });
 
@@ -248,7 +244,6 @@ describe('Tauri project/worktree/pane rail', () => {
           sessionListEl: { hidden: false },
           sidebarFilesEl: { hidden: true },
           syncSidebarSwitch: vi.fn(),
-          closeNewPaneMenu: vi.fn(),
           syncFilesPanelScope: vi.fn(),
           requestAnimationFrame: (run: () => void) => run(),
           document,
@@ -341,19 +336,19 @@ describe('Tauri project/worktree/pane rail', () => {
   });
 
   it('routes sidebar state changes and handlers through the shared toggle helper', () => {
-    const closeNewPaneMenu = vi.fn();
+    const closeProjectMenu = vi.fn();
     const scheduleSidebarLayout = vi.fn();
     const appEl = { dataset: { sidebar: 'open' as 'open' | 'collapsed' } };
     const setSidebarOpen = compileFunction<(open: boolean) => void>(mainJs, 'setSidebarOpen', {
       appEl,
       pendingSidebarOpen: null,
-      closeNewPaneMenu,
+      closeProjectMenu,
       scheduleSidebarLayout,
     });
 
     setSidebarOpen(true);
     setSidebarOpen(false);
-    expect(closeNewPaneMenu).toHaveBeenCalledTimes(1);
+    expect(closeProjectMenu).toHaveBeenCalledTimes(2);
     expect(scheduleSidebarLayout).toHaveBeenCalledTimes(2);
     expect(mainJs).toContain('onRailClick("sidebar-collapse", function () { toggleSidebar(); });');
   });
@@ -444,17 +439,20 @@ describe('Tauri project/worktree/pane rail', () => {
     expect(refresh).toMatch(/assignSelectedWorktreePath\(project,\s*project\.root\)/);
   });
 
-  it('renders project, worktree, then pane rows and scopes new panes to selection', () => {
+  it('renders project, then pane rows that name their branch, and scopes new panes to selection', () => {
+    const sessionRow = readFileSync(
+      join(root, 'native/desktop/psyche-build-tauri/web/sessions/session-row.mjs'),
+      'utf8',
+    );
     expect(mainJs).toMatch(/session-project/);
-    expect(mainJs).toMatch(/session-branch/);
+    expect(sessionRow).toMatch(/session-row-branch/);
     expect(mainJs).toMatch(/PsycheSessions\.buildSidebarProjectModel/);
     expect(sessionModel).toMatch(/session\?\.worktreePath/);
     expect(sessionModel).toMatch(/owningWorktree\(worktrees, cwd\)/);
     expect(mainJs).toMatch(/function\s+selectedWorktree\(project\)/);
     expect(mainJs).toMatch(/projectRoot:\s*project\s*&&\s*project\.root/);
     expect(mainJs).toMatch(/cwd:\s*worktree\s*&&\s*worktree\.path/);
-    expect(styles).toMatch(/\.session-worktree-head\s*\{/);
-    expect(styles).toMatch(/\.session-worktree-group\s*\{/);
+    expect(styles).toMatch(/\.session-row-branch\s*\{/);
   });
 
   it('builds the sessions tree through reusable DOM helpers', () => {
@@ -462,16 +460,14 @@ describe('Tauri project/worktree/pane rail', () => {
       'attachTooltip',
       'createDisclosure',
       'createStatusIndicator',
-      'createCategoryLabel',
     ]) {
       expect(mainJs).toContain(`function ${helper}(`);
     }
     const renderer = functionSource(mainJs, 'renderSessionList');
-    expect(renderer).toContain('PsycheSessions.createBranchGroup(');
+    expect(renderer).not.toContain('createBranchGroup');
     expect(renderer).toContain('PsycheSessions.createProjectGroup(');
     expect(renderer).toContain('PsycheSessions.createSessionRow(');
     expect(renderer).toContain('projectParts.disclosure.addEventListener("click"');
-    expect(renderer).toContain('branchParts.disclosure.addEventListener("click"');
     expect(renderer).toContain('saveWorkspaceSoon();');
     for (const handler of ['wireLocalRow', 'wireCovenRow']) {
       expect(renderer).toContain(handler + '(');
@@ -503,24 +499,15 @@ describe('Tauri project/worktree/pane rail', () => {
       expect(activateWorktree.indexOf(sync)).toBeGreaterThan(selection);
     }
 
-    const renderSessionList = functionSource(mainJs, 'renderSessionList');
-    const clickStart = renderSessionList.indexOf('branchParts.group.addEventListener("click"');
-    const clickEnd = renderSessionList.indexOf('branchParts.group.addEventListener("dblclick"');
-    expect(renderSessionList.slice(clickStart, clickEnd)).toContain(
-      'await activateProjectWorktree(project, worktree.path)',
-    );
+    // Picking a session also selects the branch it runs on.
+    const localRow = functionSource(mainJs, 'wireLocalRow');
+    expect(localRow).toContain('!(await activateProjectWorktree(');
 
-    const contextMenuStart = renderSessionList.indexOf(
-      'branchParts.head.addEventListener("contextmenu"',
-    );
-    const contextMenuEnd = renderSessionList.indexOf(
-      'if (branchModel.expanded) {',
-    );
-    const worktreeContextMenu = renderSessionList.slice(contextMenuStart, contextMenuEnd);
-    expect(worktreeContextMenu).toContain('label: "Open Coven CLI"');
-    expect(worktreeContextMenu).toContain(
-      'await activateProjectWorktree(project, worktree.path)',
-    );
+    const branchActions = functionSource(mainJs, 'withBranchContextActions');
+    expect(branchActions).toContain('await reopenThreadsForWorkspace(project, worktree.path)');
+    for (const handler of [localRow, functionSource(mainJs, 'wireCovenRow')]) {
+      expect(handler).toContain('withBranchContextActions(');
+    }
   });
 
   it('supports keyboard traversal, collapse controls, and attention badges', () => {
@@ -660,7 +647,10 @@ describe('Tauri project/worktree/pane rail', () => {
       solidBg: false, sessionFilter: 'agents', selectedSessionKey: 'old',
     };
     storage.set('psyche.tauri.settings.v1', JSON.stringify(previousRelease));
-    const { settings, saveSettings } = api(localStorage, { normalizeSidebarFilter: (value: string) => value });
+    const { settings, saveSettings } = api(localStorage, {
+      normalizeSidebarFilter: (value: string) => value,
+      parseProjectFilter: (value: unknown) => value ?? [],
+    });
 
     // This release runs on the Coven appearance and an unfiltered sidebar...
     expect(settings).toMatchObject({ theme: 'coven', solidBg: true, sessionFilter: 'all', maxProjects: 5 });
@@ -670,6 +660,10 @@ describe('Tauri project/worktree/pane rail', () => {
     expect(JSON.parse(storage.get('psyche.tauri.settings.v1')!)).toEqual({
       ...previousRelease,
       selectedSessionKey: 'new',
+      projectFilter: [],
+      shellSuggestions: true,
+      projectsLocation: '',
+      lastProjectsLocation: '',
     });
     expect(settings).toMatchObject({ theme: 'coven', solidBg: true });
 
@@ -687,7 +681,7 @@ describe('Tauri project/worktree/pane rail', () => {
     expect(mainJs).toContain('label: "Hide"');
     expect(mainJs).toContain('label: "Interrupt"');
     expect(mainJs).toContain('label: "Stop and close"');
-    expect(mainJs).toContain('label: "Open Coven CLI"');
+    expect(mainJs).not.toContain('label: "Open Coven CLI"');
     expect(mainJs).toContain('" hidden session"');
     expect(styles).toMatch(/\.session-context-menu\s*\{/);
     expect(styles).toMatch(/\.session-context-item\.danger\s*\{/);

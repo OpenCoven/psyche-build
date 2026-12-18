@@ -54,7 +54,7 @@ describe('Tauri Coven session project rail', () => {
     expect(successHarness.document.activeElement).not.toBe(successHarness.project);
   });
 
-  it('activates focused branch treeitems on Enter and toggles them on Space', async () => {
+  it('collapses and expands a focused project with horizontal arrows', async () => {
     const renderer = createRenderer({
       projects: [{
         id: 'psyche',
@@ -82,114 +82,6 @@ describe('Tauri Coven session project rail', () => {
     });
 
     renderer.render();
-    const branch = renderer.sessionListEl.querySelector('.session-branch');
-    expect(branch).not.toBeNull();
-
-    branch?.focus();
-    const enter = new FakeEvent(branch!, 'Enter');
-    renderer.handleTreeKeydown(enter);
-    await Promise.resolve();
-    expect(enter?.defaultPrevented).toBe(true);
-    expect(renderer.state.projects[0].worktrees?.[0].collapsed).toBe(false);
-    expect(renderer.setActiveProject).toHaveBeenCalledWith('psyche');
-    expect(renderer.saveWorkspaceSoon).not.toHaveBeenCalled();
-
-    branch?.focus();
-    const space = new FakeEvent(branch!, ' ');
-    renderer.handleTreeKeydown(space);
-    expect(space?.defaultPrevented).toBe(true);
-    expect(renderer.state.projects[0].worktrees?.[0].collapsed).toBe(true);
-    expect(renderer.sessionListEl.querySelector('.session-branch')?.getAttribute('aria-expanded'))
-      .toBe('false');
-    expect(renderer.saveWorkspaceSoon).toHaveBeenCalledOnce();
-  });
-
-  it('activates branch heads by pointer while disclosures only toggle', async () => {
-    const renderer = createRenderer({
-      projects: [{
-        id: 'psyche',
-        name: 'PSYCHE-BUILD',
-        root: '/repo/psyche-build',
-        collapsed: false,
-        selectedWorktreePath: '/repo/psyche-wt',
-        worktrees: [{
-          path: '/repo/psyche-wt',
-          branch: 'feat/tree',
-          is_main: false,
-          collapsed: false,
-          dirty: false,
-          missing: false,
-        }],
-      }],
-      threads: [{
-        id: 'shell',
-        projectId: 'psyche',
-        worktreePath: '/repo/psyche-wt',
-        name: 'shell',
-        kind: 'shell',
-        status: 'running',
-      }],
-    });
-    renderer.render();
-    const branch = renderer.sessionListEl.querySelector('.session-branch');
-    const head = renderer.sessionListEl.querySelector('.session-branch-head');
-    const disclosure = renderer.sessionListEl.querySelectorAll('.session-disclosure')[1];
-
-    await branch?.emit('click', { target: head ?? undefined });
-    expect(renderer.activateProjectWorktree).toHaveBeenCalledWith(
-      renderer.state.projects[0],
-      '/repo/psyche-wt',
-    );
-    expect(renderer.state.projects[0].worktrees?.[0].collapsed).toBe(false);
-
-    renderer.activateProjectWorktree.mockClear();
-    await disclosure.emit('click');
-    expect(renderer.activateProjectWorktree).not.toHaveBeenCalled();
-    expect(renderer.state.projects[0].worktrees?.[0].collapsed).toBe(true);
-  });
-
-  it('collapses and expands focused project and branch treeitems with horizontal arrows', async () => {
-    const renderer = createRenderer({
-      projects: [{
-        id: 'psyche',
-        name: 'PSYCHE-BUILD',
-        root: '/repo/psyche-build',
-        collapsed: false,
-        selectedWorktreePath: '/repo/psyche-wt',
-        worktrees: [{
-          path: '/repo/psyche-wt',
-          branch: 'feat/tree',
-          is_main: false,
-          collapsed: false,
-          dirty: false,
-          missing: false,
-        }],
-      }],
-      threads: [{
-        id: 'shell',
-        projectId: 'psyche',
-        worktreePath: '/repo/psyche-wt',
-        name: 'shell',
-        kind: 'shell',
-        status: 'running',
-      }],
-    });
-
-    renderer.render();
-    const branch = renderer.sessionListEl.querySelector('.session-branch');
-    branch?.focus();
-    const branchLeft = new FakeEvent(branch!, 'ArrowLeft');
-    renderer.handleTreeKeydown(branchLeft);
-    expect(branchLeft?.defaultPrevented).toBe(true);
-    expect(renderer.state.projects[0].worktrees?.[0].collapsed).toBe(true);
-
-    renderer.sessionListEl.querySelector('.session-branch')?.focus();
-    const rerenderedBranch = renderer.sessionListEl.querySelector('.session-branch');
-    const branchRight = new FakeEvent(rerenderedBranch!, 'ArrowRight');
-    renderer.handleTreeKeydown(branchRight);
-    expect(branchRight?.defaultPrevented).toBe(true);
-    expect(renderer.state.projects[0].worktrees?.[0].collapsed).toBe(false);
-
     const project = renderer.sessionListEl.querySelector('.session-project');
     project?.focus();
     const projectLeft = new FakeEvent(project!, 'ArrowLeft');
@@ -203,7 +95,7 @@ describe('Tauri Coven session project rail', () => {
     renderer.handleTreeKeydown(projectRight);
     expect(projectRight?.defaultPrevented).toBe(true);
     expect(renderer.state.projects[0].collapsed).toBe(false);
-    expect(renderer.saveWorkspaceSoon).toHaveBeenCalledTimes(4);
+    expect(renderer.saveWorkspaceSoon).toHaveBeenCalledTimes(2);
   });
 
   it('keeps saved collapse state while composer search leaves the sidebar tree unchanged', () => {
@@ -236,11 +128,10 @@ describe('Tauri Coven session project rail', () => {
 
     renderer.render();
     const project = renderer.sessionListEl.querySelector('.session-project');
-    const branch = renderer.sessionListEl.querySelector('.session-branch');
     const disclosures = renderer.sessionListEl.querySelectorAll('.session-disclosure');
     expect(renderer.composerInputEl.value).toBe('? matching');
     expect(project?.getAttribute('aria-expanded')).toBe('false');
-    expect(branch).toBeNull();
+    expect(renderer.sessionListEl.querySelector('.session-row')).toBeNull();
     expect(project?.getAttribute('aria-label')).not.toContain('temporarily expanded for search');
     expect(disclosures).toHaveLength(1);
     expect(disclosures[0].getAttribute('aria-label')).toContain('Expand');
@@ -249,7 +140,7 @@ describe('Tauri Coven session project rail', () => {
     expect(renderer.saveWorkspaceSoon).not.toHaveBeenCalled();
   });
 
-  it('ignores descendant horizontal arrows on project and branch treeitems', async () => {
+  it('ignores horizontal arrows from a descendant of the project treeitem', async () => {
     const renderer = createRenderer({
       projects: [{
         id: 'psyche',
@@ -278,13 +169,9 @@ describe('Tauri Coven session project rail', () => {
 
     renderer.render();
     const project = renderer.sessionListEl.querySelector('.session-project');
-    const branch = renderer.sessionListEl.querySelector('.session-branch');
     const session = renderer.sessionListEl.querySelector('.session-row');
-    const category = renderer.sessionListEl.querySelector('.session-category');
     expect(project).not.toBeNull();
-    expect(branch).not.toBeNull();
     expect(session).not.toBeNull();
-    expect(category).not.toBeNull();
 
     session?.focus();
     const projectLeft = await project?.emit('keydown', {
@@ -294,17 +181,12 @@ describe('Tauri Coven session project rail', () => {
     expect(projectLeft?.defaultPrevented).toBe(false);
     expect(renderer.state.projects[0].collapsed).toBe(false);
 
-    const left = await branch?.emit('keydown', { target: session ?? undefined, key: 'ArrowLeft' });
-    expect(left?.defaultPrevented).toBe(false);
-    expect(renderer.state.projects[0].worktrees?.[0].collapsed).toBe(false);
-
-    const right = await branch?.emit('keydown', {
-      target: category ?? undefined,
+    const right = await project?.emit('keydown', {
+      target: session ?? undefined,
       key: 'ArrowRight',
     });
     expect(right?.defaultPrevented).toBe(false);
     expect(renderer.state.projects[0].collapsed).toBe(false);
-    expect(renderer.state.projects[0].worktrees?.[0].collapsed).toBe(false);
     expect(renderer.saveWorkspaceSoon).not.toHaveBeenCalled();
   });
 

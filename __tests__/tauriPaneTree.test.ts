@@ -31,6 +31,7 @@ describe('Tauri physical pane tree', () => {
       'browserNavigation',
       'canFit',
       'createLeaf',
+      'dockRight',
       'findLeafById',
       'findLeafByThreadId',
       'footerItems',
@@ -46,10 +47,11 @@ describe('Tauri physical pane tree', () => {
       'moveLeaf',
       'removeLeaf',
       'resizeSplit',
-      'retainThreads',
+      'rightDock',
       'shouldApplyMetricsResponse',
       'spanLayout',
       'splitOrientation',
+      'stackLeaves',
     ]);
   });
 
@@ -475,57 +477,6 @@ describe('Tauri pane tree 2D tiling', () => {
     expect(panes.moveLeaf(tree, 'leaf-a', 'leaf-b', 'nowhere', 's')).toBe(tree);
     expect(panes.moveLeaf(lone, 'leaf-a', 'leaf-a', 'left', 's')).toBe(lone);
     expect(panes.moveLeaf(null, 'leaf-a', 'leaf-b', 'left', 's')).toBe(null);
-  });
-
-  describe('retainThreads', () => {
-    const trio = () => panes.insertBelow(
-      column(), 'leaf-b', panes.createLeaf('leaf-c', 'thread-c'), 'split-2',
-    );
-
-    test('keeps the named panes and collapses the splits left holding one child', () => {
-      const kept = panes.retainThreads(trio(), ['thread-a', 'thread-c']);
-
-      expect(panes.leafIds(kept)).toEqual(['leaf-a', 'leaf-c']);
-      // split-2 lost leaf-b, so it collapses instead of leaving an empty slot.
-      expect(JSON.stringify(kept)).not.toContain('split-2');
-    });
-
-    test('accepts a Set as readily as an array', () => {
-      const kept = panes.retainThreads(trio(), new Set(['thread-b']));
-
-      expect(kept).toMatchObject({ type: 'leaf', id: 'leaf-b' });
-    });
-
-    test('returns null when nothing survives, so callers can tell empty from all', () => {
-      expect(panes.retainThreads(trio(), [])).toBeNull();
-      expect(panes.retainThreads(trio(), ['thread-gone'])).toBeNull();
-      expect(panes.retainThreads(null, ['thread-a'])).toBeNull();
-    });
-
-    test('returns the same root when every pane is kept', () => {
-      const tree = trio();
-
-      expect(panes.retainThreads(tree, ['thread-a', 'thread-b', 'thread-c'])).toBe(tree);
-    });
-
-    test('leaves the tiled tree untouched', () => {
-      const tree = trio();
-      const snapshot = JSON.stringify(tree);
-
-      panes.retainThreads(tree, ['thread-a']);
-
-      expect(JSON.stringify(tree)).toBe(snapshot);
-    });
-
-    test('produces a layout the rect maths can place', () => {
-      const kept = panes.retainThreads(trio(), ['thread-a', 'thread-c']);
-      const result = panes.layoutRects(kept, { x: 0, y: 0, width: 900, height: 600 }, minimums);
-
-      expect(result.leaves).toHaveLength(2);
-      for (const geometry of result.leaves) {
-        expect(geometry.height).toBeGreaterThanOrEqual(minimums.height);
-      }
-    });
   });
 
   describe('spanLayout', () => {

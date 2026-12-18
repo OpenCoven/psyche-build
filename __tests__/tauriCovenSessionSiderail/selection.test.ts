@@ -6,6 +6,7 @@ import {
   FakeEvent,
   createRenderer,
   descendants,
+  textOf,
 } from './fixtures.js';
 
 describe('Tauri Coven session project rail', () => {
@@ -105,10 +106,10 @@ describe('Tauri Coven session project rail', () => {
     });
 
     renderer.render();
-    const branch = renderer.sessionListEl.querySelector('.session-branch');
-    branch?.focus();
+    const project = renderer.sessionListEl.querySelector('.session-project');
+    project?.focus();
     renderer.render();
-    expect(renderer.document.activeElement?.dataset.treeKey).toBe(branch?.dataset.treeKey);
+    expect(renderer.document.activeElement?.dataset.treeKey).toBe(project?.dataset.treeKey);
 
     renderer.composerInputEl.focus();
     renderer.render();
@@ -183,9 +184,8 @@ describe('Tauri Coven session project rail', () => {
 
     renderer.render();
 
-    expect(renderer.sessionListEl.querySelectorAll('.session-worktree-group')).toHaveLength(1);
-    expect(renderer.sessionListEl.querySelector('.session-branch-name')?.textContent)
-      .toBe('feature');
+    expect(textOf(renderer.sessionListEl.querySelectorAll('.session-row-branch-name')))
+      .toEqual(['feature']);
     expect(renderer.sessionListEl.querySelector('.session-empty')).toBeNull();
   });
 
@@ -294,7 +294,7 @@ describe('Tauri Coven session project rail', () => {
 
     const empty = createRenderer();
     empty.render();
-    expect(empty.sessionListEl.querySelector('.session-worktree-group')).toBeNull();
+    expect(empty.sessionListEl.querySelector('.session-row')).toBeNull();
     expect(empty.sessionListEl.querySelector('.session-empty')?.textContent)
       .toBe('No sessions yet.');
   });
@@ -362,7 +362,6 @@ describe('Tauri Coven session project rail', () => {
     const second = rows.find((row) => row.dataset.threadId === 'second');
     const firstClose = first?.parentNode?.querySelector('.session-close');
     const project = renderer.sessionListEl.querySelector('.session-project');
-    const branch = renderer.sessionListEl.querySelector('.session-branch');
     expect(first).toBeDefined();
     expect(second).toBeDefined();
     expect(firstClose).toBeDefined();
@@ -373,21 +372,14 @@ describe('Tauri Coven session project rail', () => {
     renderer.handleTreeKeydown(new FakeEvent(second!, 'Home'));
     expect(renderer.document.activeElement).toBe(project);
     renderer.handleTreeKeydown(new FakeEvent(project!, 'ArrowDown'));
-    expect(renderer.document.activeElement).toBe(branch);
-    renderer.handleTreeKeydown(new FakeEvent(branch!, 'ArrowDown'));
     expect(renderer.document.activeElement).toBe(first);
     renderer.handleTreeKeydown(new FakeEvent(first!, 'ArrowUp'));
-    expect(renderer.document.activeElement).toBe(branch);
+    expect(renderer.document.activeElement).toBe(project);
 
-    renderer.handleTreeKeydown(new FakeEvent(branch!, 'ArrowRight'));
+    renderer.handleTreeKeydown(new FakeEvent(project!, 'ArrowRight'));
     expect(renderer.document.activeElement).toBe(first);
     renderer.handleTreeKeydown(new FakeEvent(first!, 'ArrowLeft'));
-    expect(renderer.document.activeElement).toBe(branch);
-    renderer.handleTreeKeydown(new FakeEvent(branch!, 'ArrowLeft'));
-    expect(renderer.state.projects[0].worktrees?.[0].collapsed).toBe(true);
-    const collapsedBranch = renderer.sessionListEl.querySelector('.session-branch');
-    renderer.handleTreeKeydown(new FakeEvent(collapsedBranch!, 'ArrowRight'));
-    expect(renderer.state.projects[0].worktrees?.[0].collapsed).toBe(false);
+    expect(renderer.document.activeElement).toBe(project);
 
     firstClose?.focus();
     const closeEvent = new FakeEvent(firstClose!, 'ArrowDown');
@@ -396,7 +388,6 @@ describe('Tauri Coven session project rail', () => {
     expect(closeEvent.defaultPrevented).toBe(false);
 
     const currentProject = renderer.sessionListEl.querySelector('.session-project');
-    const currentBranch = renderer.sessionListEl.querySelector('.session-branch');
     currentProject?.focus();
     const space = new FakeEvent(currentProject!, ' ');
     renderer.handleTreeKeydown(space);
@@ -407,14 +398,6 @@ describe('Tauri Coven session project rail', () => {
       ' ',
     ));
     expect(renderer.state.projects[0].collapsed).toBe(false);
-
-    const expandedBranch = renderer.sessionListEl.querySelector('.session-branch');
-    expandedBranch?.focus();
-    const enter = new FakeEvent(expandedBranch!, 'Enter');
-    renderer.handleTreeKeydown(enter);
-    await Promise.resolve();
-    expect(enter.defaultPrevented).toBe(true);
-    expect(renderer.activateProjectWorktree).toHaveBeenCalled();
   });
 
   it('marks rows that hold a pane-tree leaf while keeping close guarded', async () => {
@@ -448,7 +431,7 @@ describe('Tauri Coven session project rail', () => {
     expect(wrapper?.querySelector('.session-close')?.title).toBe('Stop and close Local');
   });
 
-  it('moves lane git state to the branch and keeps the row icon type-specific', () => {
+  it('shows the branch and its git state on the row and keeps the icon type-specific', () => {
     const renderer = createRenderer({
       projects: [{
         id: 'alpha', name: 'Alpha', root: '/alpha',
@@ -462,12 +445,14 @@ describe('Tauri Coven session project rail', () => {
     renderer.render();
 
     expect(renderer.sessionListEl.querySelector('.session-type-icon')?.textContent).toBe('❯_');
-    expect(renderer.sessionListEl.querySelector('.session-branch-head')?.textContent)
-      .toContain('±');
-    expect(renderer.sessionListEl.querySelector('.session-meta')?.textContent).toBe('ready');
+    expect(renderer.sessionListEl.querySelector('.session-meta')?.textContent).toBe('feat/tiling±');
+    expect(renderer.sessionListEl.querySelector('.session-row-branch-state')
+      ?.getAttribute('aria-label')).toBe('uncommitted changes');
+    // Nothing to add, so no filler after the branch.
+    expect(renderer.sessionListEl.querySelector('.session-row-detail')).toBeNull();
   });
 
-  it('uses pane glyphs for local web rows while keeping Coven rows agent-shaped', () => {
+  it('uses pane glyphs for local web rows and the agent mark for Coven rows', () => {
     const renderer = createRenderer({
       threads: [{
         id: 'web',
@@ -492,7 +477,27 @@ describe('Tauri Coven session project rail', () => {
     const web = rows.find((row) => row.dataset.threadId === 'web');
     const coven = rows.find((row) => row.dataset.sessionId === 'daemon');
     expect(web?.querySelector('.session-type-icon')?.textContent).toBe('◍');
-    expect(coven?.querySelector('.session-type-icon')?.textContent).toBe('✳');
+    const icon = coven?.querySelector('.session-type-icon');
+    expect(icon?.children.map((child) => child.getAttribute('class'))).toEqual(['agent-mark']);
+    expect([icon?.getAttribute('role'), icon?.getAttribute('aria-label')]).toEqual(['img', 'Coven']);
+  });
+
+  it('lists only the chosen projects, and always the one on the canvas', () => {
+    const projects = ['alpha', 'beta', 'gamma'].map((id) => ({
+      id, name: id, root: `/${id}`, worktrees: [{ path: `/${id}`, branch: 'main' }],
+    })) as never;
+    const threads = ['alpha', 'beta', 'gamma'].map((id) => ({
+      id: `${id}-1`, projectId: id, name: id, status: 'running', worktreePath: `/${id}`,
+    })) as never;
+    const listed = (projectFilter: string[], activeProjectId: string) => {
+      const renderer = createRenderer({ projects, threads, projectFilter, activeProjectId } as never);
+      renderer.render();
+      return renderer.sessionListEl.querySelectorAll('.session-row').map((row) => row.dataset.threadId);
+    };
+    expect(listed([], 'alpha')).toEqual(['alpha-1', 'beta-1', 'gamma-1']);
+    expect(listed(['/gamma', '/alpha'], 'alpha')).toEqual(['alpha-1', 'gamma-1']);
+    expect(listed(['/gamma'], 'alpha')).toEqual(['alpha-1', 'gamma-1']);
+    expect(listed(['/closed'], 'alpha')).toEqual(['alpha-1', 'beta-1', 'gamma-1']);
   });
 
   it('does not mark a clean branch as dirty', () => {
@@ -509,17 +514,6 @@ describe('Tauri Coven session project rail', () => {
     renderer.render();
 
     expect(renderer.sessionListEl.querySelector('.session-type-icon')?.textContent).toBe('❯_');
-    expect(renderer.sessionListEl.querySelector('.session-branch-head')?.textContent)
-      .not.toContain('±');
-  });
-
-  it('renders no set swatches for a pane that belongs to no focus set', () => {
-    const renderer = createRenderer({
-      threads: [{ id: 'local', projectId: 'alpha', name: 'Local', status: 'running' }],
-    });
-    renderer.render();
-
-    expect(renderer.sessionListEl.querySelector('.session-row')?.innerHTML ?? '')
-      .not.toContain('session-set-swatch');
+    expect(renderer.sessionListEl.querySelector('.session-meta')?.textContent).toBe('main');
   });
 });

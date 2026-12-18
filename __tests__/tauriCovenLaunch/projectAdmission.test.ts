@@ -3,6 +3,8 @@ import {
   functionSource,
   compileFunction,
   spawnPtyRuntimeDeps,
+  gitProject,
+  openPickedFolderSource,
 } from './fixtures.js';
 
 describe('native Coven launch routing', () => {
@@ -190,13 +192,13 @@ describe('native Coven launch routing', () => {
     const invocations: Array<[string, Record<string, unknown>]> = [];
     const additions: Array<[string, Record<string, unknown>]> = [];
     const state = { env: { home: '/home' }, projects: [] as typeof project[] };
-    const openProjectPicker = compileFunction<() => Promise<void>>(
-      functionSource('openProjectPicker'),
+    const openPickedFolder = compileFunction<() => Promise<void>>(
+      openPickedFolderSource,
       {
         state,
         invoke: async (command: string, args: Record<string, unknown>) => {
           invocations.push([command, args]);
-          return '/repo';
+          return gitProject('/repo');
         },
         addProject: async (root: string, options: Record<string, unknown>) => {
           additions.push([root, options]);
@@ -208,7 +210,7 @@ describe('native Coven launch routing', () => {
         writeToActive: () => undefined,
       },
     );
-    await openProjectPicker();
+    await openPickedFolder();
     expect(invocations).toEqual([
       ['native_project_open', { defaultPath: '/home' }],
     ]);
@@ -224,13 +226,13 @@ describe('native Coven launch routing', () => {
       projects: [] as Array<{ root: string }>,
     };
     const invocations: Array<[string, Record<string, unknown>]> = [];
-    const openProjectPicker = compileFunction<() => Promise<void>>(
-      functionSource('openProjectPicker'),
+    const openPickedFolder = compileFunction<() => Promise<void>>(
+      openPickedFolderSource,
       {
         state,
         invoke: async (command: string, args: Record<string, unknown>) => {
           invocations.push([command, args]);
-          if (command === 'native_project_open') return '/repo/rejected';
+          if (command === 'native_project_open') return gitProject('/repo/rejected');
           return true;
         },
         addProject: async () => null,
@@ -238,7 +240,7 @@ describe('native Coven launch routing', () => {
       },
     );
 
-    await openProjectPicker();
+    await openPickedFolder();
 
     expect(invocations).toEqual([
       ['native_project_open', { defaultPath: '/home' }],
@@ -263,13 +265,13 @@ describe('native Coven launch routing', () => {
         schedules.push(delay);
       },
     });
-    const openProjectPicker = compileFunction<() => Promise<void>>(
-      functionSource('openProjectPicker'),
+    const openPickedFolder = compileFunction<() => Promise<void>>(
+      openPickedFolderSource,
       {
         state,
         closingNativeProjectRoots,
         invoke: async (command: string) => {
-          if (command === 'native_project_open') return '/repo/rejected';
+          if (command === 'native_project_open') return gitProject('/repo/rejected');
           throw new Error('native bridge unavailable');
         },
         addProject: async () => null,
@@ -278,7 +280,7 @@ describe('native Coven launch routing', () => {
       },
     );
 
-    await openProjectPicker();
+    await openPickedFolder();
 
     expect(closingNativeProjectRoots).toEqual(new Set(['/repo/rejected']));
     expect(pendingNativeProjectRevocations.get('/repo/rejected')).toEqual({
@@ -297,13 +299,13 @@ describe('native Coven launch routing', () => {
     };
     const invocations: Array<[string, Record<string, unknown>]> = [];
     const closingNativeProjectRoots = new Set(['/repo/closing']);
-    const openProjectPicker = compileFunction<() => Promise<void>>(
-      functionSource('openProjectPicker'),
+    const openPickedFolder = compileFunction<() => Promise<void>>(
+      openPickedFolderSource,
       {
         state,
         invoke: async (command: string, args: Record<string, unknown>) => {
           invocations.push([command, args]);
-          return '/repo/closing';
+          return gitProject('/repo/closing');
         },
         addProject: async (
           _root: string,
@@ -317,7 +319,7 @@ describe('native Coven launch routing', () => {
       },
     );
 
-    await openProjectPicker();
+    await openPickedFolder();
 
     expect(invocations).toEqual([
       ['native_project_open', { defaultPath: '/home' }],
@@ -330,20 +332,20 @@ describe('native Coven launch routing', () => {
       projects: [{ id: 'existing', root: '/repo/existing' }],
     };
     const invocations: Array<[string, Record<string, unknown>]> = [];
-    const openProjectPicker = compileFunction<() => Promise<void>>(
-      functionSource('openProjectPicker'),
+    const openPickedFolder = compileFunction<() => Promise<void>>(
+      openPickedFolderSource,
       {
         state,
         invoke: async (command: string, args: Record<string, unknown>) => {
           invocations.push([command, args]);
-          return '/repo/existing';
+          return gitProject('/repo/existing');
         },
         addProject: async () => null,
         writeToActive: () => undefined,
       },
     );
 
-    await openProjectPicker();
+    await openPickedFolder();
 
     expect(invocations).toEqual([
       ['native_project_open', { defaultPath: '/home' }],

@@ -62,8 +62,9 @@ describe('Tauri Coven session project rail', () => {
     expect(renderer.sessionListEl.getAttribute('role')).toBe('tree');
     expect(renderer.sessionListEl.querySelector('.session-project-head')?.textContent)
       .toContain('PSYCHE-BUILD');
+    // The count stays in the row's accessible name, not on screen.
     expect(renderer.sessionListEl.querySelector('.session-project-head')?.textContent)
-      .toContain('5');
+      .not.toContain('5');
     const projectHead = renderer.sessionListEl.querySelector('.session-project-head');
     const projectGroup = renderer.sessionListEl.querySelector('.session-project');
     const automaticAccentIds = new Set(PsycheSessions.PROJECT_ACCENTS.map(
@@ -80,12 +81,8 @@ describe('Tauri Coven session project rail', () => {
     expect(projectHead?.textContent).not.toContain('CURRENT');
     expect(renderer.sessionListEl.querySelector('.session-current-badge')).toBeNull();
     expect(renderer.sessionListEl.querySelector('.session-project-glyph')).toBeNull();
-    expect(renderer.sessionListEl.querySelector('.session-branch-head')?.textContent)
-      .toContain('feat/web-pane-attention');
-    expect(renderer.sessionListEl.querySelector('.session-category-label')?.textContent)
-      .toContain('Shells');
-    expect(renderer.sessionListEl.querySelector('.session-category-label')?.textContent)
-      .toContain('5');
+    expect(textOf(renderer.sessionListEl.querySelectorAll('.session-row-branch-name')))
+      .toEqual(Array(5).fill('feat/web-pane-attention'));
     expect(textOf(renderer.sessionListEl.querySelectorAll('.session-title'))).toEqual([
       'shell 10',
       'shell 9',
@@ -97,18 +94,13 @@ describe('Tauri Coven session project rail', () => {
       .toContain('shell 10');
 
     const project = renderer.sessionListEl.querySelector('.session-project');
-    const branch = renderer.sessionListEl.querySelector('.session-branch');
     const session = renderer.sessionListEl.querySelector('.session-row');
     expect(project?.getAttribute('role')).toBe('treeitem');
     expect(project?.getAttribute('aria-level')).toBe('1');
     expect(project?.getAttribute('aria-expanded')).toBe('true');
     expect(project?.getAttribute('aria-label')).toContain('5 sessions');
-    expect(branch?.getAttribute('role')).toBe('treeitem');
-    expect(branch?.getAttribute('aria-level')).toBe('2');
-    expect(branch?.getAttribute('aria-expanded')).toBe('true');
-    expect(branch?.getAttribute('aria-label')).toContain('5 sessions');
     expect(session?.getAttribute('role')).toBe('treeitem');
-    expect(session?.getAttribute('aria-level')).toBe('3');
+    expect(session?.getAttribute('aria-level')).toBe('2');
     expect(session?.getAttribute('aria-current')).toBe('true');
     expect(renderer.sessionListEl.querySelectorAll('.session-status-label').map(
       (label) => label.textContent,
@@ -117,10 +109,6 @@ describe('Tauri Coven session project rail', () => {
       .toContain('process is alive');
     expect(renderer.sessionListEl.querySelector('.session-project-children')?.getAttribute('role'))
       .toBe('group');
-    expect(renderer.sessionListEl.querySelector('.session-branch-children')?.getAttribute('role'))
-      .toBe('group');
-    expect(renderer.sessionListEl.querySelector('.session-category')?.getAttribute('role'))
-      .toBe('none');
     const treeItems = renderer.sessionListEl.querySelectorAll('[data-tree-item]');
     expect(treeItems.filter((item) => item.getAttribute('tabindex') === '0')).toHaveLength(1);
     expect(session?.getAttribute('tabindex')).toBe('0');
@@ -176,14 +164,14 @@ describe('Tauri Coven session project rail', () => {
 
   it('keeps project header accent styles on slash-alpha rgb syntax', () => {
     const projectHeaderStyles = styles.match(
-      /\/\* -------- Project header appearance bands --------[\s\S]*?\.session-project-head \.session-project-count \{[\s\S]*?\n\}/,
+      /\/\* -------- Project header appearance bands --------[\s\S]*?(?=\n\/\* Project row controls)/,
     )?.[0] ?? '';
 
     expect(projectHeaderStyles).toContain(
       'rgb(var(--project-accent-rgb) / var(--project-band-border-alpha, 0.16))',
     );
     expect(projectHeaderStyles.match(/rgb\(var\(--project-accent-rgb\)\s*\/\s*/g) ?? [])
-      .toHaveLength(10);
+      .toHaveLength(9);
     expect(projectHeaderStyles).not.toContain('rgba(var(--project-accent-rgb),');
   });
 
@@ -387,8 +375,6 @@ describe('Tauri Coven session project rail', () => {
 
     renderer.render();
 
-    expect(renderer.sessionListEl.querySelector('.session-category-label')?.textContent)
-      .toContain('Agents');
     expect(renderer.sessionListEl.querySelector('.session-title')?.textContent)
       .toBe('Agent Coven');
     expect(renderer.sessionListEl.querySelector('.session-meta')?.textContent)
@@ -404,7 +390,7 @@ describe('Tauri Coven session project rail', () => {
     expect(covenRows(renderer.sessionListEl)).toHaveLength(1);
   });
 
-  it('renders a structurally owned project, branch, category, and session tree', () => {
+  it('renders a two-level tree: projects, then their sessions', () => {
     const renderer = createRenderer({
       threads: [{
         id: 'local',
@@ -436,29 +422,19 @@ describe('Tauri Coven session project rail', () => {
       (child) => child.getAttribute('role') === 'group',
     );
     expect(projectGroups).toHaveLength(1);
-    const branchItems = projectGroups[0].children.filter(
-      (child) => child.getAttribute('role') === 'treeitem',
-    );
-    expect(branchItems).toHaveLength(1);
-    expect(branchItems[0].dataset.treeItem).toBe('branch');
-
-    const branchGroups = branchItems[0].children.filter(
-      (child) => child.getAttribute('role') === 'group',
-    );
-    expect(branchGroups).toHaveLength(1);
-    expect(branchGroups[0].children.length).toBeGreaterThan(0);
-    expect(branchGroups[0].children.every(
+    expect(projectGroups[0].children).toHaveLength(2);
+    expect(projectGroups[0].children.every(
       (child) => child.getAttribute('role') === 'none'
-        && child.classList.contains('session-category'),
+        && child.classList.contains('session-row-wrap'),
     )).toBe(true);
 
-    const sessionItems = descendants(branchGroups[0]).filter(
+    const sessionItems = descendants(projectGroups[0]).filter(
       (child) => child.getAttribute('role') === 'treeitem',
     );
     expect(sessionItems).toHaveLength(2);
     expect(sessionItems.every(
       (item) => item.dataset.treeItem === 'session'
-        && item.getAttribute('aria-level') === '3'
+        && item.getAttribute('aria-level') === '2'
         && item.tagName !== 'BUTTON',
     )).toBe(true);
 
@@ -466,10 +442,10 @@ describe('Tauri Coven session project rail', () => {
     const close = localSession?.querySelector('.session-close');
     expect(close?.tagName).toBe('BUTTON');
     expect(close?.parentNode).toBe(localSession);
-    expect(branchGroups[0].children).not.toContain(close);
+    expect(projectGroups[0].children).not.toContain(close);
   });
 
-  it('persists project and branch disclosure state', async () => {
+  it('persists project disclosure state', async () => {
     const renderer = createRenderer({
       projects: [{
         id: 'psyche',
@@ -494,16 +470,12 @@ describe('Tauri Coven session project rail', () => {
 
     renderer.render();
     const disclosures = renderer.sessionListEl.querySelectorAll('.session-disclosure');
-    await disclosures[1].emit('click');
-    expect(renderer.state.projects[0].worktrees?.[0].collapsed).toBe(true);
-    expect(renderer.sessionListEl.querySelector('.session-branch')?.getAttribute('aria-expanded'))
-      .toBe('false');
-
-    await renderer.sessionListEl.querySelector('.session-disclosure')?.emit('click');
+    expect(disclosures).toHaveLength(1);
+    await disclosures[0].emit('click');
     expect(renderer.state.projects[0].collapsed).toBe(true);
     expect(renderer.sessionListEl.querySelector('.session-project')?.getAttribute('aria-expanded'))
       .toBe('false');
-    expect(renderer.saveWorkspaceSoon).toHaveBeenCalledTimes(2);
+    expect(renderer.saveWorkspaceSoon).toHaveBeenCalledOnce();
   });
 
   it('activates focused project treeitems on Enter and toggles them on Space', async () => {
@@ -548,7 +520,6 @@ describe('Tauri Coven session project rail', () => {
 
     expect(enter?.defaultPrevented).toBe(true);
     expect(space?.defaultPrevented).toBe(true);
-    expect(renderer.clearFocusSet).toHaveBeenCalledOnce();
     expect(renderer.setActiveProject).toHaveBeenCalledOnce();
     expect(renderer.setActiveProject).toHaveBeenCalledWith('psyche');
     expect(renderer.state.projects[0].collapsed).toBe(true);

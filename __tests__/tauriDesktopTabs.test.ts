@@ -251,7 +251,8 @@ describe('Tauri desktop tab shortcuts', () => {
     const ensureBrowser = tauriLib.slice(ensureBrowserStart, ensureBrowserEnd);
     expect(ensureBrowser).not.toContain('window.addEventListener("keydown"');
     expect(browserShortcutListenerBlock("browser:shortcut-terminal-pane")).toContain('createTerminalPane();');
-    expect(browserShortcutListenerBlock("browser:shortcut-agent-pane")).toContain('openAgentPicker();');
+    // New sessions are shells only, so the page ignores the agent shortcut.
+    expect(mainJs).not.toContain('browser:shortcut-agent-pane');
     const composerListener = browserShortcutListenerBlock("browser:shortcut-composer");
     expect(composerListener).toContain('commandInput.focus();');
     expect(composerListener).toContain('openPalette("/", true);');

@@ -720,7 +720,7 @@ describe('project browser URL routing', () => {
       browserPaneIsClosing: () => false,
       requestAnimationFrame: (callback: () => void) => callback(),
       makeThreadId: () => 'web-b',
-      preparePanePlacement: () => ({
+      prepareBrowserPanePlacement: () => ({
         key: 'layout',
         value: {
           root: { terminal: true, browser: true },

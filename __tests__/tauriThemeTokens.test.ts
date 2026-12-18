@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 const webRoot = join(process.cwd(), 'native/desktop/psyche-build-tauri/web');
 const mainJs = readFileSync(join(webRoot, 'main.js'), 'utf8');
 const stylesCss = readFileSync(join(webRoot, 'styles.css'), 'utf8');
 const indexHtml = readFileSync(join(webRoot, 'index.html'), 'utf8');
+const projectFilters = await import(pathToFileURL(join(webRoot, 'sessions/project-filter.mjs')).href);
 
 /** The theme list and default as main.js actually declares them. Parsed rather
  *  than duplicated so adding a theme to main.js fails here until it also has a
@@ -179,14 +181,30 @@ describe('theme tokens', () => {
     expect(mac.app.windows[0].trafficLightPosition).toEqual({ x: 14, y: expect.any(Number) });
   });
 
-  it('puts the sidebar toggle beside the traffic lights, and in the header once they go', () => {
+  it('keeps the browser dark while it is blank or loading', () => {
+    expect(ruleBlock('.preview-placeholder.loading::before')).not.toMatch(/#[0-9a-f]{3,6}/i);
+    const blank = stylesCss.slice(stylesCss.indexOf('\n.preview-placeholder {')).split('/* -------- Misc')[0];
+    expect(blank).toMatch(/\.preview-placeholder \{[^}]*background: rgb\(var\(--rgb-deep\)\);/);
+    expect(blank).toMatch(/\.preview-empty \{[^}]*color: var\(--muted\);/);
+    expect(blank).not.toMatch(/#[0-9a-f]{3,6}/i);
+  });
+
+  it('keeps the sidebar toggle in one place, open or collapsed', () => {
     const shell = stylesCss.slice(stylesCss.lastIndexOf('/* -------- Sidebar toggle'));
     const rule = (selector: string) => shell.slice(shell.indexOf(`\n${selector} {`)).split('}')[0];
-    expect(rule('.titlebar-sidebar-toggle')).toMatch(/grid-column: 1;/);
-    expect(rule('.titlebar-sidebar-toggle')).toMatch(/margin-left: calc\(var\(--titlebar-pad-l\) \+ 5px\);/);
-    expect(rule('.app[data-sidebar="collapsed"] .titlebar-sidebar-toggle')).toMatch(/grid-column: 2;/);
-    // The collapsed header keeps its title clear of the toggle.
-    expect(rule('.app[data-sidebar="collapsed"] .titlebar-workspace')).toMatch(/padding-left: 44px;/);
+    // It spans both title bar columns, so the sidebar's width cannot move it.
+    expect(rule('.titlebar-sidebar-toggle')).toMatch(/grid-column: 1 \/ -1;/);
+    expect(rule('.titlebar-sidebar-toggle')).toMatch(/margin-left: var\(--toggle-x\);/);
+    expect(shell).not.toMatch(/data-sidebar="collapsed"\] \.titlebar-sidebar-toggle/);
+    // After the window buttons, or at the edge once fullscreen removes them.
+    expect(shell).toMatch(/\n\.titlebar \{ --toggle-x: calc\(var\(--titlebar-pad-l\) \+ 5px\); \}/);
+    expect(shell).toMatch(/\n\.app\[data-fullscreen="true"\] > \.titlebar \{ --toggle-x: 8px; \}/);
+    // A drag fires many resize events; the window is asked about fullscreen once they settle.
+    expect(mainJs).toMatch(/currentWindow\.onResized\(function \(\) \{\s*clearTimeout\(fullscreenCheck\);\s*fullscreenCheck = setTimeout\(syncFullscreenState, 120\);/);
+    expect(mainJs).not.toContain('onResized(syncFullscreenState)');
+    // The project selector follows the toggle, so it holds still with it.
+    expect(rule('.project-select')).toMatch(/margin-left: calc\(var\(--toggle-x\) \+ 30px\);/);
+    expect(rule('.app[data-sidebar="collapsed"] .project-select')).not.toMatch(/margin|left/);
     // Centred, so the branch chip cannot push the project name off the line.
     expect(shell).toMatch(/\n\.titlebar-title \{[^}]*align-items: center;/);
   });
@@ -248,37 +266,78 @@ describe('theme tokens', () => {
     expect(shell).toContain(`${rows.join(',\n')} {\n  margin-left: calc(var(--inset-gap) + 1px);\n}`);
   });
 
-  it('titles the workspace header with the active project and its branch', () => {
+  it('names the active project and its branch in the header and the selector', () => {
     const source = mainJs.match(/function renderWorkspaceTitle\(\) \{[\s\S]*?\n  \}/)?.[0];
     expect(source).toBeDefined();
-    const elements: Record<string, { textContent: string; hidden: boolean }> = {
-      'titlebar-title-project': { textContent: '', hidden: false },
-      'titlebar-title-branch': { textContent: '', hidden: false },
+    const select = {
+      title: '',
+      attributes: {} as Record<string, string>,
+      setAttribute(name: string, value: string) { this.attributes[name] = value; },
+      removeAttribute(name: string) { delete this.attributes[name]; },
+    };
+    const text = () => ({ textContent: '', hidden: false });
+    const elements = {
+      'titlebar-title-project': text(),
+      'titlebar-title-branch': text(),
+      'project-select-name': text(),
+      'project-select-filter': text(),
+      'project-select-more': text(),
+      'project-select-branch': text(),
+      'project-select': select,
     };
     let project: Record<string, unknown> | null = null;
     let worktree: Record<string, unknown> | null = null;
+    const state = { projects: [] as Array<Record<string, unknown>> };
+    const settings = { projectFilter: [] as string[] };
     const render = Function(
-      'document', 'activeProject', 'selectedWorktree',
+      'document', 'activeProject', 'selectedWorktree', 'state', 'settings', 'PsycheSessions',
       `"use strict"; return (${source});`,
     )(
-      { getElementById: (id: string) => elements[id] ?? null },
+      { getElementById: (id: keyof typeof elements) => elements[id] ?? null },
       () => project,
       () => worktree,
+      state,
+      settings,
+      projectFilters,
     ) as () => void;
 
+    // With no project the selector is a plain button that adds one.
     render();
     expect(elements['titlebar-title-project'].textContent).toBe('Workspace');
+    expect(elements['project-select-name'].textContent).toBe('Add project');
     expect(elements['titlebar-title-branch'].hidden).toBe(true);
+    expect(elements['project-select-branch'].hidden).toBe(true);
+    expect(select.title).toBe('Add a project from GitHub or a folder (⌘O)');
+    expect(select.attributes).toEqual({});
 
-    project = { name: 'open-sesame' };
+    project = { name: 'open-sesame', root: '/repo/open-sesame' };
     worktree = { branch: 'refs/heads/main' };
+    state.projects = [project];
     render();
     expect(elements['titlebar-title-project'].textContent).toBe('open-sesame');
+    expect(elements['project-select-name'].textContent).toBe('open-sesame');
     expect(elements['titlebar-title-branch']).toEqual({ textContent: 'main', hidden: false });
+    expect(elements['project-select-branch']).toEqual({ textContent: 'main', hidden: false });
+    expect(elements['project-select-filter'].textContent).toBe('open-sesame');
+    expect(elements['project-select-more'].hidden).toBe(true);
+    expect(select.title).toBe('Showing open-sesame');
+    expect(select.attributes).toEqual({ 'aria-haspopup': 'menu' });
+
+    // Beside the sidebar it says which projects are listed, not which is active.
+    state.projects = [{ name: 'coven', root: '/repo/coven' }, project, { name: 'familiars', root: '/repo/familiars' }];
+    render();
+    expect(elements['project-select-filter'].textContent).toBe('All projects');
+    settings.projectFilter = ['/repo/coven', '/repo/open-sesame'];
+    render();
+    expect(elements['project-select-filter'].textContent).toBe('coven');
+    expect(elements['project-select-more']).toEqual({ textContent: '+1', hidden: false });
+    expect(select.title).toBe('Showing coven, open-sesame');
+    expect(elements['project-select-name'].textContent).toBe('open-sesame');
 
     worktree = { branch: null };
     render();
     expect(elements['titlebar-title-branch'].hidden).toBe(true);
+    expect(elements['project-select-branch'].hidden).toBe(true);
     expect(indexHtml).toMatch(/<h1 class="titlebar-title" id="titlebar-title"[^>]*>/);
   });
 
@@ -303,8 +362,8 @@ describe('theme tokens', () => {
     expect(stylesCss).not.toMatch(/\.titlebar\s*\{[^}]*border-bottom\s*:/s);
   });
 
-  it('tiles panes on hairlines and carries focus by brightness', () => {
-    const shell = stylesCss.slice(stylesCss.indexOf('/* -------- Panes: tiled, hairline, focus by light'));
+  it('tiles panes on hairlines and marks focus with the header edge alone', () => {
+    const shell = stylesCss.slice(stylesCss.indexOf('/* -------- Panes: tiled, hairline, focus by edge'));
     // Edge to edge with no frame of their own: the divider draws the one 1px
     // rule two panes share.
     expect(shell).toContain('.app .terminal-host { padding: 0; gap: 1px; --pane-head-h: 30px; --pane-foot-h: 22px; }');
@@ -313,10 +372,11 @@ describe('theme tokens', () => {
     // Status and attention are drawn inside the pane so they never double the seam.
     expect(shell).toMatch(/:not\(\.needs-attention\) \{\s*box-shadow: inset 2px 0 0 rgba\(var\(--pane-status-rgb\), 0\.6\);/);
     expect(shell).toMatch(/\.terminal-pane\.focused\.needs-attention \{\s*box-shadow: inset 0 0 0 1px rgba\(251, 191, 36, 0\.45\);/);
-    // Unfocused panes rest dimmed only while some pane holds focus, lift on
-    // hover, and never animate for people who ask for less motion.
-    expect(shell).toContain('.terminal-host:has(.terminal-pane.focused) .terminal-pane:not(.focused):not(:hover) .terminal-pane-body { opacity: 0.58; }');
-    expect(shell).toMatch(/@media \(prefers-reduced-motion: reduce\) \{[^}]*\.terminal-pane-body,[^}]*transition: none;/);
+    // Every pane stays equally clear. The one thing focus adds is the fine edge
+    // along the top of the header, so no rule may restyle an unfocused pane.
+    expect(shell).toMatch(/\.terminal-pane\.focused:not\(\.needs-attention\) \.terminal-pane-header::before \{[^}]*height: 1px;/);
+    expect(stylesCss).not.toMatch(/\.terminal-pane:not\(\.focused\)/);
+    expect(stylesCss).not.toMatch(/\.terminal-pane\.focused \.terminal-pane-(?:glyph|title|body|footer)/);
   });
 
 });

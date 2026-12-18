@@ -98,8 +98,9 @@ describe('Tauri physical terminal panes', () => {
     const preparePanePlacement = compileFunction<(
       threadId: string, projectId: string, worktreePath: string,
     ) => { value: { root: typeof root; focusedLeafId: string } } | null>(
-      functionSource('preparePanePlacement'),
+      `(() => { ${functionSource('paneAnchor')}; return ${functionSource('preparePanePlacement')}; })()`,
       {
+        findThread: () => null,
         paneLayoutKey,
         paneLayouts,
         PsychePanes,
@@ -184,6 +185,7 @@ describe('Tauri physical terminal panes', () => {
       {
         applyPaneStatus,
         syncPaneBranchStatusChrome,
+        PsycheSessions: { agentMark: (id?: string) => id ? { id, label: 'Claude' } : null },
         threadLaneLabel: () => 'main',
         // No pane tree in this harness: the span/maximise controls have nothing
         // to reflect, which is exactly the detached-pane case.

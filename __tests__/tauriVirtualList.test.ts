@@ -239,17 +239,17 @@ describe('desktop collection virtualization', () => {
 
   it('restores focus after scroll only when the stable row remains mounted', () => {
     expect(mainJs).toContain('restoreFocusKey: sessionScrollFocusKey');
-    expect(mainJs).toContain('restoreProjectPanesId: sessionScrollProjectPanesId');
+    expect(mainJs).toContain('restoreProjectControl: sessionScrollProjectControl');
     expect(mainJs).toContain('restoreFocusKey: fileScrollFocusKey');
     expect(mainJs).toContain('var requestedRestoreKey = options && options.restoreFocusKey');
-    expect(mainJs).toContain('var requestedProjectPanesId = options && options.restoreProjectPanesId');
+    expect(mainJs).toContain('var requestedProjectControl = options && options.restoreProjectControl');
     expect(mainJs).toContain('var restoreFileFocusKey = options && options.restoreFocusKey');
-    expect(mainJs).toContain('var replacementProjectPanesButton = !requestedRestoreKey && activeProjectPanesId');
+    expect(mainJs).toContain('var replacementProjectControl = !requestedRestoreKey && activeProjectControl');
     expect(mainJs).toContain(
-      'if (!replacementProjectPanesButton &&\n' +
+      'if (!replacementProjectControl &&\n' +
       '          shouldRestoreTreeFocus && (!requestedRestoreKey || requestedFocusItem)) {',
     );
-    expect(mainJs).toContain('if (replacementProjectPanesButton) replacementProjectPanesButton.focus();');
+    expect(mainJs).toContain('if (replacementProjectControl) replacementProjectControl.focus();');
   });
 
   it('maps session scroll coordinates through measured category structure', () => {
@@ -257,14 +257,14 @@ describe('desktop collection virtualization', () => {
     const end = mainJs.indexOf('\n  function refreshSidebar(', start);
     expect(start).toBeGreaterThan(-1);
     const source = mainJs.slice(start, end);
-    const categories = [
-      { dataset: { virtualRowStart: '0', virtualRowCount: '100' }, firstElementChild: { offsetHeight: 20 }, getBoundingClientRect: () => ({ top: -4_400, bottom: 80 }) },
-      { dataset: { virtualRowStart: '100', virtualRowCount: '30' }, firstElementChild: { offsetHeight: 20 }, getBoundingClientRect: () => ({ top: 80, bottom: 1_420 }) },
+    const groups = [
+      { dataset: { virtualRowStart: '0', virtualRowCount: '100' }, getBoundingClientRect: () => ({ top: -4_300, bottom: 100 }) },
+      { dataset: { virtualRowStart: '100', virtualRowCount: '30' }, getBoundingClientRect: () => ({ top: 130, bottom: 1_450 }) },
     ];
     const sessionListEl = {
       scrollTop: 4_600,
       getBoundingClientRect: () => ({ top: 100 }),
-      querySelectorAll: () => categories,
+      querySelectorAll: () => groups,
     };
     const helper = new Function(
       'sessionListEl',
@@ -289,19 +289,18 @@ describe('desktop collection virtualization', () => {
 
     let scrollTop = 0;
     const listTop = 100;
-    const categories = [
-      { start: 0, count: 200, physicalTop: 400, labelHeight: 24 },
-      { start: 200, count: 100, physicalTop: 12_000, labelHeight: 20 },
-    ].map((category) => ({
+    const groups = [
+      { start: 0, count: 200, physicalTop: 424 },
+      { start: 200, count: 100, physicalTop: 12_020 },
+    ].map((group) => ({
       dataset: {
-        virtualRowStart: String(category.start),
-        virtualRowCount: String(category.count),
+        virtualRowStart: String(group.start),
+        virtualRowCount: String(group.count),
       },
-      firstElementChild: { offsetHeight: category.labelHeight },
       getBoundingClientRect: () => ({
-        top: listTop + category.physicalTop - scrollTop,
-        bottom: listTop + category.physicalTop - scrollTop
-          + category.labelHeight + category.count * 44,
+        top: listTop + group.physicalTop - scrollTop,
+        bottom: listTop + group.physicalTop - scrollTop
+          + group.count * 44,
       }),
     }));
     const targetKey = 'row-250';
@@ -312,7 +311,7 @@ describe('desktop collection virtualization', () => {
       get scrollTop() { return scrollTop; },
       set scrollTop(value: number) { scrollTop = value; },
       getBoundingClientRect: () => ({ top: listTop }),
-      querySelectorAll: () => categories,
+      querySelectorAll: () => groups,
       __psycheVirtualState: {
         rowIndexes: new Map([[targetKey, 250]]),
         rowHeight: 44,

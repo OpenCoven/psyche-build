@@ -192,8 +192,8 @@ class FakeElement {
     const visit = (element: FakeElement) => {
       const matchesSelector = selector === '[data-tree-item]'
         ? Boolean(element.dataset.treeItem)
-        : selector === '[data-project-panes]'
-          ? Boolean(element.dataset.projectPanes)
+        : selector === '[data-project-control]'
+          ? Boolean(element.dataset.projectControl)
           : selector === 'button'
             ? element.tagName === 'BUTTON'
             : selector.startsWith('.')
@@ -276,7 +276,6 @@ function compileFilesNavigationRenderHarness(initial: {
       syncCount += 1;
       return true;
     }
-    function closeNewPaneMenu() {}
     async function setActiveProject(id) {
       if (activationResults &&
           Object.prototype.hasOwnProperty.call(activationResults, id) &&
@@ -321,12 +320,13 @@ function bindProjectGroupInteractions(dependencies: {
     head: FakeElement;
     disclosure: FakeElement;
     panes: FakeElement | null;
+    browser: FakeElement;
   };
   refreshSidebar: () => void;
   saveWorkspaceSoon: () => void;
-  clearFocusSet: () => void;
   setActiveProject: (projectId: string) => unknown;
-  toggleProjectPanes: (project: { id: string }) => unknown;
+  showHiddenProjectPanes: (project: { id: string }) => unknown;
+  toggleProjectBrowser: (project: { id: string }) => unknown;
 }) {
   const projectListeners = between(
     functionSource('renderSessionList'),
@@ -339,9 +339,9 @@ function bindProjectGroupInteractions(dependencies: {
     'projectParts',
     'refreshSidebar',
     'saveWorkspaceSoon',
-    'clearFocusSet',
     'setActiveProject',
-    'toggleProjectPanes',
+    'showHiddenProjectPanes',
+    'toggleProjectBrowser',
     'targetWithin',
     `"use strict";
     ${projectListeners}`,
@@ -351,9 +351,9 @@ function bindProjectGroupInteractions(dependencies: {
     dependencies.projectParts,
     dependencies.refreshSidebar,
     dependencies.saveWorkspaceSoon,
-    dependencies.clearFocusSet,
     dependencies.setActiveProject,
-    dependencies.toggleProjectPanes,
+    dependencies.showHiddenProjectPanes,
+    dependencies.toggleProjectBrowser,
     (event: FakeEvent, element: FakeElement) => {
       for (let node: FakeElement | null = event.target; node; node = node.parentNode) {
         if (node === element) return true;
@@ -590,7 +590,6 @@ function compileRenderSessionListFocusHarness(initial: {
     var projectAppearancePopover = null;
     var projectAppearancePopoverRestoreKey = "";
     var armedSessionClose = null;
-    var setPicking = null;
     var sessionTypeFilter = "all";
     var sessionTreeFocusKey = seedSessionTreeFocusKey;
     var projectAppearances = {};
@@ -601,7 +600,8 @@ function compileRenderSessionListFocusHarness(initial: {
       activeProjectId: seedActiveProjectId,
       activeThreadId: null,
     };
-    var settings = { selectedSessionKey: "" };
+    var settings = { selectedSessionKey: "", projectFilter: [] };
+    function syncSidebarProjectFilter() {}
     var covenDiscovery = { phase: "ready" };
     function closeProjectAppearancePopover() {}
     function syncLocalSidebarStatusKeys() {}
@@ -614,16 +614,18 @@ function compileRenderSessionListFocusHarness(initial: {
     function findThread() { return null; }
     function refreshSidebar() {}
     function saveWorkspaceSoon() {}
-    function clearFocusSet() {}
     function setActiveProject() { return Promise.resolve(true); }
-    function toggleProjectPanes() { return Promise.resolve(0); }
+    function hiddenProjectPanes() { return []; }
+    function projectBrowserIsOpen() { return false; }
+    function showHiddenProjectPanes() { return Promise.resolve(false); }
+    function toggleProjectBrowser() { return Promise.resolve(false); }
     function openSessionContextMenu() {}
     function activateProjectWorktree() { return Promise.resolve(true); }
     function captureSessionTreeMotion() { return null; }
     function settleSessionTreeMotion() {}
-    function projectPaneCounts() { return { shown: 1, hidden: 0 }; }
     var PsycheSessions = {
       createProjectGroup,
+      filterProjects: function (projects) { return projects; },
       buildSidebarProjectModel: function (options) {
         return {
           key: "project:" + options.project.id,
@@ -650,8 +652,8 @@ function compileRenderSessionListFocusHarness(initial: {
     ${functionSource('renderSessionList')}
     return {
       renderSessionList: renderSessionList,
-      projectPanesButtons: function () {
-        return sessionListEl.querySelectorAll("[data-project-panes]");
+      projectControls: function () {
+        return sessionListEl.querySelectorAll("[data-project-control]");
       },
       treeItems: function () {
         return sessionListEl.querySelectorAll("[data-tree-item]");
@@ -673,7 +675,7 @@ function compileRenderSessionListFocusHarness(initial: {
     () => undefined,
   ) as {
     renderSessionList: (options?: Record<string, unknown>) => void;
-    projectPanesButtons: () => FakeElement[];
+    projectControls: () => FakeElement[];
     treeItems: () => FakeElement[];
     sessionTreeFocusKey: () => string;
   };
@@ -689,6 +691,7 @@ function projectGroupRenderer(document = new FakeDocument()) {
     head: FakeElement;
     disclosure: FakeElement;
     panes: FakeElement | null;
+    browser: FakeElement;
   } => sessions.createProjectGroup(model, options, {
     document,
     createDisclosure: () => document.createElement('button'),
@@ -746,7 +749,7 @@ describe('project Files sidebar navigation', () => {
     const filesRefresh = document.registerElement('files-refresh', document.createElement('button'));
     sidebarFilesEl.appendChild(filesRefresh);
     const origin = document.createElement('button');
-    origin.dataset.projectPanes = 'project-1';
+    origin.dataset.projectControl = 'browser:project-1';
     sessionListEl.appendChild(origin);
     origin.focus();
 
@@ -804,7 +807,7 @@ describe('project Files sidebar navigation', () => {
     const filesRefresh = document.registerElement('files-refresh', document.createElement('button'));
     sidebarFilesEl.appendChild(filesRefresh);
     const origin = document.createElement('button');
-    origin.dataset.projectPanes = 'project-1';
+    origin.dataset.projectControl = 'browser:project-1';
     sessionListEl.appendChild(origin);
     origin.focus();
 
@@ -826,9 +829,9 @@ describe('project Files sidebar navigation', () => {
     expect(document.activeElement).toBe(origin);
   });
 
-  it('labels the project pane button Show N, Hide, or leaves it out', () => {
+  it('shows the indicator only while panes are hidden, and always offers the browser toggle', () => {
     const createProjectGroup = projectGroupRenderer();
-    const group = (paneCounts?: { hidden: number; shown: number }) => createProjectGroup({
+    const group = (hiddenPaneCount: number, browserOpen = false) => createProjectGroup({
       key: 'project:1',
       title: 'Potion Lab',
       titleMatches: [],
@@ -837,26 +840,34 @@ describe('project Files sidebar navigation', () => {
       count: 0,
       attentionCount: 0,
       project: { id: 'project-1', root: '/repo/potion-lab' },
-    }, { current: false, tabindex: '-1', paneCounts });
+    }, { current: false, tabindex: '-1', hiddenPaneCount, browserOpen });
 
-    const show = group({ hidden: 2, shown: 1 });
-    expect(show.panes?.type).toBe('button');
-    expect(show.panes?.className).toBe('session-project-panes');
-    expect(show.panes?.dataset.projectPanes).toBe('project-1');
-    expect(show.panes?.dataset.paneAction).toBe('show');
-    expect(show.panes?.textContent).toBe('Show 2');
-    expect(show.panes?.getAttribute('aria-label')).toBe('Show 2 hidden panes in Potion Lab');
-    expect(show.head.children.at(-1)).toBe(show.panes);
-    expect(group({ hidden: 1, shown: 0 }).panes?.getAttribute('aria-label'))
-      .toBe('Show 1 hidden pane in Potion Lab');
+    const { head, panes, browser } = group(2);
+    expect(panes?.type).toBe('button');
+    expect(panes?.className).toBe('session-project-panes');
+    expect(panes?.dataset.projectControl).toBe('panes:project-1');
+    expect(panes?.querySelector('.session-project-panes-count')?.textContent).toBe('2');
+    expect(panes?.getAttribute('aria-label')).toBe('Show 2 hidden panes in Potion Lab');
+    expect(head.children.slice(-2)).toEqual([panes, browser]);
+    expect(group(1).panes?.getAttribute('aria-label')).toBe('Show 1 hidden pane in Potion Lab');
 
-    const hide = group({ hidden: 0, shown: 3 });
-    expect(hide.panes?.dataset.paneAction).toBe('hide');
-    expect(hide.panes?.textContent).toBe('Hide');
-    expect(hide.panes?.getAttribute('aria-label')).toBe('Hide panes in Potion Lab');
+    const nothingHidden = group(0);
+    expect(nothingHidden.panes).toBeNull();
+    expect(nothingHidden.head.children.at(-1)).toBe(nothingHidden.browser);
 
-    expect(group({ hidden: 0, shown: 0 }).panes).toBeNull();
-    expect(group().panes).toBeNull();
+    // The name stays put and aria-pressed carries the state, so a screen
+    // reader never hears "Hide browser, pressed".
+    for (const [open, pressed, tooltip] of [
+      [false, 'false', 'Show browser'],
+      [true, 'true', 'Hide browser'],
+    ] as const) {
+      const toggle = group(0, open).browser;
+      expect(toggle.type).toBe('button');
+      expect(toggle.dataset.projectControl).toBe('browser:project-1');
+      expect(toggle.getAttribute('aria-label')).toBe('Browser in Potion Lab');
+      expect(toggle.getAttribute('aria-pressed')).toBe(pressed);
+      expect(toggle.title).toBe(tooltip);
+    }
   });
 
   it('keeps project titles ahead of fixed count and pane controls so narrow sidebars can truncate them', () => {
@@ -877,36 +888,34 @@ describe('project Files sidebar navigation', () => {
     }, {
       current: false,
       tabindex: '-1',
-      paneCounts: { hidden: 1, shown: 0 },
+      hiddenPaneCount: 1,
+      browserOpen: false,
     });
 
     const titleIndex = projectGroup.head.children.findIndex(
       (child) => child.className === 'session-project-name',
     );
-    const countIndex = projectGroup.head.children.findIndex(
-      (child) => child.className === 'session-project-count',
-    );
     const panesIndex = projectGroup.head.children.findIndex(
       (child) => child.className === 'session-project-panes',
     );
     const titleRule = ruleBlock('.session-project-name');
-    const countRule = styles.match(
-      /\.session-project-count,\s*\.session-branch-count,\s*\.session-category-count\s*\{([^}]*)\}/s,
+    const controlsRule = styles.match(
+      /\.session-project-panes,\s*\.session-project-browser\s*\{([^}]*)\}/s,
     )?.[1] ?? '';
-    const panesRule = ruleBlock('.session-project-panes');
 
     expect(titleIndex).toBeGreaterThan(-1);
-    expect(countIndex).toBeGreaterThan(titleIndex);
-    expect(panesIndex).toBeGreaterThan(countIndex);
+    // No session count in between: the rows below already show them.
+    expect(panesIndex).toBe(titleIndex + 1);
+    expect(styles).not.toContain('session-project-count');
+    expect(projectGroup.head.children.at(-1)?.className).toBe('session-project-browser');
     expect(titleRule).toMatch(/min-width:\s*0;/);
     expect(titleRule).toMatch(/overflow:\s*hidden;/);
     expect(titleRule).toMatch(/text-overflow:\s*ellipsis;/);
     expect(titleRule).toMatch(/white-space:\s*nowrap;/);
-    expect(countRule).toMatch(/flex:\s*none;/);
-    expect(panesRule).toMatch(/flex:\s*none;/);
+    expect(controlsRule).toMatch(/flex:\s*none;/);
   });
 
-  it('dispatches project Show/Hide button events without selecting or toggling the project group', async () => {
+  it('dispatches project Show and browser button events without selecting or toggling the project group', async () => {
     const document = new FakeDocument();
     const project = {
       id: 'project-1',
@@ -937,13 +946,14 @@ describe('project Files sidebar navigation', () => {
     const projectParts = createProjectGroup(projectModel, {
       current: false,
       tabindex: '-1',
-      paneCounts: { hidden: 1, shown: 0 },
+      hiddenPaneCount: 1,
+      browserOpen: false,
     });
-    const clearFocusSet = vi.fn();
     const setActiveProject = vi.fn();
     const refreshSidebar = vi.fn();
     const saveWorkspaceSoon = vi.fn();
-    const toggleProjectPanes = vi.fn().mockResolvedValue(1);
+    const showHiddenProjectPanes = vi.fn().mockResolvedValue(true);
+    const toggleProjectBrowser = vi.fn().mockResolvedValue(true);
 
     bindProjectGroupInteractions({
       project,
@@ -951,23 +961,27 @@ describe('project Files sidebar navigation', () => {
       projectParts,
       refreshSidebar,
       saveWorkspaceSoon,
-      clearFocusSet,
       setActiveProject,
-      toggleProjectPanes,
+      showHiddenProjectPanes,
+      toggleProjectBrowser,
     });
 
     if (!projectParts.panes) throw new Error("missing project pane button");
-    const pointerdown = await projectParts.panes.emit('pointerdown');
-    expect(pointerdown.propagationStopped).toBe(true);
-    expect(pointerdown.defaultPrevented).toBe(false);
-    expect(toggleProjectPanes).not.toHaveBeenCalled();
+    for (const [button, action] of [
+      [projectParts.panes, showHiddenProjectPanes],
+      [projectParts.browser, toggleProjectBrowser],
+    ] as const) {
+      const pointerdown = await button.emit('pointerdown');
+      expect(pointerdown.propagationStopped).toBe(true);
+      expect(pointerdown.defaultPrevented).toBe(false);
+      expect(action).not.toHaveBeenCalled();
 
-    const click = await projectParts.panes.emit('click');
-    expect(click.defaultPrevented).toBe(true);
-    expect(click.propagationStopped).toBe(true);
-    expect(toggleProjectPanes).toHaveBeenCalledOnce();
-    expect(toggleProjectPanes).toHaveBeenCalledWith(project);
-    expect(clearFocusSet).not.toHaveBeenCalled();
+      const click = await button.emit('click');
+      expect(click.defaultPrevented).toBe(true);
+      expect(click.propagationStopped).toBe(true);
+      expect(action).toHaveBeenCalledOnce();
+      expect(action).toHaveBeenCalledWith(project);
+    }
     expect(setActiveProject).not.toHaveBeenCalled();
     expect(refreshSidebar).not.toHaveBeenCalled();
     expect(saveWorkspaceSoon).not.toHaveBeenCalled();
@@ -1033,7 +1047,7 @@ describe('project Files sidebar navigation', () => {
     expect(focus).toHaveBeenCalledOnce();
   });
 
-  it('restores focus to the replacement project Show/Hide button after rerendering the session list', () => {
+  it('restores focus to the replacement project row button after rerendering the session list', () => {
     const document = new FakeDocument();
     const sessionListEl = document.createElement('div');
     const harness = compileRenderSessionListFocusHarness({
@@ -1047,8 +1061,8 @@ describe('project Files sidebar navigation', () => {
     });
 
     harness.renderSessionList();
-    const originalButton = harness.projectPanesButtons().find(
-      (button) => button.dataset.projectPanes === 'project-1',
+    const originalButton = harness.projectControls().find(
+      (button) => button.dataset.projectControl === 'browser:project-1',
     );
 
     expect(originalButton).toBeDefined();
@@ -1056,8 +1070,8 @@ describe('project Files sidebar navigation', () => {
 
     harness.renderSessionList();
 
-    const replacementButton = harness.projectPanesButtons().find(
-      (button) => button.dataset.projectPanes === 'project-1',
+    const replacementButton = harness.projectControls().find(
+      (button) => button.dataset.projectControl === 'browser:project-1',
     );
     const activeTreeItem = harness.treeItems().find(
       (item) => item.dataset.treeKey === 'project:project-1',
@@ -1070,7 +1084,7 @@ describe('project Files sidebar navigation', () => {
     expect(activeTreeItem?.getAttribute('tabindex')).toBe('0');
   });
 
-  it('restores focus to the replacement project Show/Hide button after a scroll-style rerender request', () => {
+  it('restores focus to the replacement project row button after a scroll-style rerender request', () => {
     const document = new FakeDocument();
     const sessionListEl = document.createElement('div');
     const harness = compileRenderSessionListFocusHarness({
@@ -1084,8 +1098,8 @@ describe('project Files sidebar navigation', () => {
     });
 
     harness.renderSessionList();
-    const originalButton = harness.projectPanesButtons().find(
-      (button) => button.dataset.projectPanes === 'project-a',
+    const originalButton = harness.projectControls().find(
+      (button) => button.dataset.projectControl === 'browser:project-a',
     );
 
     expect(originalButton).toBeDefined();
@@ -1094,11 +1108,11 @@ describe('project Files sidebar navigation', () => {
     harness.renderSessionList({
       preserveFocus: false,
       restoreFocusKey: '',
-      restoreProjectPanesId: 'project-a',
+      restoreProjectControl: 'browser:project-a',
     });
 
-    const replacementButton = harness.projectPanesButtons().find(
-      (button) => button.dataset.projectPanes === 'project-a',
+    const replacementButton = harness.projectControls().find(
+      (button) => button.dataset.projectControl === 'browser:project-a',
     );
     const activeTreeItem = harness.treeItems().find(
       (item) => item.dataset.treeKey === 'project:project-a',
@@ -1111,7 +1125,7 @@ describe('project Files sidebar navigation', () => {
     expect(activeTreeItem?.getAttribute('tabindex')).toBe('0');
   });
 
-  it('captures focused project Show/Hide buttons during virtualized session scroll rerenders', async () => {
+  it('captures focused project row buttons during virtualized session scroll rerenders', async () => {
     const document = new FakeDocument();
     const sessionListEl = document.createElement('div');
     const harness = compileRenderSessionListFocusHarness({
@@ -1145,8 +1159,8 @@ describe('project Files sidebar navigation', () => {
     });
 
     harness.renderSessionList();
-    const originalButton = harness.projectPanesButtons().find(
-      (button) => button.dataset.projectPanes === 'project-a',
+    const originalButton = harness.projectControls().find(
+      (button) => button.dataset.projectControl === 'browser:project-a',
     );
     const virtualSessionList = sessionListEl as FakeElement & {
       __psycheVirtualState?: { virtualized: boolean };
@@ -1158,8 +1172,8 @@ describe('project Files sidebar navigation', () => {
 
     await sessionListEl.emit('scroll');
 
-    const replacementButton = harness.projectPanesButtons().find(
-      (button) => button.dataset.projectPanes === 'project-a',
+    const replacementButton = harness.projectControls().find(
+      (button) => button.dataset.projectControl === 'browser:project-a',
     );
 
     expect(syncSessionListScroll).toHaveBeenCalledOnce();
@@ -1168,14 +1182,14 @@ describe('project Files sidebar navigation', () => {
     expect(renderSessionList).toHaveBeenCalledWith({
       preserveFocus: false,
       restoreFocusKey: '',
-      restoreProjectPanesId: 'project-a',
+      restoreProjectControl: 'browser:project-a',
     });
     expect(replacementButton).toBeDefined();
     expect(replacementButton).not.toBe(originalButton);
     expect(document.activeElement).toBe(replacementButton);
   });
 
-  it('keeps tree focus restoration ahead of project Show/Hide buttons for focused tree items', () => {
+  it('keeps tree focus restoration ahead of project row buttons for focused tree items', () => {
     const document = new FakeDocument();
     const sessionListEl = document.createElement('div');
     const harness = compileRenderSessionListFocusHarness({
@@ -1192,7 +1206,7 @@ describe('project Files sidebar navigation', () => {
     harness.renderSessionList();
 
     const replacementTreeItem = harness.treeItems()[0];
-    const replacementButton = harness.projectPanesButtons()[0];
+    const replacementButton = harness.projectControls()[0];
 
     expect(replacementTreeItem).toBeDefined();
     expect(replacementTreeItem).not.toBe(originalTreeItem);
@@ -1612,23 +1626,20 @@ describe('project Files sidebar navigation', () => {
     expect(panel.getRenderedFileRows()).toEqual([]);
   });
 
-  it('styles the project Show/Hide button as a compact surface control', () => {
-    const baseRule = ruleBlock('.session-project-panes');
-    const hoverRule = ruleBlock('.session-project-panes:hover');
-    const focusRule = ruleBlock('.session-project-panes:focus-visible');
+  it('gives the project row controls one compact shape, and the browser toggle a pressed state', () => {
+    const rule = (selector: RegExp) => styles.match(
+      new RegExp(`${selector.source}\\s*\\{([^}]*)\\}`, 's'),
+    )?.[1] ?? '';
+    const shared = rule(/\.session-project-panes,\s*\.session-project-browser/);
+    const hover = rule(/\.session-project-panes:hover,\s*\.session-project-browser:hover/);
+    const focus = rule(/\.session-project-panes:focus-visible,\s*\.session-project-browser:focus-visible/);
+    const pressed = rule(/\.session-project-browser\[aria-pressed="true"\]/);
 
-    expect(baseRule).toMatch(/flex:\s*none;/);
-    expect(baseRule).toMatch(/padding:\s*3px 6px;/);
-    expect(baseRule).toMatch(/border:\s*1px solid var\(--border\);/);
-    expect(baseRule).toMatch(/border-radius:\s*6px;/);
-    expect(baseRule).toMatch(/background:\s*var\(--surface-2\);/);
-    expect(baseRule).toMatch(/color:\s*var\(--text-soft\);/);
-    expect(baseRule).toMatch(/font-size:\s*10px;/);
-    expect(baseRule).toMatch(/font-weight:\s*600;/);
-    expect(baseRule).toMatch(/letter-spacing:\s*normal;/);
-    expect(baseRule).toMatch(/text-transform:\s*none;/);
-    expect(hoverRule).toMatch(/background:\s*var\(--surface-3\);/);
-    expect(hoverRule).toMatch(/color:\s*var\(--text\);/);
-    expect(focusRule).toMatch(/outline:\s*none;/);
+    expect(shared).toMatch(/flex:\s*none;/);
+    expect(shared).toMatch(/height:\s*20px;/);
+    expect(hover).toMatch(/color:\s*var\(--text\);/);
+    expect(focus).toMatch(/box-shadow:\s*var\(--focus-ring\);/);
+    expect(pressed).toMatch(/border-color:\s*var\(--border-strong\);/);
+    expect(pressed).toMatch(/color:\s*var\(--text\);/);
   });
 });

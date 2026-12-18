@@ -61,16 +61,17 @@ function createModalFocusScope({ dialog, getActiveElement, getTargets, getPrefer
   };
 }
 
-export function createHelpModalController({ dialog, trigger, action, close, getActiveElement, onVisibilityChange = () => {} }) {
+export function createHelpModalController({ dialog, trigger, action, close, controls = [], getActiveElement, onVisibilityChange = () => {} }) {
   let previousFocus = null;
-  const scope = createModalFocusScope({ dialog, getActiveElement, getTargets: () => [action, close],
-    getPreferred: () => action.disabled ? close : action, onEscape: () => setOpen(false) });
+  const first = () => controls[0] || (action.disabled ? close : action);
+  const scope = createModalFocusScope({ dialog, getActiveElement, getTargets: () => [...controls, action, close],
+    getPreferred: first, onEscape: () => setOpen(false) });
   function setOpen(open) {
     const wasOpen = !dialog.hidden;
     if (open && !wasOpen) previousFocus = getActiveElement();
     dialog.hidden = !open;
     trigger.setAttribute('aria-expanded', String(open));
-    if (open) { scope.activate(); (action.disabled ? close : action).focus(); }
+    if (open) { scope.activate(); first().focus(); }
     else {
       scope.release();
       if (!wasOpen) { onVisibilityChange(); return; }

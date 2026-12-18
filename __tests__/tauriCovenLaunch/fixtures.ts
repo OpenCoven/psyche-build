@@ -103,17 +103,6 @@ function compilePaneFocusDependencies(dependencies: Record<string, unknown>) {
   const paneLayoutForThread = compileIsolatedFunction(functionSource('paneLayoutForThread'), {
     paneLayoutFor,
   });
-  const focusSets = Array.isArray(dependencies.focusSets) ? dependencies.focusSets : [];
-  const findFocusSet = compileIsolatedFunction(functionSource('findFocusSet'), { focusSets });
-  const scopedPaneRoot = compileIsolatedFunction(functionSource('scopedPaneRoot'), {
-    findFocusSet,
-    canvasSurfaceById,
-    PsychePanes,
-  });
-  const paneFocusEligible = compileIsolatedFunction(functionSource('paneFocusEligible'), {
-    scopedPaneRoot,
-    PsychePanes,
-  });
   const browserPaneLifecycle = compileIsolatedFunction(functionSource('browserPaneLifecycle'), {
     browserPaneLifecycleStates: new WeakMap(),
   });
@@ -122,23 +111,33 @@ function compilePaneFocusDependencies(dependencies: Record<string, unknown>) {
   });
   const paneSurfaceFocusEligible = compileIsolatedFunction(
     functionSource('paneSurfaceFocusEligible'),
-    { browserPaneIsClosing, paneFocusEligible },
+    { browserPaneIsClosing },
   );
   const resolvePaneFocusSuccessor = compileIsolatedFunction(
     functionSource('resolvePaneFocusSuccessor'),
-    { canvasSurfaceById, paneSurfaceFocusEligible, scopedPaneRoot, PsychePanes },
+    { canvasSurfaceById, paneSurfaceFocusEligible, PsychePanes },
   );
   return {
     canvasSurfaceById,
     paneLayoutFor,
     paneLayoutForThread,
-    paneFocusEligible,
     paneSurfaceFocusEligible,
     resolvePaneFocusSuccessor,
-    scopedPaneRoot,
     PsychePanes,
   };
 }
+
+export const gitProject = (root: string) => ({ root, needsGit: false, holdsProjects: false });
+
+/** Picks a folder and takes it in, as the add-project dialog does for one that has Git. */
+export const openPickedFolderSource = `async () => {
+  const settings = {};
+  ${functionSource('projectsStart')}
+  ${functionSource('pickProjectFolder')}
+  ${functionSource('admitProject')}
+  const selection = await pickProjectFolder();
+  return selection && admitProject(selection.root);
+}`;
 
 export function compileFunction<T extends (...args: never[]) => unknown>(
   source: string,

@@ -56,13 +56,13 @@ function covenSession(id: string, values: Record<string, unknown> = {}) {
   };
 }
 
+function rowIds(result: ReturnType<typeof buildSidebarProjectModel>) {
+  return result.rows.map((row) => row.id);
+}
+
 function rowTitlesById(result: ReturnType<typeof buildSidebarProjectModel>) {
   return Object.fromEntries(
-    result.branches.flatMap((branch) => (
-      branch.categories.flatMap((category) => (
-        category.rows.map((row) => [row.id, row.title] as const)
-      ))
-    )),
+    result.rows.map((row) => [row.id, row.title] as const),
   );
 }
 
@@ -219,7 +219,7 @@ describe('Tauri sidebar model', () => {
     );
   });
 
-  it('groups Coven under Agents and differentiates duplicate shell labels', () => {
+  it('lists agents before shells and differentiates duplicate shell labels', () => {
     const result = buildSidebarProjectModel({
       project: baseProject,
       localSessions: [
@@ -241,22 +241,67 @@ describe('Tauri sidebar model', () => {
       now: 10_000,
     });
 
-    expect(result.branches).toHaveLength(1);
-    expect(result.branches[0].categories.map((category) => category.label)).toEqual([
-      'Agents',
-      'Shells',
-    ]);
-    expect(result.branches[0].categories[0].rows[0]).toMatchObject({
+    expect(result.rows[0]).toMatchObject({
       title: 'Agent Coven',
       source: 'coven',
       kind: 'agent',
       type: 'agents',
       meta: expect.stringContaining('Coven'),
     });
-    expect(result.branches[0].categories[1].rows.map((row) => row.title)).toEqual([
+    expect(result.rows.slice(1).map((row) => row.title)).toEqual([
       'shell 8 · pnpm dev',
       'shell 8 · vitest --watch',
     ]);
+  });
+
+  it('lists sessions directly under their project, together by branch, each naming its branch', () => {
+    const result = buildSidebarProjectModel({
+      project: {
+        ...baseProject,
+        worktrees: [
+          { path: '/repo/one', branch: 'one', collapsed: true, dirty: true, missing: false },
+          { path: '/repo/two', branch: 'two', collapsed: false, dirty: false, missing: false },
+          { path: '/repo/empty', branch: 'empty', collapsed: false, dirty: false, missing: false },
+        ],
+      },
+      localSessions: [
+        localSession('two-shell', { worktreePath: '/repo/two' }),
+        localSession('one-shell', { worktreePath: '/repo/one' }),
+        localSession('two-git', { worktreePath: '/repo/two', kind: 'git' }),
+        localSession('two-agent', { worktreePath: '/repo/two', kind: 'agent' }),
+      ],
+      covenSessions: [],
+      now: 10_000,
+    });
+
+    // A branch folded by an older version still shows its sessions: the tree
+    // no longer has a branch level to unfold.
+    expect(result.rows.map((row) => [row.branch.title, row.id])).toEqual([
+      ['one', 'one-shell'],
+      ['two', 'two-agent'],
+      ['two', 'two-git'],
+      ['two', 'two-shell'],
+    ]);
+    expect(result.rows[0].branch.worktree).toMatchObject({ path: '/repo/one', dirty: true });
+    expect(result).not.toHaveProperty('branches');
+  });
+
+  it('gives a row detail only when its title, icon and status leave something unsaid', () => {
+    const result = buildSidebarProjectModel({
+      project: baseProject,
+      localSessions: [
+        localSession('plain'),
+        localSession('files', { kind: 'git' }),
+        localSession('agent', { kind: 'agent' }),
+        localSession('codex', { kind: 'codex' }),
+        localSession('server', { launch: { command: 'pnpm', args: ['dev'] } }),
+      ],
+      covenSessions: [],
+      now: 10_000,
+    });
+    expect(Object.fromEntries(result.rows.map((row) => [row.id, row.meta]))).toEqual({
+      plain: '', files: '', agent: '', codex: 'codex', server: 'pnpm dev',
+    });
   });
 
   it('flattens filtered project models in stable sidebar order with display context', () => {
@@ -409,7 +454,7 @@ describe('Tauri sidebar model', () => {
       'shell-a': 'shell 8 · pnpm dev · 1',
       'shell-z': 'shell 8 · pnpm dev · 2',
     });
-    expect(result.branches[0].categories[0].rows.map((row) => row.selectionKey)).toEqual([
+    expect(result.rows.map((row) => row.selectionKey)).toEqual([
       'psyche:/repo/psyche-build\u0000/repo/psyche-build-wt\u0000shell\u0000shell 8\u0000pnpm dev\u0000shell-a',
       'psyche:/repo/psyche-build\u0000/repo/psyche-build-wt\u0000shell\u0000shell 8\u0000pnpm dev\u0000shell-z',
     ]);
@@ -436,7 +481,7 @@ describe('Tauri sidebar model', () => {
       now: 10_000,
     });
 
-    expect(result.branches[0].categories[0].rows.map((row) => row.title)).toEqual([
+    expect(result.rows.map((row) => row.title)).toEqual([
       'selected',
       'attention',
       'busy',
@@ -521,12 +566,7 @@ describe('Tauri sidebar model', () => {
     });
 
     expect(result.visibleCount).toBe(2);
-    expect(result.branches[0].categories.map((category) => category.label)).toEqual([
-      'Agents',
-      'Shells',
-    ]);
-    expect(result.branches[0].categories[0].rows.map((row) => row.id)).toEqual(['agent-busy']);
-    expect(result.branches[0].categories[1].rows.map((row) => row.id)).toEqual(['shell-active']);
+    expect(rowIds(result)).toEqual(['agent-busy', 'shell-active']);
 
     expect(buildSidebarProjectModel({
       project: baseProject,
@@ -536,7 +576,7 @@ describe('Tauri sidebar model', () => {
       filter: 'agents',
       selectedKey: '',
       now: 10_000,
-    }).branches[0].categories.map((category) => category.label)).toEqual(['Agents']);
+    }).rows.map((row) => row.type)).toEqual(['agents']);
 
     expect(buildSidebarProjectModel({
       project: baseProject,
@@ -562,11 +602,10 @@ describe('Tauri sidebar model', () => {
     });
 
     expect(shellsOnly.visibleCount).toBe(1);
-    expect(shellsOnly.branches[0].categories.map((category) => category.label)).toEqual(['Shells']);
-    expect(shellsOnly.branches[0].categories[0].rows.map((row) => row.id)).toEqual(['shell-active']);
+    expect(rowIds(shellsOnly)).toEqual(['shell-active']);
   });
 
-  it('exposes stable project, branch, and category keys with count and attention totals', () => {
+  it('exposes a stable project key with count and attention totals', () => {
     const result = buildSidebarProjectModel({
       project: baseProject,
       localSessions: [
@@ -587,16 +626,7 @@ describe('Tauri sidebar model', () => {
       visibleCount: 4,
       attentionCount: 2,
     });
-    expect(result.branches).toHaveLength(1);
-    expect(result.branches[0]).toMatchObject({
-      key: 'branch:psyche\u0000/repo/psyche-build-wt',
-      count: 4,
-      attentionCount: 2,
-    });
-    expect(result.branches[0].categories).toMatchObject([
-      { key: 'agents', count: 2 },
-      { key: 'shells', count: 2 },
-    ]);
+    expect(result.rows.map((row) => row.type)).toEqual(['agents', 'agents', 'shells', 'shells']);
   });
 
   it('sorts same-status rows by recency before key fallback', () => {
@@ -614,66 +644,11 @@ describe('Tauri sidebar model', () => {
       now: 10_000,
     });
 
-    expect(result.branches[0].categories[0].rows.map((row) => row.id)).toEqual([
+    expect(rowIds(result)).toEqual([
       'active-newer',
       'active-older',
       'active-oldest',
     ]);
-  });
-
-  it('builds globally unique unresolved branch keys that stay stable per project', () => {
-    const buildWithUnresolvedRows = (project: typeof baseProject) => buildSidebarProjectModel({
-      project,
-      localSessions: [localSession('orphan-shell', {
-        worktreePath: '/elsewhere/branch',
-        lastOutputAt: 9_000,
-      })],
-      covenSessions: [covenSession('orphan-coven', {
-        cwd: '/another/place',
-      })],
-      query: '',
-      filter: 'all',
-      selectedKey: '',
-      now: 10_000,
-    });
-
-    const projectA = {
-      ...baseProject,
-      id: 'psyche-a',
-      name: 'Psyche A',
-      root: '/repo/psyche-a',
-      selectedWorktreePath: '/repo/psyche-a-wt',
-      worktrees: [{
-        path: '/repo/psyche-a-wt',
-        branch: 'feat/a',
-        collapsed: false,
-        dirty: true,
-        missing: false,
-      }],
-    };
-    const projectB = {
-      ...baseProject,
-      id: 'psyche-b',
-      name: 'Psyche B',
-      root: '/repo/psyche-b',
-      selectedWorktreePath: '/repo/psyche-b-wt',
-      worktrees: [{
-        path: '/repo/psyche-b-wt',
-        branch: 'feat/b',
-        collapsed: false,
-        dirty: true,
-        missing: false,
-      }],
-    };
-
-    const first = buildWithUnresolvedRows(projectA);
-    const repeated = buildWithUnresolvedRows(projectA);
-    const other = buildWithUnresolvedRows(projectB);
-
-    expect(first.branches.map((branch) => branch.key)).toEqual(['branch:psyche-a\u0000__unresolved__']);
-    expect(repeated.branches[0].key).toBe(first.branches[0].key);
-    expect(other.branches[0].key).toBe('branch:psyche-b\u0000__unresolved__');
-    expect(other.branches[0].key).not.toBe(first.branches[0].key);
   });
 
   it('uses code-unit row keys as the final locale-independent sort tiebreaker', () => {
@@ -691,14 +666,14 @@ describe('Tauri sidebar model', () => {
       now: 10_000,
     });
 
-    expect(result.branches[0].categories[0].rows.map((row) => row.id)).toEqual([
+    expect(rowIds(result)).toEqual([
       'shell-Z',
       'shell-a',
       'shell-ä',
     ]);
   });
 
-  it('returns case-insensitive non-overlapping match ranges and highlights project, branch, category, title, and metadata', () => {
+  it('returns case-insensitive non-overlapping match ranges and highlights project, branch, title, and metadata', () => {
     expect(matchTextRanges('Bananana', 'ana')).toEqual([[1, 4], [5, 8]]);
     expect(matchTextRanges('Hello', '')).toEqual([]);
     expect(matchTextRanges('Agent Coven', 'cOv')).toEqual([[6, 9]]);
@@ -720,15 +695,14 @@ describe('Tauri sidebar model', () => {
     const result = buildSidebarProjectModel({ ...options, query: 'agent' });
 
     expect(result.titleMatches).toEqual([[0, 5]]);
-    expect(result.branches[0].titleMatches).toEqual([]);
-    expect(result.branches[0].categories[0].labelMatches).toEqual([[0, 5]]);
-    expect(result.branches[0].categories[0].rows[0].titleMatches).toEqual([[0, 5]]);
-    expect(result.branches[0].categories[1].rows[0].metaMatches).toEqual([[0, 5]]);
+    expect(result.rows[0].branch.titleMatches).toEqual([]);
+    expect(result.rows[0].titleMatches).toEqual([[0, 5]]);
+    expect(result.rows[1].metaMatches).toEqual([[0, 5]]);
 
     const branchResult = buildSidebarProjectModel({ ...options, query: 'web-pane' });
 
-    expect(branchResult.branches[0].title).toBe('feat/web-pane-attention');
-    expect(branchResult.branches[0].titleMatches).toEqual([[5, 13]]);
+    expect(branchResult.rows[0].branch.title).toBe('feat/web-pane-attention');
+    expect(branchResult.rows[0].branch.titleMatches).toEqual([[5, 13]]);
   });
 
   it('adds exact highlight ranges for searchable status labels', () => {
@@ -749,13 +723,13 @@ describe('Tauri sidebar model', () => {
     };
 
     const busyResult = buildSidebarProjectModel({ ...baseOptions, covenSessions: [], query: 'busy' });
-    expect(busyResult.branches[0].categories[0].rows[0].statusMatches).toEqual([[0, 4]]);
+    expect(busyResult.rows[0].statusMatches).toEqual([[0, 4]]);
 
     const replyResult = buildSidebarProjectModel({ ...baseOptions, localSessions: [], query: 'reply' });
-    expect(replyResult.branches[0].categories[0].rows[0].statusMatches).toEqual([[0, 5]]);
+    expect(replyResult.rows[0].statusMatches).toEqual([[0, 5]]);
   });
 
-  it('temporarily expands matching collapsed groups without mutating the source project or worktree', () => {
+  it('temporarily expands a matching collapsed project without mutating it or its worktree', () => {
     const project = {
       ...baseProject,
       collapsed: true,
@@ -776,12 +750,10 @@ describe('Tauri sidebar model', () => {
     expect(project.worktrees[0].collapsed).toBe(true);
     expect(result.expanded).toBe(true);
     expect(result.autoExpanded).toBe(true);
-    expect(result.branches[0].expanded).toBe(true);
-    expect(result.branches[0].autoExpanded).toBe(true);
     expect(result.visibleCount).toBe(2);
   });
 
-  it('keeps unresolved sessions in a virtual Unresolved sessions branch', () => {
+  it('keeps sessions that belong to no worktree, and says so', () => {
     const result = buildSidebarProjectModel({
       project: baseProject,
       localSessions: [localSession('orphan-shell', {
@@ -797,13 +769,13 @@ describe('Tauri sidebar model', () => {
       now: 10_000,
     });
 
-    expect(result.branches.map((branch) => branch.title)).toEqual(['Unresolved sessions']);
-    expect(result.branches[0]).toMatchObject({
-      title: 'Unresolved sessions',
-      worktree: expect.objectContaining({ missing: true, virtual: true }),
-    });
-    expect(result.branches[0].categories[0].rows.map((row) => row.id)).toEqual(['orphan-coven']);
-    expect(result.branches[0].categories[1].rows.map((row) => row.id)).toEqual(['orphan-shell']);
+    expect(rowIds(result)).toEqual(['orphan-coven', 'orphan-shell']);
+    for (const row of result.rows) {
+      expect(row.branch).toMatchObject({
+        title: 'No worktree',
+        worktree: expect.objectContaining({ missing: true, virtual: true }),
+      });
+    }
   });
 
   it('exposes the shared working-indicator helper', () => {

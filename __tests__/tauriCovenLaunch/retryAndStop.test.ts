@@ -490,7 +490,6 @@ describe('native Coven launch routing', () => {
       },
     );
     const closeThread = compileFunction<(id: string) => Promise<boolean>>(functionSource('closeThread'), {
-      forgetThreadInSets: () => undefined,
       findThread: () => thread,
       detachThreadPane: () => null,
       retainFileFocusAfterThreadRemoval: () => false,
@@ -525,7 +524,6 @@ describe('native Coven launch routing', () => {
     const state = { threads: [thread], activeThreadId: thread.id };
     let stopCalls = 0;
     const closeThread = compileFunction<(id: string) => Promise<boolean>>(functionSource('closeThread'), {
-      forgetThreadInSets: () => undefined,
       findThread: () => thread,
       detachThreadPane: () => null,
       retainFileFocusAfterThreadRemoval: () => false,
@@ -602,7 +600,6 @@ describe('native Coven launch routing', () => {
       },
     );
     const closeThread = compileFunction<(id: string) => Promise<boolean>>(functionSource('closeThread'), {
-      forgetThreadInSets: () => undefined,
       findThread: () => state.threads.find((value) => value.id === thread.id) || null,
       detachThreadPane: () => null,
       retainFileFocusAfterThreadRemoval: () => false,
@@ -741,31 +738,17 @@ describe('native Coven launch routing', () => {
     );
   });
 
-  it('keeps Coven available only through explicit guarded launch surfaces', () => {
-    expect(mainJs).toContain('Launch a lane — Coven, a shell, or a browser');
+  it('starts only shells, and never Coven on its own', () => {
     expect(mainJs).not.toContain('No terminal pane yet — opening Psyche…');
-    expect(mainJs).not.toMatch(/canvas-empty-sub[\s\S]{0,200}Psyche TUI/);
     expect(mainJs).not.toMatch(/function\s+ensureProjectPsyche\s*\(/);
     expect(mainJs).not.toMatch(/function\s+spawnDefaultThread(?:In)?\s*\(/);
-    expect(mainJs).toMatch(/cmd:\s*"\/new-thread"[\s\S]*?run:\s*runNewThreadCommand/);
     expect(mainJs).toMatch(/cmd:\s*"\/new-shell"[\s\S]*?run:\s*runNewShellCommand/);
-    expect(mainJs).toMatch(/cmd:\s*"\/new-psyche"[\s\S]*?run:\s*runNewPsycheCommand/);
-    expect(functionSource('runNewThreadCommand')).toContain(
-      'return ensureProjectCoven(activeProject());',
-    );
     expect(functionSource('runNewShellCommand')).toMatch(/return createTerminalPane\(\);/);
-    expect(functionSource('runNewPsycheCommand')).toMatch(/spawnPsycheThread/);
     expect(functionSource('spawnAgentThread')).toMatch(
       /if \(entry\.id === "coven-code"\) \{[\s\S]*return ensureProjectCoven\(project\);[\s\S]*\}\s*var userPrompt[\s\S]*if \(!\(await showTerminalView\(\)\)\) return null;/,
     );
-    expect(functionSource('setActiveProject')).not.toContain('ensureProjectCoven');
-    expect(functionSource('setActiveProject')).not.toContain('ensureCoven');
-    expect(functionSource('openProjectPicker')).not.toContain('ensureProjectCoven');
-    expect(functionSource('boot')).not.toContain('ensureProjectCoven');
-    expect(mainJs).toContain('label: "Open Coven CLI"');
-    expect(mainJs).toMatch(
-      /label: "Open Coven CLI"[\s\S]*await ensureProjectCoven\(project\);/,
-    );
-    expect(mainJs).toMatch(/\/new-thread[\s\S]*\/new-shell[\s\S]*\/new-psyche/);
+    // The launch path is kept for later, with nothing calling into it.
+    expect(mainJs.match(/\bspawnAgentThread\(/g)).toHaveLength(1);
+    expect(mainJs.match(/\bensureProjectCoven\(/g)).toHaveLength(2);
   });
 });

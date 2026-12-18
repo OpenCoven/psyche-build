@@ -15,8 +15,6 @@ export const stylesCss = readFileSync(
   join(repoRoot, 'native/desktop/psyche-build-tauri/web/styles.css'),
   'utf8',
 );
-void indexHtml;
-void stylesCss;
 
 export function functionSource(name: string) {
   return readShellFunction(mainJs, name);
@@ -48,37 +46,7 @@ export function compileFunction<T extends (...args: never[]) => unknown>(
   return Function(...names, `"use strict"; return (${source});`)(...values) as T;
 }
 
-export function compileFunctionWithState<T extends (...args: never[]) => unknown>(
-  source: string,
-  dependencies: Record<string, unknown>,
-  state: Record<string, unknown>,
-) {
-  const dependencyNames = Object.keys(dependencies);
-  const dependencyValues = Object.values(dependencies);
-  const stateNames = Object.keys(state);
-  const stateValues = Object.values(state);
-  const snapshotLines = stateNames.map(
-    (name) => `${JSON.stringify(name)}: typeof ${name} === "undefined" ? undefined : ${name}`,
-  );
-  return Function(
-    ...dependencyNames,
-    ...stateNames,
-    `"use strict";
-    return {
-      fn: (${source}),
-      snapshot: function () {
-        return {
-          ${snapshotLines.join(',\n          ')}
-        };
-      },
-    };`,
-  )(...dependencyValues, ...stateValues) as {
-    fn: T;
-    snapshot: () => Record<string, unknown>;
-  };
-}
-
-export type PickerProject = {
+export type LaunchProject = {
   id: string;
   root: string;
   name?: string;

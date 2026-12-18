@@ -11,7 +11,6 @@ import {
   type PaneFocusLayout,
   compileFocusTokenRuntime,
   createPaneFocusHarness,
-  createScopedFullscreenFocusHarness,
   createMinimapFocusHarness,
 } from './fixtures.js';
 
@@ -43,7 +42,6 @@ describe('Tauri physical terminal panes', () => {
     const preserveOnly = [
       'movePaneTo',
       'schedulePaneTreeLayout',
-      'restoreSetScopePresentation',
       'cyclePaneSpan',
       'togglePaneMaximize',
       'exitPaneMaximize',
@@ -541,52 +539,58 @@ describe('Tauri physical terminal panes', () => {
     expect(tiledLayout.maximizedLeafId).toBeNull();
   });
 
-  it('rejects centralized focus outside the active focus set before mutating fullscreen state', async () => {
-    const { excluded, harness, layout, member } = createScopedFullscreenFocusHarness();
-
-    await expect(harness.focusThread(excluded.id)).resolves.toBe(false);
-
-    expect(harness.state.activeThreadId).toBe(member.id);
-    expect(harness.project.lastActiveThreadId).toBe(member.id);
-    expect(layout.focusedLeafId).toBe('leaf-member');
-    expect(layout.maximizedLeafId).toBe('leaf-member');
-    expect(harness.queued).toHaveLength(0);
-  });
-
-  it('keeps Ctrl-number focus inside the active fullscreen focus set', async () => {
-    const {
-      excluded, harness, layout, member, paneFocusEligible,
-    } = createScopedFullscreenFocusHarness();
+  it('focuses the pane that Ctrl-number names and ignores numbers without one', async () => {
+    const thread = (id: string): PaneFocusThread => ({
+      id,
+      kind: 'shell',
+      projectId: 'project-a',
+      worktreePath: '/repo',
+      status: 'running',
+      pane: { id: `pane-${id}` },
+      host: { contains: () => false },
+      term: null,
+    });
+    const first = thread('thread-first');
+    const second = thread('thread-second');
+    const layout: PaneFocusLayout = {
+      root: PsychePanes.insertBelow(
+        PsychePanes.createLeaf('leaf-first', first.id),
+        'leaf-first',
+        PsychePanes.createLeaf('leaf-second', second.id),
+        'split-second',
+      ),
+      focusedLeafId: 'leaf-first',
+    };
+    const harness = createPaneFocusHarness([first, second], first.id, null, layout);
     const routeGlobalShortcut = compileFunction<
       (event: Record<string, unknown>) => Promise<void>
     >(functionSource('routeGlobalShortcut'), {
       runNewShellCommand: async () => undefined,
-      runNewThreadCommand: async () => undefined,
-      routeAgentPickerModalKeydown: () => false,
       routeGitPaneShortcut: () => false,
       routeFilesShortcut: () => false,
-      canvasThreadIds: () => [excluded.id, member.id],
-      activePaneLayout: () => layout,
-      paneFocusEligible,
+      canvasThreadIds: () => [first.id, second.id],
       focusThread: harness.focusThread,
     });
-    const event = {
-      key: '1',
-      code: 'Digit1',
-      ctrlKey: true,
-      metaKey: false,
-      altKey: false,
-      shiftKey: false,
-      target: null,
-      preventDefault: vi.fn(),
+    const press = (digit: number) => {
+      const event = {
+        key: String(digit),
+        code: `Digit${digit}`,
+        ctrlKey: true,
+        metaKey: false,
+        altKey: false,
+        shiftKey: false,
+        target: null,
+        preventDefault: vi.fn(),
+      };
+      return routeGlobalShortcut(event).then(() => event);
     };
 
-    await routeGlobalShortcut(event);
+    expect((await press(2)).preventDefault).toHaveBeenCalledOnce();
+    expect(harness.state.activeThreadId).toBe(second.id);
+    expect(layout.focusedLeafId).toBe('leaf-second');
 
-    expect(harness.state.activeThreadId).toBe(member.id);
-    expect(harness.project.lastActiveThreadId).toBe(member.id);
-    expect(layout.focusedLeafId).toBe('leaf-member');
-    expect(layout.maximizedLeafId).toBe('leaf-member');
+    expect((await press(3)).preventDefault).not.toHaveBeenCalled();
+    expect(harness.state.activeThreadId).toBe(second.id);
   });
 
   it('rejects a tearing-down browser pane before centralized focus mutates state', async () => {
@@ -770,7 +774,7 @@ describe('Tauri physical terminal panes', () => {
     expect(renderPaneWorkspace).not.toHaveBeenCalled();
   });
 
-  it('preserves fullscreen through focus-set activation for a siderail pane selection', async () => {
+  it('preserves fullscreen for a siderail pane selection', async () => {
     const source: PaneFocusThread = {
       id: 'thread-source',
       kind: 'shell',
@@ -806,10 +810,6 @@ describe('Tauri physical terminal panes', () => {
       (thread: PaneFocusThread) => Promise<boolean>
     >(functionSource('focusThreadFromSidebar'), {
       paneLayoutForThread: () => layout,
-      applySetScopeForThread: () => {
-        layout.maximizedLeafId = null;
-        return true;
-      },
       focusThread: harness.focusThread,
     });
 

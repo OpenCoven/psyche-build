@@ -5,7 +5,6 @@ import {
   compileFunction,
   type PaneFocusThread,
   type PaneFocusLayout,
-  compilePaneFocusEligible,
   compilePaneFocusSuccessor,
   createPaneFocusHarness,
   createPaneRemovalLifecycleHarness,
@@ -128,7 +127,7 @@ describe('Tauri physical terminal panes', () => {
   });
 
   it.each(['close', 'hide'] as const)(
-    'chooses the %s replacement from the active focus set while another member is fullscreen',
+    'keeps another pane fullscreen when it takes over after %s',
     async (action) => {
       const source: PaneFocusThread = {
         id: 'thread-remove-source',
@@ -146,16 +145,6 @@ describe('Tauri physical terminal panes', () => {
         host: { contains: () => false },
         term: null,
       };
-      const excluded: PaneFocusThread = {
-        id: 'thread-remove-excluded',
-        kind: 'shell',
-        projectId: 'project-a',
-        worktreePath: '/repo',
-        status: 'running',
-        pane: { id: 'pane-remove-excluded' },
-        host: { contains: () => false },
-        term: null,
-      };
       const member: PaneFocusThread = {
         id: 'thread-remove-member',
         kind: 'shell',
@@ -167,13 +156,8 @@ describe('Tauri physical terminal panes', () => {
         term: null,
       };
       const root = PsychePanes.insertBelow(
-        PsychePanes.insertBelow(
-          PsychePanes.createLeaf('leaf-remove-source', source.id),
-          'leaf-remove-source',
-          PsychePanes.createLeaf('leaf-remove-excluded', excluded.id),
-          'split-remove-excluded',
-        ),
-        'leaf-remove-excluded',
+        PsychePanes.createLeaf('leaf-remove-source', source.id),
+        'leaf-remove-source',
         PsychePanes.createLeaf('leaf-remove-member', member.id),
         'split-remove-member',
       );
@@ -181,25 +165,17 @@ describe('Tauri physical terminal panes', () => {
         root,
         focusedLeafId: 'leaf-remove-source',
         maximizedLeafId: 'leaf-remove-member',
-        activeSetId: 'set-remove',
       };
-      const focusSets = [{
-        id: 'set-remove',
-        threadIds: [source.id, member.id],
-      }];
-      const paneFocusEligible = compilePaneFocusEligible(focusSets);
       const harness = createPaneFocusHarness(
-        [source, excluded, member],
+        [source, member],
         source.id,
         null,
         layout,
-        paneFocusEligible,
       );
       const canvasSurfaceById = (id: string) => (
         harness.state.threads.find((thread) => thread.id === id) || null
       );
       const resolvePaneFocusSuccessor = compilePaneFocusSuccessor(
-        focusSets,
         canvasSurfaceById,
         harness.paneSurfaceFocusEligible,
       );
@@ -213,7 +189,6 @@ describe('Tauri physical terminal panes', () => {
         withTerminalFocusReportToken: harness.withTerminalFocusReportToken,
         paneLayoutKey: () => key,
         paneLayouts,
-        paneFocusEligible,
         paneSurfaceFocusEligible: harness.paneSurfaceFocusEligible,
         resolvePaneFocusSuccessor,
         PsychePanes,
@@ -246,7 +221,6 @@ describe('Tauri physical terminal panes', () => {
           functionSource('closeThread'),
           {
             ...sharedDependencies,
-            forgetThreadInSets: () => undefined,
             stopThreadPty: async () => true,
             setProjectStatus: () => undefined,
             findProject: () => harness.project,
@@ -376,7 +350,6 @@ describe('Tauri physical terminal panes', () => {
     const closeThread = compileFunction<(id: string) => Promise<boolean>>(
       functionSource('closeThread'),
       {
-        forgetThreadInSets: () => undefined,
         findThread: (id: string) => (
           harness.state.threads.find((thread) => thread.id === id) || null
         ),

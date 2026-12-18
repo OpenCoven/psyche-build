@@ -46,7 +46,7 @@ pub(crate) fn session_name(id: &str) -> Result<String, String> {
     Ok(format!("psyche-{encoded}"))
 }
 
-fn session_id_from_name(name: &str) -> Option<String> {
+pub(crate) fn session_id_from_name(name: &str) -> Option<String> {
     let encoded = name.strip_prefix("psyche-")?;
     if encoded.is_empty() || encoded.len() % 2 != 0 {
         return None;
@@ -165,7 +165,7 @@ pub(crate) fn build_attach_args(socket: &Path, id: &str) -> Result<Vec<String>, 
     ])
 }
 
-fn ensure_trusted_caller(label: &str) -> Result<(), String> {
+pub(crate) fn ensure_trusted_caller(label: &str) -> Result<(), String> {
     if label == "main" {
         return Ok(());
     }
@@ -174,7 +174,7 @@ fn ensure_trusted_caller(label: &str) -> Result<(), String> {
     ))
 }
 
-fn tmux_output(args: Vec<String>) -> Result<Output, String> {
+pub(crate) fn tmux_output(args: Vec<String>) -> Result<Output, String> {
     let tmux = crate::which_on_path("tmux")
         .ok_or_else(|| "tmux is unavailable; install tmux and restart Psyche".to_string())?;
     let mut command = Command::new(tmux);
@@ -228,11 +228,11 @@ pub(crate) fn native_session_create(
     }
 }
 
-/// Both reads below wait on tmux, which can stall for seconds (it pauses for
+/// Session reads wait on tmux, which can stall for seconds (it pauses for
 /// each attach client it is hanging up), and one capture held the main thread
 /// for 1.6 s during a restore (#649). They run on a worker thread instead; the
 /// page awaits each one, so the order of its requests does not change.
-async fn tmux_off_main_thread<T: Send + 'static>(
+pub(crate) async fn tmux_off_main_thread<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
     tauri::async_runtime::spawn_blocking(work)

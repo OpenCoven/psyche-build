@@ -380,11 +380,6 @@ describe('Tauri physical terminal panes', () => {
       threads: [thread, otherThread],
       openFiles: [],
     };
-    const focusSets = [{
-      id: 'focus-set',
-      name: 'Primary',
-      threadIds: [thread.id],
-    }];
     const paneLayouts = new Map([[
       `${project.id}\0/repo`,
       {
@@ -410,13 +405,11 @@ describe('Tauri physical terminal panes', () => {
         thread.closing = true;
         state.threads = [otherThread, unrelatedThread];
         state.activeThreadId = null;
-        focusSets.splice(0);
         paneLayouts.clear();
         return true;
       },
       invoke: async () => { revokeAttempts += 1; },
       createThreadPtyIoQueue: () => ({ closed: false }),
-      focusSets,
       paneLayouts,
       filesPanes: new Map(),
       setStatus: (message: string, level: string) => {
@@ -464,11 +457,6 @@ describe('Tauri physical terminal panes', () => {
       status: 'exited',
       sidebarStatusKey: 'done',
     });
-    expect(focusSets).toEqual([{
-      id: 'focus-set',
-      name: 'Primary',
-      threadIds: [thread.id],
-    }]);
     expect(paneLayouts.get(`${project.id}\0/repo`)).toMatchObject({
       focusedLeafId: 'leaf-thread',
       root: { threadId: thread.id },
@@ -748,7 +736,7 @@ describe('Tauri physical terminal panes', () => {
       if (command === 'native_project_open') {
         pickerCalls += 1;
         authorityOpen = true;
-        return project.root;
+        return { root: project.root, needsGit: false, holdsProjects: false };
       }
       if (command === 'native_project_close') {
         closeCalls += 1;
@@ -779,8 +767,14 @@ describe('Tauri physical terminal panes', () => {
       startCovenPolling: () => undefined,
       installAgentControlUi: () => undefined,
     });
-    const openProjectPicker = compileFunction<() => Promise<void>>(
-      functionSource('openProjectPicker'), {
+    const openPickedFolder = compileFunction<() => Promise<void>>(
+      `async () => {
+        const settings = {};
+        ${functionSource('projectsStart')}
+        ${functionSource('pickProjectFolder')}
+        ${functionSource('admitProject')}
+        await admitProject((await pickProjectFolder()).root);
+      }`, {
         state,
         closingNativeProjectRoots,
         invoke,
@@ -823,7 +817,7 @@ describe('Tauri physical terminal panes', () => {
     await persistenceStarted.promise;
     expect(state.projects).toEqual([]);
 
-    await openProjectPicker();
+    await openPickedFolder();
 
     expect(state.projects).toEqual([]);
     expect(authorityOpen).toBe(true);
@@ -836,7 +830,7 @@ describe('Tauri physical terminal panes', () => {
     expect(closingNativeProjectRoots.size).toBe(0);
     expect(closeCalls).toBe(1);
 
-    await openProjectPicker();
+    await openPickedFolder();
 
     expect(authorityOpen).toBe(true);
     expect(pickerCalls).toBe(2);
@@ -880,7 +874,6 @@ describe('Tauri physical terminal panes', () => {
       markActiveSurface: () => undefined,
       isPersistentThread: () => false,
       noteStatusActivity: () => undefined,
-      forgetThreadInSets: () => undefined,
       detachThreadPane: () => null,
       stopThreadPty: async () => { stopAttempts += 1; return true; },
       retainFileFocusAfterThreadRemoval: () => false,
@@ -939,7 +932,6 @@ describe('Tauri physical terminal panes', () => {
       markActiveSurface: () => undefined,
       isPersistentThread: () => false,
       noteStatusActivity: () => undefined,
-      forgetThreadInSets: () => undefined,
       detachThreadPane: () => null,
       stopThreadPty: async () => true,
       retainFileFocusAfterThreadRemoval: () => false,

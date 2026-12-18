@@ -1,92 +1,5 @@
 import { resolveProjectAppearance } from './project-appearance.mjs';
 
-// Dirty state belongs to a branch. The count and its accessible description
-// use the same attention totals on both levels of the tree.
-function createSessionCount(document, level, { count: total, attentionCount }, dirty = false) {
-  const label = total + " session" + (total === 1 ? "" : "s")
-    + (attentionCount > 0 ? ", " + attentionCount + " need attention" : "");
-  const count = document.createElement("span");
-  count.className = "session-" + level + "-count";
-  count.textContent = String(total) + (dirty ? " ±" : "");
-  count.setAttribute("aria-label", label);
-  if (attentionCount > 0) {
-    const attention = document.createElement("span");
-    attention.className = "session-attention-count session-attention-badge";
-    attention.textContent = "!" + attentionCount;
-    count.appendChild(attention);
-  }
-  return { count, label };
-}
-
-export function createBranchGroup(branchModel, options, {
-  document, createDisclosure, appendHighlightedText, attachTooltip,
-}) {
-  const unavailableState = branchModel.worktree.virtual
-    ? "sessions with no available worktree"
-    : branchModel.worktree.missing ? "worktree is missing" : "";
-  const tooltip = branchModel.worktree.virtual
-    ? "Sessions with no available worktree"
-    : (branchModel.worktree.path || branchModel.title) +
-      (branchModel.worktree.missing ? " — worktree is missing" : "") +
-      (branchModel.autoExpanded
-        ? " — temporarily expanded for search; clear search to restore saved collapse state"
-        : "");
-  const group = document.createElement("div");
-  group.className = "session-branch session-worktree-group"
-    + (options.active ? " is-active selected" : "")
-    + (branchModel.worktree.missing ? " is-missing missing" : "");
-  group.dataset.treeItem = "branch";
-  group.dataset.treeKey = branchModel.key;
-  group.setAttribute("role", "treeitem");
-  group.setAttribute("aria-level", "2");
-  group.setAttribute("tabindex", options.tabindex);
-  group.setAttribute("aria-expanded", branchModel.expanded ? "true" : "false");
-
-  const head = document.createElement("div");
-  head.className = "session-branch-head session-worktree-head";
-  const disclosure = createDisclosure(
-    branchModel.title,
-    branchModel.expanded,
-    branchModel.autoExpanded
-  );
-  if (unavailableState) {
-    disclosure.disabled = true;
-    disclosure.setAttribute("aria-disabled", "true");
-    disclosure.setAttribute(
-      "aria-label",
-      branchModel.title + " unavailable — " + tooltip
-    );
-    disclosure.title = tooltip;
-    attachTooltip(disclosure, tooltip);
-  }
-  const title = document.createElement("span");
-  title.className = "session-branch-name worktree-name";
-  appendHighlightedText(title, branchModel.title, branchModel.titleMatches);
-  const { count, label } = createSessionCount(document, "branch", branchModel, branchModel.worktree.dirty);
-  head.appendChild(disclosure);
-  head.appendChild(title);
-  head.appendChild(count);
-  attachTooltip(head, tooltip);
-  group.setAttribute(
-    "aria-label",
-    branchModel.title + ", " + label +
-      (unavailableState ? ", " + unavailableState : "") +
-      (branchModel.autoExpanded ? ", temporarily expanded for search" : "")
-  );
-  group.title = tooltip;
-
-  const children = document.createElement("div");
-  children.className = "session-branch-children";
-  children.setAttribute("role", "group");
-  group.appendChild(head);
-  return {
-    group: group,
-    head: head,
-    disclosure: disclosure,
-    children: children,
-  };
-}
-
 export function createProjectGroup(projectModel, options, {
   document, createDisclosure, appendHighlightedText, attachTooltip,
 }) {
@@ -123,29 +36,44 @@ export function createProjectGroup(projectModel, options, {
   const title = document.createElement("span");
   title.className = "session-project-name";
   appendHighlightedText(title, projectModel.title, projectModel.titleMatches);
-  const { count, label } = createSessionCount(document, "project", projectModel);
-  // Show brings back the panes hidden on the project's branch; once none
-  // are hidden, Hide puts them away. A project with no panes has neither.
-  const paneCounts = options.paneCounts || { hidden: 0, shown: 0 };
+  // Sessions are counted by their rows; only ones waiting on the user are
+  // worth a mark here, where it still shows while the project is folded.
+  let attention = null;
+  if (projectModel.attentionCount > 0) {
+    attention = document.createElement("span");
+    attention.className = "session-attention-count session-attention-badge";
+    attention.textContent = "!" + projectModel.attentionCount;
+    attention.setAttribute("aria-label", projectModel.attentionCount + " need attention");
+  }
+  // The Show indicator appears only while the project's branch has hidden
+  // panes; the browser toggle is always there and keeps the last slot, so it
+  // doesn't move when the indicator comes and goes.
   let panes = null;
-  if (paneCounts.hidden > 0 || paneCounts.shown > 0) {
+  if (options.hiddenPaneCount > 0) {
+    const showLabel = "Show " + options.hiddenPaneCount + " hidden pane" +
+      (options.hiddenPaneCount === 1 ? "" : "s");
     panes = document.createElement("button");
     panes.type = "button";
     panes.className = "session-project-panes";
-    panes.dataset.projectPanes = projectModel.project.id;
-    panes.dataset.paneAction = paneCounts.hidden > 0 ? "show" : "hide";
-    panes.textContent = paneCounts.hidden > 0 ? "Show " + paneCounts.hidden : "Hide";
-    panes.setAttribute(
-      "aria-label",
-      paneCounts.hidden > 0
-        ? "Show " + paneCounts.hidden + " hidden pane" +
-          (paneCounts.hidden === 1 ? "" : "s") + " in " + projectModel.title
-        : "Hide panes in " + projectModel.title
-    );
+    panes.dataset.projectControl = "panes:" + projectModel.project.id;
+    panes.title = showLabel;
+    panes.setAttribute("aria-label", showLabel + " in " + projectModel.title);
+    const hiddenCount = document.createElement("span");
+    hiddenCount.className = "session-project-panes-count";
+    hiddenCount.textContent = String(options.hiddenPaneCount);
+    panes.appendChild(hiddenCount);
   }
+  const browser = document.createElement("button");
+  browser.type = "button";
+  browser.className = "session-project-browser";
+  browser.dataset.projectControl = "browser:" + projectModel.project.id;
+  browser.title = options.browserOpen ? "Hide browser" : "Show browser";
+  browser.setAttribute("aria-label", "Browser in " + projectModel.title);
+  browser.setAttribute("aria-pressed", options.browserOpen ? "true" : "false");
   head.appendChild(title);
-  head.appendChild(count);
+  if (attention) head.appendChild(attention);
   if (panes) head.appendChild(panes);
+  head.appendChild(browser);
   attachTooltip(
     head,
     (projectModel.project.root || projectModel.title) +
@@ -155,7 +83,11 @@ export function createProjectGroup(projectModel, options, {
   );
   group.setAttribute(
     "aria-label",
-    projectModel.title + ", " + label +
+    projectModel.title + ", " + projectModel.count + " session" +
+      (projectModel.count === 1 ? "" : "s") +
+      (projectModel.attentionCount > 0
+        ? ", " + projectModel.attentionCount + " need attention"
+        : "") +
       (projectModel.autoExpanded ? ", temporarily expanded for search" : "")
   );
   group.title = projectModel.project.root || projectModel.title;
@@ -169,6 +101,7 @@ export function createProjectGroup(projectModel, options, {
     head: head,
     disclosure: disclosure,
     panes: panes,
+    browser: browser,
     children: children,
   };
 }

@@ -68,7 +68,14 @@ pub fn run() {
         builder.plugin(tauri_plugin_dialog::init())
     } else {
         builder
-            .plugin(tauri_plugin_opener::init())
+            // Its page script takes over clicks on target="_blank" links in every
+            // view. In a browser pane that swallows the click: those links are
+            // opened as tabs instead.
+            .plugin(
+                tauri_plugin_opener::Builder::new()
+                    .open_js_links_on_click(false)
+                    .build(),
+            )
             .plugin(tauri_plugin_dialog::init())
             .plugin(tauri_plugin_clipboard_manager::init())
     };
@@ -76,6 +83,7 @@ pub fn run() {
         .manage(runtime_diagnostics_state)
         .manage(support_bundle::SupportBundleJobs::default())
         .manage(native_project_authority)
+        .manage(ProjectSources::default())
         .manage(UpdateCheck::from_startup())
         .manage(MetricsState::default())
         .manage(ControlProviderState::default())
@@ -123,6 +131,10 @@ pub fn run() {
                 pane_session_metrics,
                 canonical_project_path,
                 native_project_open,
+                native_project_init,
+                native_project_location,
+                native_project_clone,
+                native_project_clone_cancel,
                 native_project_reconcile,
                 native_project_close,
                 pty_write,
@@ -143,6 +155,7 @@ pub fn run() {
                 browser_destroy,
                 browser_destroy_many,
                 browser_current_url,
+                browser_adopt_document,
                 browser_reload,
                 browser_eval,
                 browser_script,
@@ -157,6 +170,7 @@ pub fn run() {
                 native_session_create,
                 native_session_list,
                 native_session_stop,
+                native_session_activity,
                 native_session_capture,
                 agent_skills,
                 fs_list_dir,

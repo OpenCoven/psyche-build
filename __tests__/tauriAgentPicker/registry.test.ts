@@ -1,14 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
-  mainJs,
-  indexHtml,
-  stylesCss,
   functionSource,
   compileFunction,
-  type PickerProject,
+  type LaunchProject,
 } from './fixtures.js';
 
-describe('Tauri agent picker', () => {
+// New sessions are shells only for now, so nothing in the window starts an
+// agent. These tests hold the kept launch path and its recovery to their
+// contract, so that a launch surface can come back on top of it.
+describe('Tauri session launch', () => {
   it('offers the fixed launch registry in product order', () => {
     const agentLaunchOptions = compileFunction<() => Array<Record<string, unknown>>>(
       functionSource('agentLaunchOptions'),
@@ -27,7 +27,7 @@ describe('Tauri agent picker', () => {
   it('launches an agent through the Coven daemon with the prompt in the request body', async () => {
     const launchCalls: Array<[string, Record<string, unknown>]> = [];
     const events: string[] = [];
-    const project: PickerProject = { id: 'project', root: '/repo' };
+    const project: LaunchProject = { id: 'project', root: '/repo' };
     const reservation: Record<string, unknown> = { id: 'reserved-thread' };
     let resolveLaunch!: (result: Record<string, unknown>) => void;
     let markPostStarted!: () => void;
@@ -47,7 +47,7 @@ describe('Tauri agent picker', () => {
     };
     const spawnAgentThread = compileFunction<(
       agentId: string,
-      project?: PickerProject,
+      project?: LaunchProject,
       prompt?: string,
     ) => Promise<Record<string, unknown> | null>>(
       functionSource('spawnAgentThread'),
@@ -143,7 +143,7 @@ describe('Tauri agent picker', () => {
     const digest = new Promise<string>((resolve) => {
       resolveDigest = resolve;
     });
-    const project: PickerProject = {
+    const project: LaunchProject = {
       id: 'project',
       root: '/repo',
       name: 'Repo',
@@ -152,7 +152,7 @@ describe('Tauri agent picker', () => {
     let postAttempts = 0;
     const spawnAgentThread = compileFunction<(
       agentId: string,
-      project?: PickerProject,
+      project?: LaunchProject,
       prompt?: string,
     ) => Promise<Record<string, unknown> | null>>(
       functionSource('spawnAgentThread'),
@@ -214,7 +214,7 @@ describe('Tauri agent picker', () => {
     const reservationReady = new Promise<Record<string, unknown>>((resolve) => {
       finishReservation = () => resolve(reservation);
     });
-    const project: PickerProject = {
+    const project: LaunchProject = {
       id: 'project',
       root: '/repo',
       name: 'Repo',
@@ -223,7 +223,7 @@ describe('Tauri agent picker', () => {
     const released: unknown[] = [];
     const spawnAgentThread = compileFunction<(
       agentId: string,
-      project?: PickerProject,
+      project?: LaunchProject,
       prompt?: string,
     ) => Promise<Record<string, unknown> | null>>(
       functionSource('spawnAgentThread'),
@@ -278,10 +278,10 @@ describe('Tauri agent picker', () => {
     const reservationCalls: Array<Record<string, unknown>> = [];
     const released: unknown[] = [];
     let status: [string, string] | null = null;
-    const project: PickerProject = { id: 'project', root: '/repo' };
+    const project: LaunchProject = { id: 'project', root: '/repo' };
     const spawnAgentThread = compileFunction<(
       agentId: string,
-      project?: PickerProject,
+      project?: LaunchProject,
       prompt?: string,
     ) => Promise<Record<string, unknown> | null>>(
       functionSource('spawnAgentThread'),
@@ -331,10 +331,10 @@ describe('Tauri agent picker', () => {
 
   it('maps an unavailable daemon to recovery-required guidance', async () => {
     let status: [string, string] | null = null;
-    const project: PickerProject = { id: 'project', root: '/repo' };
+    const project: LaunchProject = { id: 'project', root: '/repo' };
     const spawnAgentThread = compileFunction<(
       agentId: string,
-      project?: PickerProject,
+      project?: LaunchProject,
       prompt?: string,
     ) => Promise<Record<string, unknown> | null>>(
       functionSource('spawnAgentThread'),
@@ -379,10 +379,10 @@ describe('Tauri agent picker', () => {
   it('rejects over-long prompts before any Coven exchange', async () => {
     const invokeCalls: unknown[] = [];
     let status: [string, string] | null = null;
-    const project: PickerProject = { id: 'project', root: '/repo' };
+    const project: LaunchProject = { id: 'project', root: '/repo' };
     const spawnAgentThread = compileFunction<(
       agentId: string,
-      project?: PickerProject,
+      project?: LaunchProject,
       prompt?: string,
     ) => Promise<Record<string, unknown> | null>>(
       functionSource('spawnAgentThread'),
@@ -417,10 +417,10 @@ describe('Tauri agent picker', () => {
   it('requires a prompt before launching a Coven harness', async () => {
     const createCalls: Array<Record<string, unknown>> = [];
     let status: [string, string] | null = null;
-    const project: PickerProject = { id: 'project', root: '/repo' };
+    const project: LaunchProject = { id: 'project', root: '/repo' };
     const spawnAgentThread = compileFunction<(
       agentId: string,
-      project?: PickerProject,
+      project?: LaunchProject,
       prompt?: string,
     ) => Promise<Record<string, unknown> | null>>(
       functionSource('spawnAgentThread'),
@@ -449,9 +449,9 @@ describe('Tauri agent picker', () => {
   });
 
   it('delegates Coven CLI launches to ensureProjectCoven(project)', async () => {
-    const project: PickerProject = { id: 'project', root: '/repo' };
+    const project: LaunchProject = { id: 'project', root: '/repo' };
     const result = { kind: 'coven-code' };
-    let ensured: PickerProject | null = null;
+    let ensured: LaunchProject | null = null;
     const spawnAgentThread = compileFunction<(agentId: string) => Promise<Record<string, unknown> | null>>(
       functionSource('spawnAgentThread'),
       {
@@ -463,7 +463,7 @@ describe('Tauri agent picker', () => {
         ],
         state: { env: { coven_path: '/opt/homebrew/bin/coven' } },
         setStatus: () => undefined,
-        ensureProjectCoven: async (value: PickerProject | null) => {
+        ensureProjectCoven: async (value: LaunchProject | null) => {
           ensured = value;
           return result;
         },
@@ -506,57 +506,5 @@ describe('Tauri agent picker', () => {
     expect(functionSource('spawnPty')).toContain(
       'setStatus(thread.name + " failed to start: " + msg, "error")',
     );
-  });
-
-  it('renders an accessible picker shell', () => {
-    expect(indexHtml).toMatch(/id="agent-picker-overlay" hidden/);
-    expect(indexHtml).toContain(
-      '<span class="agent-picker-hint">prompt required except Coven CLI · enter to launch · esc to close</span>',
-    );
-    expect(indexHtml).toMatch(
-      /id="agent-picker"[\s\S]*role="dialog"[\s\S]*aria-modal="true"[\s\S]*aria-labelledby="agent-picker-title"/,
-    );
-    expect(indexHtml).toMatch(
-      /id="agent-picker-list"[\s\S]*role="listbox"[\s\S]*tabindex="0"/,
-    );
-    expect(stylesCss).toContain('.agent-picker-overlay[hidden] { display: none; }');
-    expect(stylesCss).toContain('.agent-picker-option.is-selected');
-  });
-
-  it('uses the planned picker command class and visual contract', () => {
-    expect(mainJs).toContain('<span class="agent-picker-option-command">');
-    expect(mainJs).toContain(
-      'escapeHtml([entry.command].concat(entry.args || []).join(" "))',
-    );
-    expect(mainJs).not.toContain('agent-picker-command');
-    expect(stylesCss).not.toContain('.agent-picker-command');
-    expect(stylesCss).toMatch(
-      /\.agent-picker-overlay \{[\s\S]*position: fixed;[\s\S]*inset: 0;[\s\S]*z-index: 210;[\s\S]*display: flex;[\s\S]*align-items: center;[\s\S]*justify-content: center;[\s\S]*padding: 30px;[\s\S]*background: rgba\(5, 5, 8, 0\.62\);[\s\S]*animation: menu-rise 140ms ease-out;[\s\S]*\}/,
-    );
-    expect(stylesCss).toMatch(
-      /\.agent-picker \{[\s\S]*width: min\(440px, 100%\);[\s\S]*border: 1px solid var\(--border-strong\);[\s\S]*border-radius: 12px;[\s\S]*padding: 14px;[\s\S]*background: rgba\(var\(--rgb-s1\), calc\(var\(--bg-opacity\) \* 0\.99\)\);[\s\S]*box-shadow: 0 40px 100px rgba\(0, 0, 0, 0\.7\);[\s\S]*backdrop-filter: blur\(30px\);[\s\S]*-webkit-backdrop-filter: blur\(30px\);[\s\S]*\}/,
-    );
-    expect(stylesCss).toMatch(
-      /\.agent-picker-head \{[\s\S]*display: flex;[\s\S]*align-items: baseline;[\s\S]*justify-content: space-between;[\s\S]*gap: 16px;[\s\S]*padding: 4px 6px 12px;[\s\S]*\}/,
-    );
-    expect(stylesCss).toMatch(
-      /\.agent-picker-title \{[\s\S]*font-size: 15px;[\s\S]*font-weight: 700;[\s\S]*\}/,
-    );
-    expect(stylesCss).toMatch(
-      /\.agent-picker-hint \{[\s\S]*font-size: 11px;[\s\S]*color: var\(--muted\);[\s\S]*\}/,
-    );
-    expect(stylesCss).toMatch(
-      /\.agent-picker-list \{[\s\S]*display: grid;[\s\S]*gap: 4px;[\s\S]*outline: none;[\s\S]*\}/,
-    );
-    expect(stylesCss).toMatch(
-      /\.agent-picker-option \{[\s\S]*display: flex;[\s\S]*align-items: center;[\s\S]*justify-content: space-between;[\s\S]*width: 100%;[\s\S]*padding: 10px 11px;[\s\S]*border: 1px solid transparent;[\s\S]*border-radius: 8px;[\s\S]*background: transparent;[\s\S]*color: var\(--text-soft\);[\s\S]*font: inherit;[\s\S]*text-align: left;[\s\S]*\}/,
-    );
-    expect(stylesCss).toMatch(
-      /\.agent-picker-option:hover,[\s\S]*\.agent-picker-option\.is-selected \{[\s\S]*border-color: var\(--border-strong\);[\s\S]*background: var\(--surface-3\);[\s\S]*color: var\(--text\);[\s\S]*\}/,
-    );
-    expect(stylesCss).toMatch(
-      /\.agent-picker-option-command \{[\s\S]*color: var\(--muted\);[\s\S]*font-family: var\(--font-mono\);[\s\S]*font-size: 11px;[\s\S]*\}/,
-    );
-    expect(stylesCss).toContain('@media (prefers-reduced-motion: reduce) {\n  .agent-picker-overlay { animation: none; }\n}');
   });
 });
