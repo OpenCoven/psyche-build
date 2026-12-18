@@ -11,17 +11,17 @@
 - Add a project from a GitHub URL, `owner/repo` or a folder with ⌘O. A copy is cloned into a location you pick, starting from a default set in Settings. A folder without Git can have Git set up in it, and a new project opens a session right away (#674).
 - The project selector in the title bar shows one project, several or all of them. The sidebar and canvas follow it (#674).
 - Session rows and pane headers show a logo for the agent CLI running in a shell, such as Claude Code, Codex, Coven, Grok or OpenCode (#674).
-- Suggestions as you type at a shell prompt, from commands run there before, files and folders in the project, and `package.json` scripts. → takes a suggestion, ⌥→ takes one word, and Tab takes it when exactly one file fits. Turn it off in Settings (#674).
+- Suggestions as you type at a shell prompt, from commands run in that project since the app opened, files and folders in the project, and `package.json` scripts. → takes a suggestion, ⌥→ takes one word, and Tab takes it when exactly one file fits. Turn it off in Settings (#674).
 
 ### Changed
 
 - The sidebar lists projects, then their sessions. Each session row shows its branch and whether it has uncommitted changes. A project row offers Show for hidden panes and a browser toggle (#674).
-- New session starts a shell in the current project, named "session 1", "session 2" and so on. Focus sets and the agent picker are gone. Agent sessions you already have still restore (#674).
+- New session starts a shell in the current project, named "session 1", "session 2" and so on. Focus sets, the agent picker and its ⌘D shortcut are gone. Agent sessions you already have still restore (#674).
 - The focused pane is marked by its border only; other panes no longer dim. The sidebar toggle stays at the left edge, and the window buttons hide while the sidebar is collapsed (#674).
 - The browser pane opens full height on the right. Followed links, redirects, form posts and links that open a new window load in it, and ⌘D reaches the page (#674, #676).
-- Two open projects with the same name show the folder each is in. On a narrow window, long branch names shorten before session and agent names do (#678).
+- Two open projects with the same name show the folder each is in. On a narrow window, long branch names shorten before session names do, and a session row keeps its agent's name whole (#678).
 - Settings opens on Close, so Enter right away cannot open a folder picker. Shell suggestions are easier to read (#680).
-- The terminal's `:pair` banner lists the addresses, port and full certificate fingerprint for pairing the iOS companion over Tailscale. On macOS, pressing **c** copies the address with the fingerprint (#669).
+- In the terminal cockpit, `:pair` lists the addresses, port and full certificate fingerprint for pairing the iOS companion over Tailscale. On macOS, pressing **c** copies the address with the fingerprint (#669).
 
 ### Security
 
@@ -30,7 +30,7 @@
 
 ### Upgrade and rollback
 
-Save your work and quit the previous app before opening 0.0.5. Keep a backup of the workspace. The workspace format is unchanged. Settings gain the project selection, the projects location and the suggestions switch, which 0.0.4 ignores. If you need to roll back, verify the 0.0.4 DMG against its published checksums and replace only the app. Intel qualification is pending.
+Save your work and quit the previous app before opening 0.0.5. Keep a backup of the workspace. The workspace format is unchanged. Settings gain the project selection, the projects location and the suggestions switch. 0.0.4 ignores them and drops them the next time it saves settings, so after a rollback they return to their defaults. If you need to roll back, verify the 0.0.4 DMG against its published checksums and replace only the app. Intel qualification is pending.
 
 ### Known Limitations
 
@@ -45,7 +45,7 @@ Save your work and quit the previous app before opening 0.0.5. Keep a backup of 
 
 ### TestFlight: What to Test
 
-This release targets macOS. There is no new iOS test scope.
+This release targets macOS and uploads no iOS build. #669 changes how the iOS companion pairs with a Mac, so the next iOS build carries that test scope: pasting the whole `wss://` line from `:pair` with its fingerprint, entering the six-digit code, using the Mac's MagicDNS name, reconnecting at launch, refusing a changed certificate for a known Mac, and revoking a pairing with `:devices`.
 
 ## [0.0.4] - 2026-12-17
 
