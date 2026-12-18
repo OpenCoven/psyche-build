@@ -63,8 +63,11 @@ function createModalFocusScope({ dialog, getActiveElement, getTargets, getPrefer
 
 export function createHelpModalController({ dialog, trigger, action, close, controls = [], getActiveElement, onVisibilityChange = () => {} }) {
   let previousFocus = null;
-  const first = () => controls[0] || (action.disabled ? close : action);
-  const scope = createModalFocusScope({ dialog, getActiveElement, getTargets: () => [...controls, action, close],
+  // Settings opens on Close, the first thing in the card, so an Enter straight
+  // away closes it instead of opening a folder picker. Tab then follows the
+  // card from top to bottom.
+  const first = () => close;
+  const scope = createModalFocusScope({ dialog, getActiveElement, getTargets: () => [close, ...controls, action],
     getPreferred: first, onEscape: () => setOpen(false) });
   function setOpen(open) {
     const wasOpen = !dialog.hidden;

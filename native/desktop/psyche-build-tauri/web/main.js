@@ -15156,8 +15156,9 @@
     var titlebarLabel = collapsed ? "Expand sidebar" : "Collapse sidebar";
     if (sidebarCollapseEl) {
       sidebarCollapseEl.setAttribute("title", titlebarLabel + " (⌘B)");
+      // The label names what a click does, so no pressed state: "Expand
+      // sidebar, pressed" says it twice and contradicts itself.
       sidebarCollapseEl.setAttribute("aria-label", titlebarLabel);
-      sidebarCollapseEl.setAttribute("aria-pressed", collapsed ? "true" : "false");
     }
   }
   // The sidebar toggle sits right after the macOS window buttons. Fullscreen
