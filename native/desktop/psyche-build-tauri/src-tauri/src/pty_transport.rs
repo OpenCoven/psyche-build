@@ -731,12 +731,26 @@ pub struct PtyDataBatchEvent {
     pub thread_id: String,
     pub generation: u64,
     pub sequence: u64,
+    /// Crosses to the page as `bytesBase64`; see [`serialize_base64`].
+    #[serde(rename = "bytesBase64", serialize_with = "serialize_base64")]
     pub bytes: Vec<u8>,
     pub byte_count: usize,
     pub enqueued_at_micros: u64,
     pub emitted_at_micros: u64,
     pub queued_bytes: usize,
     pub queue_depth: usize,
+}
+
+/// Writes PTY output as one standard, padded base64 string.
+///
+/// Tauri delivers an event by evaluating its JSON payload as script in the
+/// page. Serialized as an array of numbers, a 64 KiB batch becomes about
+/// 220 KB of source that the page parses into a 65,536-element array before
+/// copying it into a `Uint8Array`. Base64 is about 87 KB of source, and WebKit
+/// decodes it natively.
+fn serialize_base64<S: serde::Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
+    use base64::Engine as _;
+    serializer.serialize_str(&base64::engine::general_purpose::STANDARD.encode(bytes))
 }
 
 #[derive(Clone, Copy, Debug)]

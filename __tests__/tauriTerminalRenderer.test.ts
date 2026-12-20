@@ -145,7 +145,7 @@ function frameQueue() {
 }
 
 function batch(threadId: string, sequence: number, bytes: number[]) {
-  return { threadId, sequence, bytes, byteCount: bytes.length };
+  return { threadId, sequence, bytesBase64: Buffer.from(bytes).toString('base64'), byteCount: bytes.length };
 }
 
 const visible: VisibilityState = {
@@ -468,7 +468,7 @@ describe('TerminalPaneController lifecycle', () => {
       const client: TerminalPanePtyClient = {
         threadId: options.threadId,
         receive(input) {
-          options.write(Uint8Array.from(input.bytes), () => undefined);
+          options.write(new Uint8Array(Buffer.from(input.bytesBase64, 'base64')), () => undefined);
           return true;
         },
         prepareForPtyStart: () => 1,

@@ -31,6 +31,7 @@ export type {
 } from './frame-scheduler';
 export {
   createPtyClient,
+  decodePtyBatchBytes,
   disposePtyClient,
   routePtyBatch,
 } from './pty-client';
