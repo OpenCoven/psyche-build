@@ -77,12 +77,9 @@ describe('native Files pane commands and dirty boundaries', () => {
     const routeGlobalShortcut = compileFunction<
       (event: ReturnType<typeof keyEvent>) => Promise<void>
     >('routeGlobalShortcut', {
-      routeAgentPickerModalKeydown: () => false,
       routeGitPaneShortcut: () => false,
       routeFilesShortcut: () => false,
       canvasThreadIds,
-      activePaneLayout: () => ({ root: { leaves }, activeSetId: null }),
-      paneFocusEligible: () => true,
       focusThread: async (id: string) => { focused.push(id); return true; },
     });
     const event = keyEvent('2', { ctrlKey: true });
@@ -272,7 +269,6 @@ describe('native Files pane commands and dirty boundaries', () => {
         {
           activeProject: () => project,
           activePaneLayout: () => ({ root, focusedLeafId: PsychePanes.findLeafByThreadId(root, 'files')?.id }),
-          scopedPaneRoot: () => root,
           activeWorkspaceRoot: () => '/w',
           activeFilesPane: () => filesPane,
           findThread: (id: string) => threads.get(id) || null,

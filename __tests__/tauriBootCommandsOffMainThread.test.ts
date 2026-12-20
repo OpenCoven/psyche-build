@@ -1,3 +1,4 @@
+import { createDeferred as deferred } from './utils/deferred.js';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import { readDesktopCommandSurface } from './support/desktopCompositionRoot.js';
@@ -16,12 +17,6 @@ function functionSource(source: string, name: string): string {
     if (source[index] === '}' && --depth === 0) return source.slice(start, index + 1);
   }
   throw new Error(`unterminated function ${name}`);
-}
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((res) => { resolve = res; });
-  return { promise, resolve };
 }
 
 // A synchronous Tauri command runs on the main thread, and the window can

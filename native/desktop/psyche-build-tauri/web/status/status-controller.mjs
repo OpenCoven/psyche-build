@@ -1,3 +1,4 @@
+import { createMetricsPoller, isStoppedNativeRequest } from './metrics-poller.mjs';
 import {
   DEFAULT_METRIC_ORDER,
   METRICS,
@@ -31,7 +32,6 @@ const FAILURE_DEGRADED_COUNT = 2;
 const FAILURE_DISCONNECTED_WINDOW_MS = 30_000;
 const FAILURE_DISCONNECTED_COUNT = 5;
 const DEFAULT_NATIVE_POLL_TIMEOUT_MS = 10_000;
-const STOP_POLL_SENTINEL = Symbol('status-controller-stop-poll');
 // Counts of what the sidebar already lists. They stay in the More menu, with
 // their detail panels, and never take a place in the footer itself.
 const MENU_ONLY_METRICS = new Set(['agents', 'shells', 'tasks']);
@@ -329,15 +329,6 @@ function nextNativeHealthTransitionDelay(health, sampledAt) {
     return FAILURE_DISCONNECTED_WINDOW_MS - ageMs;
   }
   return null;
-}
-
-function createNativePollTimeoutError(timeoutMs) {
-  const seconds = timeoutMs % 1000 === 0
-    ? `${Math.round(timeoutMs / 1000)}s`
-    : `${timeoutMs}ms`;
-  const error = new Error(`Native metrics timed out after ${seconds}`);
-  error.name = 'NativeMetricsTimeoutError';
-  return error;
 }
 
 function createEmptyActivitySample() {
@@ -948,10 +939,6 @@ function shouldDiscardFocusedSnapshot(requestScopeKey, currentScopeState) {
     && nativeRequestScope(currentScopeState).key !== requestScopeKey;
 }
 
-function isStoppedNativeRequest(result) {
-  return result?.cancelled === true && result.error === STOP_POLL_SENTINEL;
-}
-
 function renderAgents(viewport, body, doc, summary) {
   if (!summary.agents.length) {
     resetNode(body);
@@ -1268,6 +1255,102 @@ function renderConnection(body, doc, nativeHealth, covenHealth) {
   );
 }
 
+// Measure cached buttons before choosing overflow. Only measure mounted
+// buttons again after the DOM reflects this frame's visibility decision.
+function renderMetricStrip({
+  doc, elements, liveSample, labels, metricDisplays, metricNodeCache, widthCache,
+  currentMetricSeverity, activeTriggerMetric, preferencesState,
+}) {
+  const availableMetrics = new Set(['connection', 'agents', 'shells', 'tasks', 'activity']);
+  if (labels.performance != null && liveSample.nativeSnapshot) {
+    availableMetrics.add('performance');
+  }
+  if (labels.fps != null) {
+    availableMetrics.add('fps');
+  }
+
+  const footerMetrics = new Set([...availableMetrics].filter((id) => !MENU_ONLY_METRICS.has(id)));
+  const footerSeverity = Object.fromEntries(
+    Object.entries(currentMetricSeverity).filter(([id]) => footerMetrics.has(id)),
+  );
+  const visiblePreference = preferencesState.value.visible.filter((id) => footerMetrics.has(id));
+  const pinnedPreference = preferencesState.value.pinned.filter((id) => footerMetrics.has(id));
+  const order = preferencesState.value.order;
+
+  const buttonRecords = new Map();
+  for (const id of footerMetrics) {
+    const record = createMetricNode(doc, metricNodeCache, id);
+    applyButtonState(
+      doc,
+      record,
+      id,
+      metricDisplays[id],
+      currentMetricSeverity[id] ?? 'neutral',
+      activeTriggerMetric === id,
+    );
+    buttonRecords.set(id, record);
+    widthCache.set(id, measureWidth(record.button, widthCache.get(id) ?? METRIC_WIDTH_FALLBACKS[id] ?? 80));
+  }
+
+  const widths = {};
+  for (const id of DEFAULT_METRIC_ORDER) {
+    widths[id] = widthCache.get(id) ?? METRIC_WIDTH_FALLBACKS[id] ?? 80;
+  }
+
+  const availableWidth = measureWidth(elements.bar, 0);
+  const fixedWidth = measureWidth(elements.trailing, measureWidth(elements.more, 60));
+  const visibleMetrics = chooseVisibleMetrics({
+    order,
+    visible: visiblePreference,
+    pinned: pinnedPreference,
+    severity: footerSeverity,
+    widths,
+    availableWidth,
+    fixedWidth,
+  }).filter((id) => footerMetrics.has(id));
+  const overflowed = metricCandidates(preferencesState.value, footerSeverity, footerMetrics)
+    .filter((id) => !visibleMetrics.includes(id));
+
+  resetNode(elements.metrics);
+  for (const id of visibleMetrics) {
+    elements.metrics.appendChild(buttonRecords.get(id).button);
+    widthCache.set(id, measureWidth(buttonRecords.get(id).button, widths[id]));
+  }
+
+  const overflowTone = overflowed.reduce((best, id) => maxTone(best, currentMetricSeverity[id] ?? 'neutral'), 'neutral');
+  elements.more.dataset.severity = overflowTone;
+  elements.more.textContent = overflowed.length ? `More ${overflowed.length}` : 'More';
+  elements.more.title = overflowed.length
+    ? `${overflowed.length} metrics hidden at this width`
+    : 'Customize footer metrics';
+  return { availableMetrics, visibleMetrics, overflowed };
+}
+
+function renderDetailPanel(panelId, elements, doc, liveSample, trends, spikes) {
+  if (panelId == null) {
+    resetNode(elements.detailBody);
+  } else if (panelId === 'agents') {
+    renderAgents(elements.detail, elements.detailBody, doc, liveSample.summary);
+  } else if (panelId === 'shells') {
+    renderShells(elements.detail, elements.detailBody, doc, liveSample.summary, liveSample.nativeSnapshot, liveSample.activity);
+  } else if (panelId === 'tasks') {
+    renderTasks(elements.detailBody, doc, liveSample.summary);
+  } else if (panelId === 'performance') {
+    renderPerformance(elements.detailBody, doc, liveSample, trends);
+  } else if (panelId === 'activity') {
+    renderActivity(
+      elements.detailBody,
+      doc,
+      liveSample.activity,
+      trends,
+      spikes,
+      Number.isFinite(liveSample.context?.agentToolCalls) ? liveSample.context.agentToolCalls : null,
+    );
+  } else if (panelId === 'connection') {
+    renderConnection(elements.detailBody, doc, liveSample.nativeHealth, liveSample.covenHealth);
+  }
+}
+
 function renderMoreMenuState({
   body,
   doc,
@@ -1527,8 +1610,7 @@ export function createStatusController(options = {}) {
   let detailRenderFrameId = null;
   let pollInFlight = null;
   let refreshQueued = false;
-  let nativePollGeneration = 0;
-  let nativeRequestCancels = new Set();
+  const poller = createMetricsPoller({ fetchMetrics, setTimer, clearTimer, nativePollTimeoutMs });
   let lifecycleToken = 0;
   let lastFrameFlushAt = now();
   let lastSuccessfulSnapshot = null;
@@ -1586,57 +1668,6 @@ export function createStatusController(options = {}) {
       nativeHealth: nativeHealthView(nativeHealth, at),
       covenHealth: covenHealthView(covenHealth),
     };
-  }
-
-  function requestNativeMetrics(requestedScope) {
-    const generation = nativePollGeneration + 1;
-    nativePollGeneration = generation;
-
-    return new Promise((resolve) => {
-      let settled = false;
-      let timeoutId = null;
-      let cancelRequest = null;
-      const settle = (result) => {
-        if (settled) return;
-        settled = true;
-        if (timeoutId != null) {
-          clearTimer(timeoutId);
-          timeoutId = null;
-        }
-        if (cancelRequest) {
-          nativeRequestCancels.delete(cancelRequest);
-          cancelRequest = null;
-        }
-        resolve({ generation, ...result });
-      };
-
-      cancelRequest = () => {
-        settle({
-          ok: false,
-          cancelled: true,
-          error: STOP_POLL_SENTINEL,
-        });
-      };
-      nativeRequestCancels.add(cancelRequest);
-
-      // Tauri invoke is not cancellable, so a timed-out generation may still
-      // settle later. Only the first settlement for this generation is allowed
-      // to reach the controller; late results are ignored.
-      Promise.resolve()
-        .then(() => fetchMetrics(requestedScope))
-        .then(
-          (snapshot) => settle({ ok: true, snapshot }),
-          (error) => settle({ ok: false, error }),
-        );
-
-      timeoutId = setTimer(() => {
-        settle({
-          ok: false,
-          error: createNativePollTimeoutError(nativePollTimeoutMs),
-          timedOut: true,
-        });
-      }, nativePollTimeoutMs);
-    });
   }
 
   function recordTrend(name, value) {
@@ -1917,68 +1948,10 @@ export function createStatusController(options = {}) {
       activeThreadId: liveSample.context?.activeThreadId ?? null,
     };
 
-    const availableMetrics = new Set(['connection', 'agents', 'shells', 'tasks', 'activity']);
-    if (labels.performance != null && liveSample.nativeSnapshot) {
-      availableMetrics.add('performance');
-    }
-    if (labels.fps != null) {
-      availableMetrics.add('fps');
-    }
-
-    const footerMetrics = new Set([...availableMetrics].filter((id) => !MENU_ONLY_METRICS.has(id)));
-    const footerSeverity = Object.fromEntries(
-      Object.entries(currentMetricSeverity).filter(([id]) => footerMetrics.has(id)),
-    );
-    const visiblePreference = preferencesState.value.visible.filter((id) => footerMetrics.has(id));
-    const pinnedPreference = preferencesState.value.pinned.filter((id) => footerMetrics.has(id));
-    const order = preferencesState.value.order;
-
-    const buttonRecords = new Map();
-    for (const id of footerMetrics) {
-      const record = createMetricNode(doc, metricNodeCache, id);
-      applyButtonState(
-        doc,
-        record,
-        id,
-        metricDisplays[id],
-        currentMetricSeverity[id] ?? 'neutral',
-        activeTriggerMetric === id,
-      );
-      buttonRecords.set(id, record);
-      widthCache.set(id, measureWidth(record.button, widthCache.get(id) ?? METRIC_WIDTH_FALLBACKS[id] ?? 80));
-    }
-
-    const widths = {};
-    for (const id of DEFAULT_METRIC_ORDER) {
-      widths[id] = widthCache.get(id) ?? METRIC_WIDTH_FALLBACKS[id] ?? 80;
-    }
-
-    const availableWidth = measureWidth(elements.bar, 0);
-    const fixedWidth = measureWidth(elements.trailing, measureWidth(elements.more, 60));
-    const visibleMetrics = chooseVisibleMetrics({
-      order,
-      visible: visiblePreference,
-      pinned: pinnedPreference,
-      severity: footerSeverity,
-      widths,
-      availableWidth,
-      fixedWidth,
-    }).filter((id) => footerMetrics.has(id));
-    const overflowed = metricCandidates(preferencesState.value, footerSeverity, footerMetrics)
-      .filter((id) => !visibleMetrics.includes(id));
-
-    resetNode(elements.metrics);
-    for (const id of visibleMetrics) {
-      elements.metrics.appendChild(buttonRecords.get(id).button);
-      widthCache.set(id, measureWidth(buttonRecords.get(id).button, widths[id]));
-    }
-
-    const overflowTone = overflowed.reduce((best, id) => maxTone(best, currentMetricSeverity[id] ?? 'neutral'), 'neutral');
-    elements.more.dataset.severity = overflowTone;
-    elements.more.textContent = overflowed.length ? `More ${overflowed.length}` : 'More';
-    elements.more.title = overflowed.length
-      ? `${overflowed.length} metrics hidden at this width`
-      : 'Customize footer metrics';
+    const { availableMetrics, visibleMetrics, overflowed } = renderMetricStrip({
+      doc, elements, liveSample, labels, metricDisplays, metricNodeCache, widthCache,
+      currentMetricSeverity, activeTriggerMetric, preferencesState,
+    });
 
     for (const button of scopeButtons) {
       const scopeNameForButton = buttonScopeValue(button);
@@ -1998,28 +1971,7 @@ export function createStatusController(options = {}) {
     elements.pin.textContent = pinned ? 'Unpin metric' : 'Pin metric';
     elements.pin.setAttribute('aria-pressed', pinned ? 'true' : 'false');
 
-    if (panelId == null) {
-      resetNode(elements.detailBody);
-    } else if (panelId === 'agents') {
-      renderAgents(elements.detail, elements.detailBody, doc, liveSample.summary);
-    } else if (panelId === 'shells') {
-      renderShells(elements.detail, elements.detailBody, doc, liveSample.summary, liveSample.nativeSnapshot, liveSample.activity);
-    } else if (panelId === 'tasks') {
-      renderTasks(elements.detailBody, doc, liveSample.summary);
-    } else if (panelId === 'performance') {
-      renderPerformance(elements.detailBody, doc, liveSample, trends);
-    } else if (panelId === 'activity') {
-      renderActivity(
-        elements.detailBody,
-        doc,
-        liveSample.activity,
-        trends,
-        spikes,
-        Number.isFinite(liveSample.context?.agentToolCalls) ? liveSample.context.agentToolCalls : null,
-      );
-    } else if (panelId === 'connection') {
-      renderConnection(elements.detailBody, doc, liveSample.nativeHealth, liveSample.covenHealth);
-    }
+    renderDetailPanel(panelId, elements, doc, liveSample, trends, spikes);
 
     renderMoreMenuState({
       body: elements.moreMenu,
@@ -2096,12 +2048,12 @@ export function createStatusController(options = {}) {
     const startedAt = performanceApi.now();
 
     try {
-      const result = await requestNativeMetrics(requestScope.scope);
+      const result = await poller.request(requestScope.scope);
       const latencyMs = performanceApi.now() - startedAt;
       if (isStoppedNativeRequest(result)) {
         return lastView;
       }
-      if (token !== lifecycleToken || result.generation !== nativePollGeneration) {
+      if (token !== lifecycleToken || !poller.isCurrent(result.generation)) {
         return lastView;
       }
       const sampledAt = now();
@@ -2461,7 +2413,7 @@ export function createStatusController(options = {}) {
       && !cleanupCallbacks.length
       && timerId == null
       && nativeHealthTimerId == null
-      && nativeRequestCancels.size === 0
+      && !poller.hasPending()
       && frameId == null) {
       return controller;
     }
@@ -2470,10 +2422,7 @@ export function createStatusController(options = {}) {
     refreshQueued = false;
     pollInFlight = null;
     clearNativeHealthTimer();
-    for (const cancelRequest of [...nativeRequestCancels]) {
-      cancelRequest();
-    }
-    nativeRequestCancels = new Set();
+    poller.cancelAll();
     if (timerId != null) {
       clearTimer(timerId);
       timerId = null;

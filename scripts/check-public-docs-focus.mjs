@@ -500,6 +500,17 @@ function createSyntheticDirectoryReader(tree, missingPaths = new Set()) {
 }
 
 async function selfCheckPublicInventory() {
+  const { rootMarkdownFiles, sharedFiles, staticFiles } = await checkSourceDirectories();
+  checkTrackedInventory();
+  const topLevelDocsFiles = await checkTopLevelDocs();
+  checkRequiredSources({ rootMarkdownFiles, sharedFiles, staticFiles, topLevelDocsFiles });
+  checkArchiveEntries();
+  await checkMissingSourceRoot();
+  checkPackageBoundary(rootMarkdownFiles, topLevelDocsFiles);
+  checkFailureAccounting(rootMarkdownFiles);
+}
+
+async function checkSourceDirectories() {
   const rootTree = new Map([
     [
       '',
@@ -588,7 +599,10 @@ async function selfCheckPublicInventory() {
   );
   assert.deepEqual(staticResult.files, ['docs/public/favicon.svg', 'docs/public/og.svg']);
   assert.deepEqual(staticResult.missingRootFailure, null);
+  return { rootMarkdownFiles: rootResult.files, sharedFiles: sharedResult.files, staticFiles: staticResult.files };
+}
 
+function checkTrackedInventory() {
   const trackedInventory = buildPublicInventory({
     trackedFiles: [
       ...requiredSourceFiles,
@@ -617,7 +631,9 @@ async function selfCheckPublicInventory() {
   assert(!trackedInventory.includes('docs/client/generated.js'));
   assert(!trackedInventory.includes('docs/src/dist/generated.js'));
   assert(!trackedInventory.includes('docs/superpowers/plans/history.md'));
+}
 
+async function checkTopLevelDocs() {
   const topLevelDocsTree = new Map([
     [
       'docs',
@@ -663,7 +679,10 @@ async function selfCheckPublicInventory() {
       reason: 'public documentation top-level docs directory is missing',
     },
   });
+  return topLevelDocsResult.files;
+}
 
+function checkRequiredSources({ rootMarkdownFiles, sharedFiles, staticFiles, topLevelDocsFiles }) {
   assert.deepEqual(findProhibitedReasons('Coven demo loop'), ['standalone Coven demo positioning']);
   assert.deepEqual(findProhibitedReasons('coven-demo-loop.md'), ['reference to prohibited standalone documentation']);
   assert.deepEqual(
@@ -673,11 +692,11 @@ async function selfCheckPublicInventory() {
   assert.deepEqual(findProhibitedReasons('OPENCOVEN PUBLIC ROADMAP'), ['external ecosystem roadmap promotion']);
 
   const requiredInventory = buildPublicInventory({
-    rootMarkdownFiles: rootResult.files,
+    rootMarkdownFiles,
     recursiveFiles: [],
-    sharedFiles: sharedResult.files,
-    staticFiles: staticResult.files,
-    topLevelDocsFiles: topLevelDocsResult.files,
+    sharedFiles,
+    staticFiles,
+    topLevelDocsFiles,
     packageMarkdownFiles: [],
   });
   assert(requiredInventory.includes('README.md'));
@@ -692,7 +711,9 @@ async function selfCheckPublicInventory() {
   );
   assert(requiredInventory.includes('docs/src/content/agents.js'));
   assert(requiredInventory.includes('docs/src/content/troubleshooting.js'));
+}
 
+function checkArchiveEntries() {
   const allowlistedPublicationEntries = collectPackageMarkdownFiles(['dist/**/*', 'psyche', 'LICENSE']);
   assert.deepEqual(allowlistedPublicationEntries.packageFiles, sortUnique(['dist/**/*', 'psyche', 'LICENSE']));
   assert.deepEqual(allowlistedPublicationEntries.markdownFiles, []);
@@ -728,7 +749,9 @@ async function selfCheckPublicInventory() {
       },
     ]),
   );
+}
 
+async function checkMissingSourceRoot() {
   const missingRecursiveResult = await collectRecursiveTextFiles(
     'docs/src',
     createSyntheticDirectoryReader(new Map(), new Set(['docs/src'])),
@@ -740,7 +763,9 @@ async function selfCheckPublicInventory() {
       reason: 'public documentation source root is missing',
     },
   });
+}
 
+function checkPackageBoundary(rootMarkdownFiles, topLevelDocsFiles) {
   const packageBoundaryA = collectPackageMarkdownFiles([
     'dist/**/*',
     'psyche',
@@ -840,9 +865,9 @@ async function selfCheckPublicInventory() {
   );
 
   const packageInventory = buildPublicInventory({
-    rootMarkdownFiles: rootResult.files,
+    rootMarkdownFiles,
     recursiveFiles: [],
-    topLevelDocsFiles: topLevelDocsResult.files,
+    topLevelDocsFiles,
     packageMarkdownFiles: packageBoundaryA.markdownFiles,
   });
   assert(packageInventory.includes('CHANGELOG.md'));
@@ -852,7 +877,9 @@ async function selfCheckPublicInventory() {
   assert(packageInventory.includes('docs/COVEN-SESSIONS.md'));
   assert(packageInventory.includes('docs/CONTROL-PLANE.md'));
   assert(packageInventory.includes('docs/HIGH_REFRESH.md'));
+}
 
+function checkFailureAccounting(rootMarkdownFiles) {
   const syntheticInventory = ['README.md', 'docs/COVEN-DEMO-LOOP.md', 'docs/README.md'];
   const syntheticFailedInventoryFiles = new Set();
   const syntheticGlobalFailures = [];
@@ -873,7 +900,7 @@ async function selfCheckPublicInventory() {
   ]);
 
   const partialCleanupInventory = buildPublicInventory({
-    rootMarkdownFiles: rootResult.files,
+    rootMarkdownFiles,
     recursiveFiles: ['docs/src/main.js'],
     topLevelDocsFiles: ['docs/CONTROL-PLANE.md', 'docs/COVEN-DEMO-LOOP.md'],
     packageMarkdownFiles: ['README.md', 'docs/README.md', 'docs/COVEN-DEMO-LOOP.md', 'docs/COVEN-SESSIONS.md'],

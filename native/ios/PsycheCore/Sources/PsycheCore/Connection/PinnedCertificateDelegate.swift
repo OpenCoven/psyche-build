@@ -61,25 +61,25 @@ public final class PinnedCertificateDelegate: NSObject, URLSessionDelegate, @unc
             return
         }
 
-        guard let trust = challenge.protectionSpace.serverTrust,
-              let certificates = SecTrustCopyCertificateChain(trust) as? [SecCertificate],
-              let leafCertificate = certificates.first else {
+        guard let trust = challenge.protectionSpace.serverTrust, accepts(trust) else {
             recordPinRejection()
             completionHandler(.cancelAuthenticationChallenge, nil)
             return
         }
-
-        let certificateData = SecCertificateCopyData(leafCertificate) as Data
-        guard (try? Self.matches(
-            certificateData: certificateData,
-            expectedFingerprint: normalizedFingerprint
-        )) == true else {
-            recordPinRejection()
-            completionHandler(.cancelAuthenticationChallenge, nil)
-            return
-        }
-
         completionHandler(.useCredential, URLCredential(trust: trust))
+    }
+
+    func accepts(_ trust: SecTrust) -> Bool {
+        guard let certificates = SecTrustCopyCertificateChain(trust) as? [SecCertificate],
+              let leaf = certificates.first,
+              (try? Self.matches(
+                  certificateData: SecCertificateCopyData(leaf) as Data,
+                  expectedFingerprint: normalizedFingerprint
+              )) == true else {
+            recordPinRejection()
+            return false
+        }
+        return true
     }
 
     private func recordPinRejection() {

@@ -1,7 +1,12 @@
+import { createDeferred as deferred } from './utils/deferred.js';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 
 const mainJs = readFileSync('native/desktop/psyche-build-tauri/web/main.js', 'utf8');
+
+const { refreshProjectWorktrees } = await import(
+  new URL('../native/desktop/psyche-build-tauri/web/workspace/workspace-entry.js', import.meta.url).href
+);
 
 function functionSource(name: string): string {
   const start = mainJs.indexOf(`function ${name}(`);
@@ -14,11 +19,16 @@ function functionSource(name: string): string {
   throw new Error(`unterminated function ${name}`);
 }
 
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (error: unknown) => void;
-  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
-  return { promise, resolve, reject };
+function refreshHarness(state: object, invoke: () => unknown, refreshSidebar: () => void, selection: number, refreshStatusController = vi.fn()) {
+  const dependencies = {
+    state, invoke, refreshSidebar, worktreeRefreshGenerations: new Map(),
+    activeWorkspaceRoot: () => selection ? '/repo/linked' : '/repo',
+    mergeWorktreePresentationState: (_project: unknown, rows: object[]) => rows.map(row => ({ ...row })),
+    selectedWorktree: (project: { worktrees: object[] }) => project.worktrees[selection],
+    suspendGitRequests: vi.fn(), assignSelectedWorktreePath: vi.fn(), saveWorkspaceSoon: vi.fn(),
+    refreshStatusController, refreshCovenSessions: vi.fn(),
+  };
+  return (project: object, options?: object) => refreshProjectWorktrees(project, options, dependencies);
 }
 
 describe('desktop worktree refresh ordering', () => {
@@ -27,17 +37,7 @@ describe('desktop worktree refresh ordering', () => {
     const replies = [deferred<unknown[]>(), deferred<unknown[]>()];
     const invoke = vi.fn(() => replies[invoke.mock.calls.length - 1]!.promise);
     const refreshSidebar = vi.fn();
-    const refresh = Function(
-      'state', 'invoke', 'activeWorkspaceRoot', 'suspendGitRequests', 'mergeWorktreePresentationState',
-      'selectedWorktree', 'assignSelectedWorktreePath', 'refreshSidebar', 'saveWorkspaceSoon',
-      'refreshStatusController', 'refreshCovenSessions',
-      `"use strict"; var worktreeRefreshGenerations = new Map(); ${functionSource('refreshProjectWorktrees')}; return refreshProjectWorktrees;`,
-    )(
-      { activeProjectId: 'p', env: {} }, invoke, () => '/repo', vi.fn(),
-      (_project: unknown, discovered: unknown[]) => discovered,
-      (project: { worktrees: Array<{ path: string }> }) => project.worktrees[0],
-      vi.fn(), refreshSidebar, vi.fn(), vi.fn(), vi.fn(),
-    ) as (project: Record<string, unknown>) => Promise<unknown>;
+    const refresh = refreshHarness({ activeProjectId: 'p', env: {} }, invoke, refreshSidebar, 0) as (project: Record<string, unknown>) => Promise<unknown>;
 
     const project: Record<string, unknown> = { id: 'p', root: '/repo', worktrees: [] };
     const older = refresh(project);
@@ -55,17 +55,7 @@ describe('desktop worktree refresh ordering', () => {
     const replies = [deferred<unknown[]>(), deferred<unknown[]>()];
     const invoke = vi.fn(() => replies[invoke.mock.calls.length - 1]!.promise);
     const state = { activeProjectId: 'p', env: {}, workspaceRestorePending: true, workspaceNotRestored: false };
-    const refresh = Function(
-      'state', 'invoke', 'activeWorkspaceRoot', 'suspendGitRequests', 'mergeWorktreePresentationState',
-      'selectedWorktree', 'assignSelectedWorktreePath', 'refreshSidebar', 'saveWorkspaceSoon',
-      'refreshStatusController', 'refreshCovenSessions',
-      `"use strict"; var worktreeRefreshGenerations = new Map(); ${functionSource('refreshProjectWorktrees')}; return refreshProjectWorktrees;`,
-    )(
-      state, invoke, () => '/repo/linked', vi.fn(),
-      (_project: unknown, discovered: unknown[]) => discovered,
-      (project: { worktrees: Array<{ path: string }> }) => project.worktrees[1],
-      vi.fn(), vi.fn(), vi.fn(), vi.fn(), vi.fn(),
-    ) as (project: Record<string, unknown>) => Promise<unknown>;
+    const refresh = refreshHarness(state, invoke, vi.fn(), 1) as (project: Record<string, unknown>) => Promise<unknown>;
 
     const linked = [{ path: '/repo' }, { path: '/repo/linked' }];
     const project: Record<string, unknown> = {
@@ -101,19 +91,9 @@ describe('desktop worktree refresh ordering', () => {
         activeProjectId: 'p', env: {}, workspaceRestorePending: true, workspaceNotRestored: false,
         projects: [project] as Project[],
       };
-      const refresh = Function(
-        'state', 'invoke', 'activeWorkspaceRoot', 'suspendGitRequests', 'mergeWorktreePresentationState',
-        'selectedWorktree', 'assignSelectedWorktreePath', 'refreshSidebar', 'saveWorkspaceSoon',
-        'refreshStatusController', 'refreshCovenSessions',
-        `"use strict"; var worktreeRefreshGenerations = new Map(); var WORKTREE_STATUS_RETRY_MS = 15000;
-         ${functionSource('refreshProjectWorktrees')}; return refreshProjectWorktrees;`,
-      )(
-        state, invoke, () => '/repo', vi.fn(),
-        (_project: unknown, discovered: Worktree[]) => discovered.map((worktree) => ({ ...worktree })),
-        (project: Project) => project.worktrees[0],
-        vi.fn(), refreshSidebar, vi.fn(), vi.fn(), vi.fn(),
-      ) as (project: Project, options?: { deferStatus?: boolean }) => Promise<Worktree[]>;
-      return { invoke, replies, refresh, refreshSidebar, state, project };
+      const refreshStatusController = vi.fn();
+      const refresh = refreshHarness(state, invoke, refreshSidebar, 0, refreshStatusController) as (project: Project, options?: { deferStatus?: boolean }) => Promise<Worktree[]>;
+      return { invoke, replies, refresh, refreshSidebar, refreshStatusController, state, project };
     }
     const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
     const listed: Worktree[] = [
@@ -122,12 +102,13 @@ describe('desktop worktree refresh ordering', () => {
     ];
 
     it('resolves with the list while the dirty check is still running, then fills in its flags', async () => {
-      const { invoke, replies, refresh, refreshSidebar, project } = setup();
+      const { invoke, replies, refresh, refreshSidebar, refreshStatusController, project } = setup();
 
       const restore = refresh(project, { deferStatus: true });
       expect(invoke).toHaveBeenLastCalledWith('git_worktrees', { root: '/repo', status: false });
       replies[0]!.resolve(listed);
       await expect(restore).resolves.toEqual(listed);
+      expect(refreshStatusController).toHaveBeenCalledOnce();
 
       expect(invoke).toHaveBeenCalledTimes(2);
       expect(invoke).toHaveBeenLastCalledWith('git_worktrees', { root: '/repo' });
@@ -146,10 +127,11 @@ describe('desktop worktree refresh ordering', () => {
         { path: '/repo/linked', dirty: true, missing: true },
       ]);
       expect(refreshSidebar).toHaveBeenCalledTimes(2);
+      expect(refreshStatusController).toHaveBeenCalledTimes(2);
     });
 
     it('drops dirty flags that answer after a newer refresh began', async () => {
-      const { replies, refresh, refreshSidebar, project } = setup();
+      const { replies, refresh, refreshSidebar, refreshStatusController, project } = setup();
 
       const restore = refresh(project, { deferStatus: true });
       replies[0]!.resolve(listed);
@@ -160,6 +142,7 @@ describe('desktop worktree refresh ordering', () => {
         { path: '/repo/linked', dirty: false, missing: false },
       ]);
       await newer;
+      expect(refreshStatusController).toHaveBeenCalledTimes(2);
       replies[1]!.resolve([
         { path: '/repo', dirty: true, missing: false },
         { path: '/repo/linked', dirty: true, missing: false },
@@ -168,6 +151,7 @@ describe('desktop worktree refresh ordering', () => {
 
       expect(project.worktrees.map((worktree) => worktree.dirty)).toEqual([false, false]);
       expect(refreshSidebar).toHaveBeenCalledTimes(2);
+      expect(refreshStatusController).toHaveBeenCalledTimes(2);
     });
 
     it('keeps the list and the restore state when the dirty check fails, and tries once more', async () => {

@@ -1,3 +1,4 @@
+import { agentMark } from './agent-marks.mjs';
 import { hasWorkingIndicators } from './attention.mjs';
 import { buildProjectRailModel, statusPresentation } from './session-model.mjs';
 
@@ -101,7 +102,7 @@ function projectStableIdentity(project) {
 function branchTitle(worktree) {
   return text(worktree?.branch)
     || (worktree?.is_main ? 'main checkout' : basename(worktree?.path))
-    || 'Unresolved sessions';
+    || 'No worktree';
 }
 
 function localRowType(thread) {
@@ -177,6 +178,7 @@ function normalizeLocalRow(project, worktree, ownedRow, thread, now) {
   const status = deriveLocalSidebarStatus(thread, now);
   const type = localRowType(thread);
   const discriminator = command || text(thread?.id);
+  const agent = agentMark(thread?.agent);
   const row = {
     key: `psyche:${text(thread?.id)}`,
     source: 'psyche',
@@ -187,10 +189,12 @@ function normalizeLocalRow(project, worktree, ownedRow, thread, now) {
     type,
     title,
     baseTitle: title,
-    meta: command || (type === 'agents' ? kind : 'ready'),
+    // Only what the row's title, icon, and status don't already say.
+    meta: agent?.label || command || (type === 'agents' && kind !== 'agent' && !isToolRow({ kind }) ? kind : ''),
     command,
     discriminator,
     status,
+    agent,
     needsAttention: status.key === 'attention',
     lastActiveAt: numericValue(thread?.lastOutputAt),
     value: thread,
@@ -199,6 +203,7 @@ function normalizeLocalRow(project, worktree, ownedRow, thread, now) {
   row.searchText = rowSearchText(project, worktree, row, [
     thread?.cwd,
     thread?.launch?.cwd,
+    agent?.label,
   ]);
   row.titleMatches = [];
   row.metaMatches = [];
@@ -223,6 +228,7 @@ function normalizeCovenRow(project, worktree, ownedRow, session) {
     command: '',
     discriminator: text(session?.id),
     status,
+    agent: agentMark(lower(session?.harness)) || agentMark('coven'),
     needsAttention: status.key === 'attention',
     lastActiveAt: numericValue(Date.parse(text(session?.updatedAt)), 0),
     value: session,
@@ -300,19 +306,13 @@ function sortRows(rows, selectedKey) {
   });
 }
 
-function buildCategory(label, icon, rows, query) {
+function presentRow(row, branch, query) {
   return {
-    key: lower(label),
-    label,
-    icon,
-    count: rows.length,
-    labelMatches: matchTextRanges(label, query),
-    rows: rows.map((row) => ({
-      ...row,
-      titleMatches: matchTextRanges(row.title, query),
-      metaMatches: matchTextRanges(row.meta, query),
-      statusMatches: matchTextRanges(row.status.label, query),
-    })),
+    ...row,
+    branch,
+    titleMatches: matchTextRanges(row.title, query),
+    metaMatches: matchTextRanges(row.meta, query),
+    statusMatches: matchTextRanges(row.status.label, query),
   };
 }
 
@@ -424,7 +424,7 @@ export function buildSidebarProjectModel(options) {
     branchEntries.push({
       worktree: {
         path: '',
-        branch: 'Unresolved sessions',
+        branch: 'No worktree',
         collapsed: false,
         dirty: false,
         missing: true,
@@ -434,51 +434,35 @@ export function buildSidebarProjectModel(options) {
     });
   }
 
-  const branches = branchEntries
-    .map((entry) => {
-      const worktree = entry.worktree;
-      const branchSearch = searchValue([worktree?.branch, worktree?.path]);
-      const branchMatches = Boolean(normalizedQuery) && branchSearch.includes(normalizedQuery);
+  // Sessions sit directly under their project and each one carries its branch.
+  // Rows stay together by branch, then agents, tools, and shells.
+  const rows = branchEntries.flatMap((entry) => {
+    const worktree = entry.worktree;
+    const branchSearch = searchValue([worktree?.branch, worktree?.path]);
+    const branchMatches = Boolean(normalizedQuery) && branchSearch.includes(normalizedQuery);
+    const branch = {
+      title: branchTitle(worktree),
+      titleMatches: matchTextRanges(branchTitle(worktree), normalizedQuery),
+      worktree,
+    };
 
-      const normalizedRows = differentiateDuplicateTitles(entry.rows.map((ownedRow) => (
-        ownedRow.source === 'coven'
-          ? normalizeCovenRow(project, worktree, ownedRow, ownedRow.value)
-          : normalizeLocalRow(project, worktree, ownedRow, ownedRow.value, now)
-      )));
+    const normalizedRows = differentiateDuplicateTitles(entry.rows.map((ownedRow) => (
+      ownedRow.source === 'coven'
+        ? normalizeCovenRow(project, worktree, ownedRow, ownedRow.value)
+        : normalizeLocalRow(project, worktree, ownedRow, ownedRow.value, now)
+    )));
 
-      const visibleRows = sortRows(normalizedRows.filter((row) => {
-        if (!matchesFilter(row, normalizedFilter)) return false;
-        return projectMatches || branchMatches || rowMatchesQuery(row, normalizedQuery);
-      }), selectedKey);
+    const branchRows = sortRows(normalizedRows.filter((row) => {
+      if (!matchesFilter(row, normalizedFilter)) return false;
+      return projectMatches || branchMatches || rowMatchesQuery(row, normalizedQuery);
+    }), selectedKey);
 
-      if (visibleRows.length === 0) return null;
-
-      const agentRows = visibleRows.filter((row) => row.type === 'agents' && !isToolRow(row));
-      const toolRows = visibleRows.filter((row) => row.type === 'agents' && isToolRow(row));
-      const shellRows = visibleRows.filter((row) => row.type === 'shells');
-      const categories = [
-        agentRows.length ? buildCategory('Agents', '✳', agentRows, normalizedQuery) : null,
-        toolRows.length ? buildCategory('Tools', '◍', toolRows, normalizedQuery) : null,
-        shellRows.length ? buildCategory('Shells', '❯_', shellRows, normalizedQuery) : null,
-      ].filter(Boolean);
-
-      return {
-        key: `branch:${projectStableIdentity(project)}\u0000${text(worktree?.path) || '__unresolved__'}`,
-        worktree,
-        title: branchTitle(worktree),
-        titleMatches: matchTextRanges(branchTitle(worktree), normalizedQuery),
-        count: visibleRows.length,
-        attentionCount: visibleRows.filter((row) => row.needsAttention).length,
-        expanded: Boolean(normalizedQuery) || !Boolean(worktree?.collapsed),
-        autoExpanded: Boolean(normalizedQuery) && Boolean(worktree?.collapsed),
-        categories,
-      };
-    })
-    .filter(Boolean);
-
-  const visibleRows = branches.flatMap((branch) => (
-    branch.categories.flatMap((category) => category.rows)
-  ));
+    return [
+      ...branchRows.filter((row) => row.type === 'agents' && !isToolRow(row)),
+      ...branchRows.filter((row) => row.type === 'agents' && isToolRow(row)),
+      ...branchRows.filter((row) => row.type === 'shells'),
+    ].map((row) => presentRow(row, branch, normalizedQuery));
+  });
   const title = projectTitle(project);
 
   return {
@@ -486,37 +470,33 @@ export function buildSidebarProjectModel(options) {
     project,
     title,
     titleMatches: matchTextRanges(title, normalizedQuery),
-    count: visibleRows.length,
-    visibleCount: visibleRows.length,
-    attentionCount: visibleRows.filter((row) => row.needsAttention).length,
+    count: rows.length,
+    visibleCount: rows.length,
+    attentionCount: rows.filter((row) => row.needsAttention).length,
     expanded: Boolean(normalizedQuery) || !Boolean(project?.collapsed),
     autoExpanded: Boolean(normalizedQuery) && Boolean(project?.collapsed),
-    branches,
+    rows,
   };
 }
 
 export function flattenSidebarSearchResults(projectModels = []) {
   return projectModels.flatMap((projectModel) => (
-    projectModel.branches.flatMap((branchModel) => (
-      branchModel.categories.flatMap((category) => (
-        category.rows.map((row) => ({
-          key: row.key,
-          selectionKey: row.selectionKey,
-          source: row.source,
-          id: row.id,
-          projectId: projectStableIdentity(projectModel.project),
-          projectRoot: row.projectRoot,
-          worktreePath: row.worktreePath,
-          projectTitle: projectModel.title,
-          branchTitle: branchModel.title,
-          title: row.title,
-          meta: row.meta,
-          status: row.status,
-          kind: row.kind,
-          type: row.type,
-          value: row.value,
-        }))
-      ))
-    ))
+    projectModel.rows.map((row) => ({
+      key: row.key,
+      selectionKey: row.selectionKey,
+      source: row.source,
+      id: row.id,
+      projectId: projectStableIdentity(projectModel.project),
+      projectRoot: row.projectRoot,
+      worktreePath: row.worktreePath,
+      projectTitle: projectModel.title,
+      branchTitle: row.branch.title,
+      title: row.title,
+      meta: row.meta,
+      status: row.status,
+      kind: row.kind,
+      type: row.type,
+      value: row.value,
+    }))
   ));
 }

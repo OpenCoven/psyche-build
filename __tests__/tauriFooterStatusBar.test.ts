@@ -482,6 +482,23 @@ describe('Tauri footer status bar shell', () => {
     }
   });
 
+  it('lays each performance card out in two lines, so the panel fits without scrolling', () => {
+    const section = footerSection(stylesCss);
+    const rule = (selector: string) => {
+      const start = section.indexOf(`\n${selector} {`);
+      expect(start, selector).toBeGreaterThan(-1);
+      return section.slice(start, section.indexOf('}', start));
+    };
+
+    // Label over value, with the trend beside both: two 14px and 18px lines.
+    const cell = rule('.status-performance-cell,\n.status-activity-cell');
+    expect(cell).toMatch(/grid-template-columns:\s*auto minmax\(0,\s*1fr\) auto;/);
+    expect(cell).toMatch(/padding:\s*6px 10px;/);
+    expect(rule('.status-cell-label')).toMatch(/grid-column:\s*1 \/ 3;[\s\S]*line-height:\s*14px;/);
+    expect(rule('.status-cell-value')).toMatch(/line-height:\s*18px;/);
+    expect(rule('.status-sparkline')).toMatch(/grid-column:\s*3;[\s\S]*grid-row:\s*1 \/ 3;/);
+  });
+
   it('styles the More menu as a ruled four-column matrix with compact controls', () => {
     const section = footerSection(stylesCss);
 
@@ -950,7 +967,7 @@ describe('Tauri footer status bar shell', () => {
     expect(functionSource(mainJs, 'handlePtyExit')).toContain('refreshStatusController();');
     expect(functionSource(mainJs, 'activatePaneLayoutFocus')).not.toContain('refreshStatusController();');
     expect(functionSource(mainJs, 'activateProjectWorktree')).toContain('refreshStatusController();');
-    expect(functionSource(mainJs, 'refreshProjectWorktrees')).toContain('refreshStatusController();');
+    expect(functionSource(mainJs, 'refreshProjectWorktrees')).toContain('refreshStatusController,');
     expect(functionSource(mainJs, 'removeProject')).toContain('refreshStatusController();');
     expect(functionSource(mainJs, 'addProject')).toContain('refreshStatusController();');
     expect(mainJs).toMatch(

@@ -97,6 +97,48 @@ final class AppModel: ObservableObject {
     /// Fixed so UI tests can assert host context without a paired record.
     static let fixtureHostName = "psyche-demo.local"
 
+    private var pairingInProgress = false
+
+    func pair(_ input: TailnetPairing) async throws {
+        guard let composition, !pairingInProgress else { throw TailnetPairingError.unavailable }
+        pairingInProgress = true
+        defer { pairingInProgress = false }
+        connectionError = nil
+        let manager = composition.connectionManager
+        do {
+            let selection = try await withThrowingTaskGroup(of: PairingSelection.self) { group in
+                group.addTask {
+                    try await manager.connectAndPair(to: input.endpoint, code: input.code)
+                }
+                group.addTask {
+                    try await Task.sleep(for: .seconds(30))
+                    throw TailnetPairingError.timeout
+                }
+                defer { group.cancelAll() }
+                guard let result = try await group.next() else { throw TailnetPairingError.interrupted }
+                return result
+            }
+            if selection == .sessionOnly {
+                connectionError = "Connected, but the Mac selection couldn’t be saved. Check the selected host after reopening the app."
+            }
+            await refreshHostContext()
+        } catch PairedHostStoreError.identityChanged {
+            throw TailnetPairingError.changedPin
+        } catch PairingError.rejected {
+            throw TailnetPairingError.rejected
+        } catch let error as TailnetPairingError {
+            throw error
+        } catch PairingError.notConnected {
+            if let transport = composition.transport as? URLSessionControlTransport,
+               await transport.lastFailure() == .certificatePinRejected {
+                throw TailnetPairingError.changedPin
+            }
+            throw TailnetPairingError.unavailable
+        } catch {
+            throw TailnetPairingError.interrupted
+        }
+    }
+
     func recordPairedHostName(_ name: String) {
         guard composition != nil else {
             hostName = name

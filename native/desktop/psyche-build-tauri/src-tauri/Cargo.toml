@@ -1,6 +1,6 @@
 [package]
 name = "psyche-build-tauri"
-version = "0.0.3"
+version = "0.0.5"
 edition = "2021"
 # tauri-plugin-macos-fps, which removes WKWebView's 60 Hz cap for direct
 # macOS distribution, requires Rust 1.85. CI and release builds remain pinned
@@ -16,7 +16,7 @@ tauri-build = { version = "2", features = [] }
 
 [dev-dependencies]
 # Keep in sync with the locked tauri-runtime-wry adapter.
-tauri-runtime = "=2.10.1"
+tauri-runtime = "=2.11.3"
 
 [dependencies]
 # tauri-build validates macOSPrivateApi against this entry even though Tauri cfg-gates it off non-macOS targets.
@@ -58,7 +58,7 @@ reqwest = { version = "0.13", default-features = false, features = ["native-tls"
 block2 = "0.6.2"
 objc2 = "0.6.4"
 objc2-app-kit = { version = "0.3.2", features = ["NSBitmapImageRep", "NSClickGestureRecognizer", "NSGestureRecognizer", "NSImage", "NSImageRep", "NSResponder", "NSView"] }
-objc2-foundation = { version = "0.3.2", features = ["NSData", "NSDictionary", "NSError", "NSObject", "NSString", "NSURL", "NSURLRequest"] }
+objc2-foundation = { version = "0.3.2", features = ["NSData", "NSDictionary", "NSError", "NSKeyValueObserving", "NSObject", "NSString", "NSURL", "NSURLRequest"] }
 objc2-web-kit = { version = "0.3.2", features = ["block2", "WKNavigation", "WKNavigationDelegate", "WKSnapshotConfiguration", "WKWebView"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]

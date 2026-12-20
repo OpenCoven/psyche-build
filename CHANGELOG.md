@@ -2,6 +2,82 @@
 
 ## Unreleased
 
+## [0.0.5] - 2026-12-17
+
+**macOS public beta for Apple silicon.** This release reworks the cockpit around projects and shells. You can add a project from GitHub, choose which projects the sidebar shows, see which agent CLI each shell runs, follow links in the browser pane, and take suggestions as you type at a shell prompt. Keep your saved workspace in place when upgrading.
+
+### Added
+
+- Add a project from a GitHub URL, `owner/repo` or a folder with ⌘O. A copy is cloned into a location you pick, starting from a default set in Settings. A folder without Git can have Git set up in it, and a new project opens a session right away (#674).
+- The project selector in the title bar shows one project, several or all of them. The sidebar and canvas follow it (#674).
+- Session rows and pane headers show a logo for the agent CLI running in a shell, such as Claude Code, Codex, Coven, Grok or OpenCode (#674).
+- Suggestions as you type at a shell prompt, from commands run in that project since the app opened, files and folders in the project, and `package.json` scripts. → takes a suggestion, ⌥→ takes one word, and Tab takes it when exactly one file fits. Turn it off in Settings (#674).
+
+### Changed
+
+- The sidebar lists projects, then their sessions. Each session row shows its branch and whether it has uncommitted changes. A project row offers Show for hidden panes and a browser toggle (#674).
+- New session starts a shell in the current project, named "session 1", "session 2" and so on. Focus sets, the agent picker and its ⌘D shortcut are gone. Agent sessions you already have still restore (#674).
+- The focused pane is marked by its border only; other panes no longer dim. The sidebar toggle stays at the left edge, and the window buttons hide while the sidebar is collapsed (#674).
+- The browser pane opens full height on the right. Followed links, redirects, form posts and links that open a new window load in it, and ⌘D reaches the page (#674, #676).
+- Two open projects with the same name show the folder each is in. On a narrow window, long branch names shorten before session names do, and a session row keeps its agent's name whole (#678).
+- Settings opens on Close, so Enter right away cannot open a folder picker. Shell suggestions are easier to read (#680).
+- In the terminal cockpit, `:pair` lists the addresses, port and full certificate fingerprint for pairing the iOS companion over Tailscale. On macOS, pressing **c** copies the address with the fingerprint (#669).
+
+### Security
+
+- Git setup and cloning answer only the window that asked and only folders you picked for it. A copy already at the clone location opens only after you confirm it (#674).
+- Suggestions never offer or type a file name that holds control, invisible or reordering characters, so a file name cannot type more than it shows (#674).
+
+### Upgrade and rollback
+
+Save your work and quit the previous app before opening 0.0.5. Keep a backup of the workspace. The workspace format is unchanged. Settings gain the project selection, the projects location and the suggestions switch. 0.0.4 ignores them and drops them the next time it saves settings, so after a rollback they return to their defaults. If you need to roll back, verify the 0.0.4 DMG against its published checksums and replace only the app. Intel qualification is pending.
+
+### Known Limitations
+
+- For `claude`, `opencode`, `codex`, `gemini`, `qwen`, `pi`, `cursor`, and `copilot`, other processes running as the same macOS user can read the initial prompt on the command line. Do not put a secret in an initial prompt for these agents. See [Agent prompt transport](https://github.com/OpenCoven/psyche-build/blob/v0.0.5/docs/AGENT-PROMPT-TRANSPORT.md#known-limitation-in-the-macos-public-beta) (#523).
+- The macOS app does not check for updates. It has no update signing key, so it makes no update request and shows no update notice. Run `brew upgrade --cask psyche-build` or download the DMG and verify it against the release’s `SHA256SUMS` (#477).
+- Creating a support bundle from Settings requires Node.js. The bundle omits terminal content and authoritative receipt data. Its snapshots are unverified (#476).
+- Cloning a private repository needs GitHub sign-in on the Mac, through Git's own credentials (#674).
+- If the app quits during a clone, a hidden `.psyche-clone-` folder can stay in the projects location. You can delete it (#674).
+- The browser pane does not handle downloads. Pop-up sign-in windows that message the page that opened them may not work (#674).
+- Suggestions list only files and folders inside the project (#674).
+- An agent CLI outside the known list shows as a plain shell (#674).
+
+### TestFlight: What to Test
+
+This release targets macOS and uploads no iOS build. #669 changes how the iOS companion pairs with a Mac, so the next iOS build carries that test scope: pasting the whole `wss://` line from `:pair` with its fingerprint, entering the six-digit code, using the Mac's MagicDNS name, reconnecting at launch, refusing a changed certificate for a known Mac, and revoking a pairing with `:devices`.
+
+## [0.0.4] - 2026-12-17
+
+**macOS public beta for Apple silicon.** This patch fixes a launch freeze in 0.0.3 when restoring projects with many Git worktrees. Keep your saved workspace in place when upgrading.
+
+### Fixed
+
+- The window stays responsive while Git lists worktrees. You can use the restored workspace while Git checks for local changes in the background. The ± badges can take longer to appear on large repositories (#646, #650).
+- The app now runs terminal discovery, terminal capture and agent skill discovery in the background during startup (#650).
+
+### Changed
+
+- The compact title bar has a switch between Sessions and Files. Use the project row to show or hide panes. Agent controls are in the composer (#647).
+
+### Security
+
+- The bridge withholds the project name until authentication and keeps host error details out of client responses. It stops on unreadable identity or device records instead of treating them as missing (#630, #632).
+
+### Upgrade and rollback
+
+Save your work and quit the previous app before opening 0.0.4. Keep a backup of the workspace. If you need to roll back, verify the previous DMG against its published checksums and replace only the app. Version 0.0.3 can freeze again on large workspaces. Intel qualification is pending.
+
+### Known Limitations
+
+- For `claude`, `opencode`, `codex`, `gemini`, `qwen`, `pi`, `cursor`, and `copilot`, other processes running as the same macOS user can read the initial prompt on the command line. Do not put a secret in an initial prompt for these agents. See [Agent prompt transport](https://github.com/OpenCoven/psyche-build/blob/v0.0.4/docs/AGENT-PROMPT-TRANSPORT.md#known-limitation-in-the-macos-public-beta) (#523).
+- The macOS app does not check for updates. It has no update signing key, so it makes no update request and shows no update notice. Run `brew upgrade --cask psyche-build` or download the DMG and verify it against the release’s `SHA256SUMS` (#477).
+- Creating a support bundle from Settings requires Node.js. The bundle omits terminal content and authoritative receipt data. Its snapshots are unverified (#476).
+
+### TestFlight: What to Test
+
+This patch targets macOS. There is no new iOS test scope.
+
 ## [0.0.3] - 2026-11-16
 
 **macOS public beta for Apple silicon.** The heading retains the date of the November changelog update (#589). Intel qualification is deferred. Automatic update checks are disabled.

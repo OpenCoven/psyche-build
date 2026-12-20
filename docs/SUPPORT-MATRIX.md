@@ -207,6 +207,19 @@ or a generated artifact alone is insufficient.
   key exists is in [Release](./RELEASE.md#desktop-update-check); activating it is
   [#477](https://github.com/OpenCoven/psyche-build/issues/477).
 - **Creating a support bundle from Settings requires Node.js.** The source action needs the supported Node.js prerequisite and shows visible guidance when it is unavailable. Raw terminal content and authoritative receipt data are explicitly omitted; snapshots remain unverified. The CLI remains available from a source checkout with its own documented omissions. See [Support bundle v1](./SUPPORT-BUNDLE-V1.md#application-settings-action) and [#476](https://github.com/OpenCoven/psyche-build/issues/476) for the contract and exact-source packaged evidence. This source capability does not change what previously released artifacts contain.
+- **Cloning a private repository needs GitHub sign-in.** Add project clones
+  with Git's own credentials on the Mac; without them a private repository
+  cannot be copied ([#674](https://github.com/OpenCoven/psyche-build/pull/674)).
+- **A quit during a clone can leave a staging folder.** If the app quits while
+  cloning, a hidden `.psyche-clone-` folder can stay in the projects location.
+  You can delete it ([#674](https://github.com/OpenCoven/psyche-build/pull/674)).
+- **The browser pane does not handle downloads.** Pop-up sign-in windows that
+  message the page that opened them may not work
+  ([#674](https://github.com/OpenCoven/psyche-build/pull/674)).
+- **Shell suggestions list only files inside the project**
+  ([#674](https://github.com/OpenCoven/psyche-build/pull/674)).
+- **An agent CLI outside the known list shows as a plain shell**
+  ([#674](https://github.com/OpenCoven/psyche-build/pull/674)).
 
 ## Current known deferrals
 

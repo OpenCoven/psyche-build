@@ -19,9 +19,9 @@ const allocationSites = [
   ['startup restoration pane', 'src/hooks/usePaneLoading.ts', 'getServerIdentity?.(newPaneId)'],
   ['detected shell pane', 'src/utils/shellPaneDetection.ts', 'getServerIdentity?.(paneId)'],
   ['background test/dev window', 'src/hooks/usePaneRunner.ts', 'getTmuxServerIdentity: () => tmuxService.getServerIdentity?.()'],
-  ['terminal input flow', 'src/hooks/useInputHandling.ts', 'operation: "terminal-pane"'],
-  ['desktop-use input flow', 'src/hooks/useInputHandling.ts', 'operation: "desktop-use-pane"'],
-  ['browser input flow', 'src/hooks/useInputHandling.ts', 'operation: "file-browser-pane"'],
+  ['terminal input flow', 'src/hooks/inputPaneLaunch.ts', 'operation: "terminal-pane"'],
+  ['desktop-use input flow', 'src/hooks/inputPaneLaunch.ts', 'operation: "desktop-use-pane"'],
+  ['browser input flow', 'src/hooks/inputPaneLaunch.ts', 'operation: "file-browser-pane"'],
   ['ritual terminal flow', 'src/PsycheApp.tsx', 'operation: "ritual-terminal-pane"'],
   ['bridge/MCP worktree pane', 'src/daemon/bridge.ts', "operation: 'daemon-new-worktree-pane'"],
   ['Coven open pane', 'src/daemon/bridge.ts', "operation: 'daemon-coven-session-pane'"],
@@ -38,7 +38,7 @@ describe('tmux allocation ownership contract', () => {
 
   it('routes every direct input split through transactional pane creation', () => {
     const input = readFileSync(
-      path.join(process.cwd(), 'src/hooks/useInputHandling.ts'),
+      path.join(process.cwd(), 'src/hooks/inputPaneLaunch.ts'),
       'utf8',
     );
     const app = readFileSync(path.join(process.cwd(), 'src/PsycheApp.tsx'), 'utf8');

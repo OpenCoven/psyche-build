@@ -61,9 +61,11 @@ describe('support bundle application controller', () => {
       expect(ui.dialog.hidden).toBe(false);
     }
     higherModal = null; ui.doc.activeElement = ui.background; ui.events.emit('focusin');
-    expect(ui.doc.activeElement).toBe(ui.create);
+    // Settings comes back to Close, its first control; the support bundle to Create.
+    const [preferred, before] = help ? [ui.close, ui.create] : [ui.create, ui.close];
+    expect(ui.doc.activeElement).toBe(preferred);
     expect(ui.activation.key('Tab', true).defaultPrevented).toBe(true);
-    expect(ui.doc.activeElement).toBe(ui.close);
+    expect(ui.doc.activeElement).toBe(before);
     if (help) help.dispose(); else ui.controller.dispose();
   });
   it('contains focus after native reactivation and keeps background controls inert until closure', () => {
@@ -95,8 +97,8 @@ describe('support bundle application controller', () => {
     dialog.hidden = true; trigger.focus();
     const controller = createHelpModalController({ dialog, trigger, action, close, getActiveElement: () => doc.activeElement });
     controller.setOpen(true); expect(background.inert).toBe(true);
-    doc.activeElement = background; events.emit('focusin'); expect(doc.activeElement).toBe(action);
-    doc.activeElement = background; activation.key('Tab', true); expect(doc.activeElement).toBe(close);
+    doc.activeElement = background; events.emit('focusin'); expect(doc.activeElement).toBe(close);
+    doc.activeElement = background; activation.key('Tab', true); expect(doc.activeElement).toBe(action);
     activation.key('Escape'); expect(dialog.hidden).toBe(true); expect(background.inert).toBe(false); expect(doc.activeElement).toBe(trigger);
   });
 
@@ -107,19 +109,28 @@ describe('support bundle application controller', () => {
     const controller = createHelpModalController({ dialog, trigger, action, close, getActiveElement: () => doc.activeElement });
     controller.setOpen(false); expect(doc.activeElement).toBe(terminal);
     trigger.visible = false;
-    controller.setOpen(true); expect(doc.activeElement).toBe(action);
+    controller.setOpen(true); expect(doc.activeElement).toBe(close);
     controller.setOpen(false); expect(doc.activeElement).toBe(terminal);
   });
-  it('moves Help focus to its action, traps Tab, and restores the visible Help trigger on Escape', () => {
+  it('moves Help focus to Close, traps Tab, and restores the visible Help trigger on Escape', () => {
     const doc: { activeElement: Element | null } = { activeElement: null };
     const dialog = new Element(doc), trigger = new Element(doc), action = new Element(doc), close = new Element(doc);
     trigger.focus();
     const controller = createHelpModalController({ dialog, trigger, action, close, getActiveElement: () => doc.activeElement });
     controller.setOpen(true);
-    expect(doc.activeElement).toBe(action);
-    dialog.key('Tab', true); expect(doc.activeElement).toBe(close);
-    dialog.key('Tab'); expect(doc.activeElement).toBe(action);
+    expect(doc.activeElement).toBe(close);
+    dialog.key('Tab', true); expect(doc.activeElement).toBe(action);
+    dialog.key('Tab'); expect(doc.activeElement).toBe(close);
     dialog.key('Escape'); expect(dialog.hidden).toBe(true); expect(doc.activeElement).toBe(trigger);
+  });
+  it('opens Settings on Close, so Enter cannot open a picker, and tabs through the card in order', () => {
+    const doc: { activeElement: Element | null } = { activeElement: null };
+    const [dialog, trigger, action, close, choose, clear] = Array.from({ length: 6 }, () => new Element(doc));
+    const controller = createHelpModalController({ dialog, trigger, action, close, controls: [choose, clear], getActiveElement: () => doc.activeElement });
+    controller.setOpen(true); expect(doc.activeElement).toBe(close);
+    const order = [choose, clear, action, close, choose];
+    for (const next of order) { dialog.key('Tab'); expect(doc.activeElement).toBe(next); }
+    clear.visible = false; dialog.key('Tab'); expect(doc.activeElement).toBe(action);
   });
   it('opens accessibly, displays collection progress and prevents duplicate starts', async () => {
     let resolve!: (value: any) => void;
