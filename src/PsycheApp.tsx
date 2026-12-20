@@ -99,6 +99,7 @@ import StartupPrimer from "./components/ui/StartupPrimer.js"
 import PairBanner, { type PairBannerState } from "./components/ui/PairBanner.js"
 import TmuxHooksPromptDialog from "./components/dialogs/TmuxHooksPromptDialog.js"
 import { PaneEventService } from "./services/PaneEventService.js"
+import { ClientVisibleError } from "./services/bridge/clientErrors.js"
 import {
   buildProjectActionLayout,
   buildVisualNavigationRows,
@@ -118,20 +119,9 @@ import {
 } from "./utils/welcomePane.js"
 import { syncWelcomePaneVisibility } from "./utils/welcomePaneManager.js"
 import {
-  getPaneColorTheme,
   resolveProjectColorTheme,
 } from "./utils/paneColors.js"
-import {
-  flushPaneOptionCacheChanges,
-  getPaneTitlePrefixValue,
-  paneNeedsAnimatedTitlePrefix,
-  pruneDeadPaneOptionCacheEntries,
-  startPaneOptionSyncEffect,
-  type PaneOptionCacheChange,
-  PANE_TITLE_BUSY_FRAMES,
-  PANE_TITLE_SPINNER_INTERVAL_MS,
-} from "./utils/paneTitlePrefix.js"
-import { getPaneTmuxDisplayTitle } from "./utils/paneTitle.js"
+import { usePaneTitleCache, usePaneTitleSync } from "./hooks/usePaneTitleSync.js"
 import {
   hasCompletedStartupPrimer,
   writeStartupPrimerState,
@@ -194,10 +184,7 @@ const PsycheApp: React.FC<PsycheAppProps> = ({
   const [settings, setSettings] = useState(() => new SettingsManager(sessionProjectRoot).getSettings())
   const [showStartupPrimer, setShowStartupPrimer] = useState(false)
   const [inlineRename, setInlineRename] = useState<InlineRenameState | null>(null)
-  const paneTitlePrefixCacheRef = useRef(new Map<string, string>())
-  const paneTitleLabelCacheRef = useRef(new Map<string, string>())
-  const paneActiveBorderStyleCacheRef = useRef(new Map<string, string>())
-  const paneTitleSpinnerFrameRef = useRef(0)
+  const paneTitleCache = usePaneTitleCache()
 
   // Dialog state management
   const dialogState = useDialogState()
@@ -254,7 +241,10 @@ const PsycheApp: React.FC<PsycheAppProps> = ({
     shouldUseCompactSidePanel(layoutWidth)
   )
   const [sidePanelManualOverride, setSidePanelManualOverride] = useState(false)
-  const sidePanelWidth = getSidePanelWidth(sidePanelCollapsed)
+  // Temporarily give the pairing banner room on the four-column rail.
+  // Closing it restores the user's layout without changing their preference.
+  const [pairBanner, setPairBanner] = useState<PairBannerState | null>(null)
+  const sidePanelWidth = getSidePanelWidth(sidePanelCollapsed && !pairBanner)
   const toggleSidePanel = useCallback(() => {
     setSidePanelManualOverride(true)
     setSidePanelCollapsed((current) => {
@@ -288,9 +278,6 @@ const PsycheApp: React.FC<PsycheAppProps> = ({
   const [currentToast, setCurrentToast] = useState<any>(null)
   const [toastQueueLength, setToastQueueLength] = useState(0)
   const [toastQueuePosition, setToastQueuePosition] = useState<number | null>(null)
-
-  // Bridge daemon pair banner state
-  const [pairBanner, setPairBanner] = useState<PairBannerState | null>(null)
 
   // Tmux hooks prompt state
   const [showHooksPrompt, setShowHooksPrompt] = useState(false)
@@ -865,164 +852,7 @@ const PsycheApp: React.FC<PsycheAppProps> = ({
     visiblePaneCount,
   ])
 
-  useEffect(() => {
-    if (!process.env.TMUX) {
-      return
-    }
-
-    const tmuxService = TmuxService.getInstance()
-    const syncPaneTitlePrefixes = () => {
-      const cachedPrefixes = paneTitlePrefixCacheRef.current
-      const cachedLabels = paneTitleLabelCacheRef.current
-      const cachedActiveBorderStyles = paneActiveBorderStyleCacheRef.current
-      const activePaneIds = new Set(panes.map((pane) => pane.paneId))
-      const livePaneIds = new Set(activePaneIds)
-      if (controlPaneId) {
-        livePaneIds.add(controlPaneId)
-      }
-      const activeBorderStylePaneIds = livePaneIds
-
-      pruneDeadPaneOptionCacheEntries(cachedPrefixes, livePaneIds)
-      pruneDeadPaneOptionCacheEntries(cachedLabels, livePaneIds)
-      pruneDeadPaneOptionCacheEntries(cachedActiveBorderStyles, livePaneIds)
-
-      const paneOptionChanges: PaneOptionCacheChange[] = []
-
-      for (const paneId of Array.from(cachedPrefixes.keys())) {
-        if (!activePaneIds.has(paneId)) {
-          paneOptionChanges.push({
-            cache: cachedPrefixes,
-            mutation: {
-              paneId,
-              option: '@psyche_title_prefix',
-              unset: true,
-            },
-          })
-        }
-      }
-      for (const paneId of Array.from(cachedLabels.keys())) {
-        if (!activePaneIds.has(paneId)) {
-          paneOptionChanges.push({
-            cache: cachedLabels,
-            mutation: {
-              paneId,
-              option: '@psyche_title_label',
-              unset: true,
-            },
-          })
-        }
-      }
-      for (const paneId of Array.from(cachedActiveBorderStyles.keys())) {
-        if (!activeBorderStylePaneIds.has(paneId)) {
-          paneOptionChanges.push({
-            cache: cachedActiveBorderStyles,
-            mutation: {
-              paneId,
-              option: '@psyche_active_border_style',
-              unset: true,
-            },
-          })
-        }
-      }
-
-      for (const pane of panes) {
-        const paneThemeName = getPaneColorTheme(
-          pane,
-          sidebarProjects,
-          sessionProjectRoot
-        )
-        const prefixValue = getPaneTitlePrefixValue(
-          pane,
-          sidebarProjects,
-          sessionProjectRoot,
-          paneTitleSpinnerFrameRef.current
-        )
-        const labelValue = getPaneTmuxDisplayTitle(
-          pane,
-          sessionProjectRoot,
-          projectName
-        )
-        const activeBorderStyle = `fg=colour${getPsycheThemePalette(paneThemeName).activeBorder}`
-
-        paneOptionChanges.push({
-          cache: cachedPrefixes,
-          mutation: {
-            paneId: pane.paneId,
-            option: '@psyche_title_prefix',
-            value: prefixValue,
-          },
-        })
-
-        paneOptionChanges.push({
-          cache: cachedLabels,
-          mutation: {
-            paneId: pane.paneId,
-            option: '@psyche_title_label',
-            value: labelValue,
-          },
-        })
-
-        paneOptionChanges.push({
-          cache: cachedActiveBorderStyles,
-          mutation: {
-            paneId: pane.paneId,
-            option: '@psyche_active_border_style',
-            value: activeBorderStyle,
-          },
-        })
-
-        if (pane.paneId === activeBorderPaneId) {
-          tmuxService.setSessionOptionSync(
-            sessionName,
-            'pane-active-border-style',
-            activeBorderStyle
-          )
-        }
-      }
-
-      if (controlPaneId) {
-        paneOptionChanges.push({
-          cache: cachedActiveBorderStyles,
-          mutation: {
-            paneId: controlPaneId,
-            option: '@psyche_active_border_style',
-            value: controlPaneActiveBorderStyle,
-          },
-        })
-      }
-
-      const paneOptionsFlushed = flushPaneOptionCacheChanges(
-        paneOptionChanges,
-        (mutations) => tmuxService.updatePaneOptionsSync(mutations)
-      )
-
-      if (!focusedPane) {
-        tmuxService.setSessionOptionSync(
-          sessionName,
-          'pane-active-border-style',
-          controlPaneActiveBorderStyle
-        )
-      }
-
-      return paneOptionsFlushed
-    }
-
-    const hasAnimatedPrefix = panes.some(paneNeedsAnimatedTitlePrefix)
-    if (!hasAnimatedPrefix) {
-      paneTitleSpinnerFrameRef.current = 0
-    }
-
-    return startPaneOptionSyncEffect({
-      hasAnimatedPrefix,
-      sync: syncPaneTitlePrefixes,
-      advanceFrame: () => {
-        paneTitleSpinnerFrameRef.current = (
-          paneTitleSpinnerFrameRef.current + 1
-        ) % PANE_TITLE_BUSY_FRAMES.length
-      },
-      intervalMs: PANE_TITLE_SPINNER_INTERVAL_MS,
-    })
-  }, [
+  usePaneTitleSync(paneTitleCache, {
     panes,
     sidebarProjects,
     sessionProjectRoot,
@@ -1032,7 +862,7 @@ const PsycheApp: React.FC<PsycheAppProps> = ({
     controlPaneId,
     controlPaneActiveBorderStyle,
     focusedPane,
-  ])
+  })
 
   useEffect(() => {
     const maxIndex = Math.max(0, projectActionLayout.totalItems - 1)
@@ -1041,10 +871,7 @@ const PsycheApp: React.FC<PsycheAppProps> = ({
     }
   }, [projectActionLayout.totalItems, selectedIndex, setSelectedIndex])
 
-  // Navigation logic moved to hook
   const { getCardGridPosition, findCardInDirection } = useNavigation(navigationRows, groupStartRows)
-
-  // findCardInDirection provided by useNavigation
 
   const syncSelectedIndexToFocusedPane = React.useCallback(async (activePaneId?: string | null) => {
     try {
@@ -1344,7 +1171,7 @@ const PsycheApp: React.FC<PsycheAppProps> = ({
     if (!bridgeDaemon) return;
     bridgeDaemon.setRitualLauncher(async (projectId: string, ritualId: string, _params: Record<string, string>) => {
       const ritual = resolvePublishedRitual(projectId, ritualId);
-      if (!ritual) throw new Error(`ritual is not currently published: ${ritualId}`);
+      if (!ritual) throw new ClientVisibleError("ritual is not currently published");
       await openRitualRef.current(ritual, projectId);
     });
     return () => bridgeDaemon.setRitualLauncher(null);
@@ -1931,8 +1758,8 @@ const PsycheApp: React.FC<PsycheAppProps> = ({
     { isActive: showHooksPrompt }
   )
 
-  // Input handling - extracted to dedicated hook
   useInputHandling({
+    // Selection and busy state
     panes,
     selectedIndex,
     setSelectedIndex,
@@ -1945,6 +1772,8 @@ const PsycheApp: React.FC<PsycheAppProps> = ({
     isDevMode,
     quitConfirmMode,
     setQuitConfirmMode,
+
+    // Command dialogs
     showCommandPrompt,
     setShowCommandPrompt,
     commandInput,
@@ -1953,6 +1782,8 @@ const PsycheApp: React.FC<PsycheAppProps> = ({
     setShowFileCopyPrompt,
     currentCommandType,
     setCurrentCommandType,
+
+    // Settings and services
     projectSettings,
     saveSettings,
     settingsManager,
@@ -1962,6 +1793,8 @@ const PsycheApp: React.FC<PsycheAppProps> = ({
     controlPaneId,
     trackProjectActivity,
     setStatusMessage,
+
+    // Pane and worktree operations
     copyNonGitFiles,
     runCommandInternal,
     handlePaneCreationWithAgent,
@@ -1974,6 +1807,8 @@ const PsycheApp: React.FC<PsycheAppProps> = ({
     saveSidebarProjects,
     loadPanes,
     cleanExit,
+
+    // Project navigation and startup
     getAvailableAgentsForProject,
     panesFile,
     projectRoot: sessionProjectRoot,
@@ -1984,8 +1819,10 @@ const PsycheApp: React.FC<PsycheAppProps> = ({
     showStartupPrimer,
     inlineRename,
     setInlineRename,
+
+    // Pairing and side panel
     bridgeDaemon,
-    showPairBanner: (opts: { code: string; expiresAt: Date }) => setPairBanner(opts),
+    showPairBanner: setPairBanner,
     sidePanelCollapsed,
     sidePanelWidth,
     onToggleSidePanel: toggleSidePanel,
@@ -2062,6 +1899,18 @@ const PsycheApp: React.FC<PsycheAppProps> = ({
     <Box key={`theme-${selectedThemeName}-${themeRefreshNonce}`} flexDirection="column" height={terminalHeight}>
       {/* Main content area - height dynamically adjusts for status messages */}
       <Box flexDirection="column" height={contentHeight} overflow="hidden">
+        {pairBanner && (
+          <PairBanner
+            {...pairBanner}
+            onDismiss={() => {
+              setPairBanner(null);
+              if (bridgeDaemon) {
+                bridgeDaemon.pairingEvents?.close?.("manual");
+              }
+            }}
+          />
+        )}
+
         {sidePanelCollapsed ? (
           <SidePanelRail />
         ) : (
@@ -2085,19 +1934,6 @@ const PsycheApp: React.FC<PsycheAppProps> = ({
         )}
 
         <StartupPrimer show={showStartupPrimer} />
-
-        {pairBanner && (
-          <PairBanner
-            code={pairBanner.code}
-            expiresAt={pairBanner.expiresAt}
-            onDismiss={() => {
-              setPairBanner(null);
-              if (bridgeDaemon) {
-                bridgeDaemon.pairingEvents?.close?.("manual");
-              }
-            }}
-          />
-        )}
 
         {showCommandPrompt && (
           <CommandPromptDialog

@@ -1,3 +1,4 @@
+import { createDeferred as deferred } from './utils/deferred.js';
 import { describe, expect, it, vi } from 'vitest';
 import { readFile } from 'node:fs/promises';
 import {
@@ -160,16 +161,6 @@ function compileFunction<T extends (...args: never[]) => unknown>(
     ...Object.keys(dependencies),
     `"use strict"; return (${source});`,
   )(...Object.values(dependencies)) as T;
-}
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (reason?: unknown) => void;
-  const promise = new Promise<T>((nextResolve, nextReject) => {
-    resolve = nextResolve;
-    reject = nextReject;
-  });
-  return { promise, resolve, reject };
 }
 
 describe('agent control operator model', () => {

@@ -135,7 +135,7 @@ TestFlight, and public App Store distribution are unavailable. See the
 ## Contributing
 
 - [Contributing guide](../CONTRIBUTING.md)
-- [Repository map and change routing](REPOSITORY-MAP.md)
+- [Trace a user action from the UI to its implementation](REPOSITORY-MAP.md#follow-a-user-action)
 - [Community surfaces and health](COMMUNITY-HEALTH.md)
 - [Repository test guide](https://github.com/OpenCoven/psyche-build/blob/main/__tests__/README.md)
 

@@ -12,6 +12,7 @@ export {
 export {
   canFit,
   createLeaf,
+  dockRight,
   findLeafById,
   findLeafByThreadId,
   insertBelow,
@@ -21,7 +22,9 @@ export {
   moveLeaf,
   removeLeaf,
   resizeSplit,
-  retainThreads,
+  rightDock,
   spanLayout,
   splitOrientation,
+  stackLeaves,
 } from "./pane-tree.mjs";
+export * as browserNavigation from "./browser-navigation.mjs";

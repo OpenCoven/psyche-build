@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import { tokensPath, bridgeDir } from "./paths.js";
 import { randomBytes } from "node:crypto";
+import { BridgeStateError, readStateFile } from "./readStateFile.js";
 import { atomicWriteFile } from "../../utils/atomicWrite.js";
 
 export interface DeviceRecord {
@@ -16,19 +17,42 @@ interface TokensFile {
   devices: DeviceRecord[];
 }
 
+/**
+ * The device file is the list of credentials the bridge accepts. A file that
+ * is there but cannot be read as that list is an error, never an empty list:
+ * treating it as empty would let the next pairing rewrite it and revoke every
+ * device without anyone having asked.
+ */
+export const DEVICE_STORE_INVALID_MESSAGE =
+  "Invalid bridge device store: devices.json is not a device list and was left as it is. "
+  + "Restore it, or move it aside to start with no paired devices.";
+
+function isDeviceRecord(value: unknown): value is DeviceRecord {
+  if (typeof value !== "object" || value === null) return false;
+  const device = value as Partial<DeviceRecord>;
+  return typeof device.token === "string"
+    && typeof device.clientId === "string"
+    && typeof device.clientName === "string"
+    && typeof device.pairedAt === "string"
+    && typeof device.lastSeenAt === "string";
+}
+
 export class TokenStore {
-  private cache: TokensFile | null = null;
   private mutationQueue: Promise<void> = Promise.resolve();
 
   async load(): Promise<TokensFile> {
-    if (this.cache) return this.cache;
+    const contents = await readStateFile(tokensPath, "bridge device store");
+    if (contents === null) return { version: 1, devices: [] };
+
     try {
-      this.cache = JSON.parse(await fs.readFile(tokensPath, "utf8"));
-    } catch (err: any) {
-      if (err.code !== "ENOENT" && !(err instanceof SyntaxError)) throw err;
-      this.cache = { version: 1, devices: [] };
+      const file: Partial<TokensFile> = JSON.parse(contents);
+      if (file?.version === 1 && Array.isArray(file.devices) && file.devices.every(isDeviceRecord)) {
+        return file as TokensFile;
+      }
+    } catch {
+      // Parser diagnostics can include credential contents.
     }
-    return this.cache!;
+    throw new BridgeStateError(DEVICE_STORE_INVALID_MESSAGE);
   }
 
   async list(): Promise<DeviceRecord[]> {
@@ -87,10 +111,12 @@ export class TokenStore {
   }
 
   private async write(file: TokensFile) {
-    await fs.mkdir(bridgeDir, { recursive: true, mode: 0o700 });
-    // Synced temp-plus-rename: a full disk keeps the previous device list and
-    // removes the partial temporary file, which would otherwise hold tokens.
-    await atomicWriteFile(tokensPath, JSON.stringify(file, null, 2), { mode: 0o600 });
-    this.cache = file;
+    try {
+      await fs.mkdir(bridgeDir, { recursive: true, mode: 0o700 });
+      // Synced temp-plus-rename preserves the previous device list on failure.
+      await atomicWriteFile(tokensPath, JSON.stringify(file, null, 2), { mode: 0o600 });
+    } catch (error) {
+      throw new BridgeStateError("Could not write bridge device store", error);
+    }
   }
 }

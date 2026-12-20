@@ -734,20 +734,7 @@ export async function openProjectCovenSession(
         ),
       },
     );
-    if (settlement.quarantined) {
-      throw bridgeError(
-        bridgeErrorCode(error, 'coven_attach_failed'),
-        `${bridgeErrorMessage(error)}; ${
-          settlement.message || 'pane slug remains quarantined'
-        }`,
-      );
-    }
-    if (settlement.message) {
-      throw bridgeError(
-        bridgeErrorCode(error, 'coven_attach_failed'),
-        `${bridgeErrorMessage(error)}; ${settlement.message}`,
-      );
-    }
+    reportSlugSettlementFailure(error, 'coven_attach_failed', settlement);
     throw error;
   }
 }
@@ -1366,6 +1353,74 @@ async function preserveBridgeHookModifiedWorktree(
   }
 }
 
+// Only wrap a failure when there is additional recovery information.
+// Callers without a message rethrow their original error unchanged.
+function reportSlugSettlementFailure(
+  error: unknown,
+  fallback: string,
+  settlement: Awaited<ReturnType<typeof settlePaneSlugReservationAfterFailure>>,
+): void {
+  const message = settlement.message || (settlement.quarantined ? 'pane slug remains quarantined' : undefined);
+  if (message) {
+    throw bridgeError(bridgeErrorCode(error, fallback), `${bridgeErrorMessage(error)}; ${message}`);
+  }
+}
+
+function buildWorktreePaneRecord({
+  psychePaneId, paneSlug, title, request, paneId, tmuxServerIdentity,
+  projectRoot, effectiveWorktreePath, effectiveBranch, sharedIdentity, agent, now,
+}: {
+  psychePaneId: string;
+  paneSlug: string;
+  title: string;
+  request: BridgeSpawnRequest;
+  paneId: string;
+  tmuxServerIdentity: TmuxServerIdentity;
+  projectRoot: string;
+  effectiveWorktreePath: string;
+  effectiveBranch: string;
+  sharedIdentity?: VerifiedSharedWorktree;
+  agent?: AgentName;
+  now: string;
+}): RawConfigPane {
+  return {
+    id: psychePaneId,
+    slug: paneSlug,
+    title,
+    displayName: title,
+    prompt: request.prompt || '',
+    paneId,
+    tmuxServerIdentity,
+    projectRoot,
+    projectName: path.basename(projectRoot),
+    type: 'worktree',
+    worktreePath: effectiveWorktreePath,
+    branchName: effectiveBranch,
+    branch: effectiveBranch,
+    ...(sharedIdentity
+      ? {
+        worktreeIdentity: {
+          realpath: sharedIdentity.worktreePath,
+          branch: sharedIdentity.branch,
+          oid: sharedIdentity.oid,
+        },
+      }
+      : {}),
+    agent,
+    ...(request.permissionMode !== undefined
+      ? { permissionMode: request.permissionMode }
+      : {}),
+    agentStatus: agent ? 'working' : 'idle',
+    ...(request.requestId ? { launchRequestId: request.requestId } : {}),
+    lastUpdated: now,
+  };
+}
+
+/**
+ * Reconcile before allocating. New trees carry rollback ownership through
+ * persistence, while attachments keep their reuse reservation until finishSpawn
+ * returns. After persistence, launch errors become warnings on the durable pane.
+ */
 export async function spawnBridgePane(
   projectRoot: string,
   sessionName: string,
@@ -1540,20 +1595,7 @@ export async function spawnBridgePane(
           reason: bridgeErrorMessage(error),
         },
       );
-      if (slugSettlement.quarantined) {
-        throw bridgeError(
-          bridgeErrorCode(error, 'worktree_create_failed'),
-          `${bridgeErrorMessage(error)}; ${
-            slugSettlement.message || 'pane slug remains quarantined'
-          }`,
-        );
-      }
-      if (slugSettlement.message) {
-        throw bridgeError(
-          bridgeErrorCode(error, 'worktree_create_failed'),
-          `${bridgeErrorMessage(error)}; ${slugSettlement.message}`,
-        );
-      }
+      reportSlugSettlementFailure(error, 'worktree_create_failed', slugSettlement);
       throw error;
     }
     slug = allocated.slug;
@@ -1636,20 +1678,7 @@ export async function spawnBridgePane(
               ),
             },
           );
-          if (slugSettlement.quarantined) {
-            throw bridgeError(
-              bridgeErrorCode(error, 'bridge_spawn_failed'),
-              `${bridgeErrorMessage(error)}; ${
-                slugSettlement.message || 'pane slug remains quarantined'
-              }`,
-            );
-          }
-          if (slugSettlement.message) {
-            throw bridgeError(
-              bridgeErrorCode(error, 'bridge_spawn_failed'),
-              `${bridgeErrorMessage(error)}; ${slugSettlement.message}`,
-            );
-          }
+          reportSlugSettlementFailure(error, 'bridge_spawn_failed', slugSettlement);
         }
         throw error;
       } finally {
@@ -1734,6 +1763,8 @@ export async function spawnBridgePane(
   async function finishSpawn(
     paneWorktreePath: string,
   ): Promise<BridgeSpawnResult> {
+    // Recheck shared identity and persist under the same config transaction.
+    // A failed write may still need a recovery record if teardown is uncertain.
     const persistPane = () => transactProjectPaneConfig(
       scoped.projectRoot,
       async ({ config, persist }) => {
@@ -1783,37 +1814,11 @@ export async function spawnBridgePane(
           );
         }
         const now = new Date().toISOString();
-        const pane: RawConfigPane = {
-          id: psychePaneId,
-          slug: paneSlug,
-          title,
-          displayName: title,
-          prompt: request.prompt || '',
-          paneId,
-          tmuxServerIdentity,
-          projectRoot: scoped.projectRoot,
-          projectName: path.basename(scoped.projectRoot),
-          type: 'worktree',
-          worktreePath: effectiveWorktreePath,
-          branchName: effectiveBranch,
-          branch: effectiveBranch,
-          ...(sharedIdentity
-            ? {
-              worktreeIdentity: {
-                realpath: sharedIdentity.worktreePath,
-                branch: sharedIdentity.branch,
-                oid: sharedIdentity.oid,
-              },
-            }
-            : {}),
-          agent,
-          ...(request.permissionMode !== undefined
-            ? { permissionMode: request.permissionMode }
-            : {}),
-          agentStatus: agent ? 'working' : 'idle',
-          ...(request.requestId ? { launchRequestId: request.requestId } : {}),
-          lastUpdated: now,
-        };
+        const pane = buildWorktreePaneRecord({
+          psychePaneId, paneSlug, title, request, paneId, tmuxServerIdentity,
+          projectRoot: scoped.projectRoot, effectiveWorktreePath, effectiveBranch,
+          sharedIdentity, agent, now,
+        });
         config.projectName = config.projectName || path.basename(scoped.projectRoot);
         config.projectRoot = scoped.projectRoot;
         config.panes = [...freshPanes, pane];

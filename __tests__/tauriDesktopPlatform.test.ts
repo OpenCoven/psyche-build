@@ -535,7 +535,7 @@ describe('desktop Tauri layout', () => {
       'tauri-build validates macOSPrivateApi against this entry even though Tauri cfg-gates it off non-macOS targets.',
     );
     expect(cargoToml).toMatch(
-      /\[target\.'cfg\(target_os = "macos"\)'\.dependencies\][\s\S]*window-vibrancy = "0\.6"/,
+      /\[target\.'cfg\(target_os = "macos"\)'\.dependencies\][\s\S]*window-vibrancy = "0\.8"/,
     );
     expect(cargoToml.match(/window-vibrancy/g)).toHaveLength(1);
   });
@@ -684,7 +684,6 @@ describe('desktop Tauri layout', () => {
     const ptyStart = bracedItem(launchSource, 'fn pty_start_blocking');
     const ptyStartImplementation = bracedItem(launchSource, 'fn pty_start_blocking_with_launch');
     const spawnShellThread = bracedItem(mainSource, 'function spawnShellThread');
-    const spawnPsycheThread = bracedItem(mainSource, 'function spawnPsycheThread');
 
     expect(libSource).toMatch(/pub default_shell_args:\s*Vec<String>/);
     expect(appEnvironment).toMatch(
@@ -704,12 +703,6 @@ describe('desktop Tauri layout', () => {
     expect(spawnShellThread).toContain('command: state.env.default_shell');
     expect(spawnShellThread).toContain('args: state.env.default_shell_args');
     expect(spawnShellThread).not.toMatch(/\/bin\/zsh|\[\s*["']-l["']\s*\]/);
-
-    expect(spawnPsycheThread).toContain('command: state.env.node_path');
-    expect(spawnPsycheThread).toContain('args: [state.env.psyche_entry]');
-    expect(spawnPsycheThread).not.toMatch(
-      /default_shell|\/bin\/zsh|quoted|["']exec\s|["']-l["']|["']-c["']/,
-    );
   });
 
   it('uses the platform home contract instead of assuming HOME exists', () => {

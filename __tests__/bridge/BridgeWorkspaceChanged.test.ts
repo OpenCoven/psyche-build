@@ -287,12 +287,11 @@ describe("BridgeDaemon workspace change broadcasts", () => {
     try {
       expect(() => daemon.notifyWorkspaceChanged()).not.toThrow();
       await vi.waitFor(() => {
-        expect(logError).toHaveBeenCalledWith(
-          "bridge workspace change broadcast failed: workspace unavailable",
-          "BridgeDaemon",
-          undefined,
-          providerError,
-        );
+        // The class of the failure only: a provider's message and stack can
+        // hold private paths, and a paired device can set this off at will.
+        expect(logError.mock.calls).toEqual([
+          ["bridge workspace change broadcast failed (Error)", "bridge"],
+        ]);
       });
       await new Promise((resolve) => setImmediate(resolve));
       expect(unhandled).not.toHaveBeenCalled();

@@ -1,3 +1,4 @@
+import { createDeferred as deferred } from './utils/deferred.js';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -42,12 +43,6 @@ function compileFunction<T extends (...args: never[]) => unknown>(
   return Function(...names, `"use strict"; return (${source});`)(...values) as T;
 }
 
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((settle) => { resolve = settle; });
-  return { promise, resolve };
-}
-
 function compilePaneFocusDependencies(
   state: { threads: Array<{ id: string; projectId: string; worktreePath: string }> },
 ) {
@@ -86,17 +81,6 @@ function compilePaneFocusDependencies(
     functionSource(mainJs, 'canvasSurfaceById'),
     { findThread, findFilesPaneBySurfaceId },
   );
-  const findFocusSet = compileFunction<(id: string) => null>(
-    functionSource(mainJs, 'findFocusSet'),
-    { focusSets: [] },
-  );
-  const scopedPaneRoot = compileFunction<(layout: { root: unknown }) => unknown>(
-    functionSource(mainJs, 'scopedPaneRoot'),
-    { findFocusSet, canvasSurfaceById, PsychePanes },
-  );
-  const paneFocusEligible = compileFunction<
-    (layout: { root: unknown } | null, threadId: string) => boolean
-  >(functionSource(mainJs, 'paneFocusEligible'), { scopedPaneRoot, PsychePanes });
   const browserPaneLifecycle = compileFunction<
     (thread: object | null) => { tearingDown: boolean }
   >(functionSource(mainJs, 'browserPaneLifecycle'), {
@@ -107,15 +91,13 @@ function compilePaneFocusDependencies(
     { browserPaneLifecycle },
   );
   const paneSurfaceFocusEligible = compileFunction<
-    (layout: { root: unknown } | null, surface: object | null) => boolean
+    (surface: object | null) => boolean
   >(functionSource(mainJs, 'paneSurfaceFocusEligible'), {
     browserPaneIsClosing,
-    paneFocusEligible,
   });
   return {
     paneLayoutFor,
     paneLayoutForThread,
-    paneFocusEligible,
     paneSurfaceFocusEligible,
     PsychePanes,
   };

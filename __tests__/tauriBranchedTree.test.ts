@@ -193,20 +193,21 @@ function sessionTreeMotion(options: {
   ) as TreeMotion;
 }
 
-function branchGroup(key: string, expanded: boolean, rows: FakeElement[] = []) {
-  const group = new FakeElement('session-branch', {
-    'data-tree-item': 'branch',
+function projectGroup(key: string, expanded: boolean, rows: FakeElement[] = []) {
+  const group = new FakeElement('session-project', {
+    'data-tree-item': 'project',
     'data-tree-key': key,
     'aria-expanded': expanded ? 'true' : 'false',
     role: 'treeitem',
     tabindex: '-1',
   });
-  group.appendChild(new FakeElement('session-branch-head'));
+  group.appendChild(new FakeElement('session-project-head'));
   if (expanded) {
-    const children = new FakeElement('session-branch-children', { role: 'group' });
-    const category = new FakeElement('session-category', { 'data-virtual-row-start': '0' });
-    rows.forEach((row) => category.appendChild(row));
-    children.appendChild(category);
+    const children = new FakeElement('session-project-children', {
+      role: 'group',
+      'data-virtual-row-start': '0',
+    });
+    rows.forEach((row) => children.appendChild(row));
     group.appendChild(children);
   }
   return group;
@@ -232,27 +233,27 @@ function render(list: FakeElement, ...groups: FakeElement[]) {
 
 describe('branched sidebar tree', () => {
   it('draws trunks, curved branches and an accent reach in the Coven palette', () => {
-    const trunk = ruleBlock('.session-list .session-branch-children') ?? '';
+    const trunk = ruleBlock('.session-list .session-project-children') ?? '';
     expect(trunk).toMatch(/background-image:\s*linear-gradient\(var\(--tree-line\), var\(--tree-line\)\)/);
     expect(trunk).toMatch(/background-size:\s*1px calc\(100% - var\(--session-row-h\) \/ 2 - var\(--tree-r\)\)/);
-    const elbow = ruleBlock('.session-list .session-branch-children .session-row-wrap::before') ?? '';
+    const elbow = ruleBlock('.session-list .session-row-wrap::before') ?? '';
     expect(elbow).toMatch(/border-bottom-left-radius:\s*var\(--tree-r\)/);
     expect(elbow).toMatch(/border-left-width:\s*1px/);
     expect(elbow).toMatch(/border-bottom-width:\s*1px/);
-    const reach = ruleBlock('.session-list .session-branch-children.has-reach::after') ?? '';
+    const reach = ruleBlock('.session-list .session-project-children.has-reach::after') ?? '';
     expect(reach).toMatch(/height:\s*max\(0px, calc\(var\(--tree-reach\) - var\(--tree-r\)\)\)/);
     expect(reach).toMatch(/background:\s*var\(--tree-reach-color\)/);
     expect(reach).toMatch(/transform-origin:\s*top/);
-    expect(ruleBlock('.session-list .session-branch-children.is-drawing::after'))
+    expect(ruleBlock('.session-list .session-project-children.is-drawing::after'))
       .toMatch(/animation:\s*tree-draw-down var\(--tree-draw-ms\) var\(--tree-ease\) both/);
-    expect(ruleBlock('.session-list .session-branch-children .session-row-wrap.is-reach-end::before'))
+    expect(ruleBlock('.session-list .session-row-wrap.is-reach-end::before'))
       .toMatch(/border-color:\s*var\(--tree-reach-color\)/);
     expect(styles).toMatch(/--tree-line:\s*rgba\(var\(--rgb-ink\), 0\.13\)/);
     expect(styles).toMatch(/--tree-reach-color:\s*var\(--accent\)/);
     expect(styles).toMatch(/--tree-ink:\s*color-mix\(in srgb, var\(--text\) 58%, transparent\)/);
     expect(ruleBlock('.session-list .session-row.active .session-title'))
       .toMatch(/color:\s*var\(--porcelain\)/);
-    expect(ruleBlock('.session-list .session-branch-children .session-row.active::before'))
+    expect(ruleBlock('.session-list .session-row.active::before'))
       .toMatch(/content:\s*none/);
   });
 
@@ -276,7 +277,7 @@ describe('branched sidebar tree', () => {
       '.session-list .is-folding > .tree-ghost,',
       '.session-list .is-tree-shifting,',
       '.session-list .session-project.is-marker-gliding::before,',
-      '.session-list .session-branch-children.is-drawing::after,',
+      '.session-list .session-project-children.is-drawing::after,',
       '.file-tree.is-drawing .tree-reach,',
       '.file-tree .file-row.is-unfolding,',
     ]) expect(reduced).toContain(selector);
@@ -301,15 +302,15 @@ describe('branched sidebar tree', () => {
       const list = new FakeElement('session-list');
       const state = { activeProjectId: 'p1' };
       const motion = sessionTreeMotion({ list, state });
-      render(list, branchGroup('b1', true, [sessionRow('s1'), sessionRow('s2')]), branchGroup('b2', true));
+      render(list, projectGroup('b1', true, [sessionRow('s1'), sessionRow('s2')]), projectGroup('b2', true));
       motion.settle(motion.capture());
       const oldChildren = list.children[0].children[1];
       oldChildren.offsetHeight = 88;
 
       const prior = motion.capture();
-      const folded = branchGroup('b1', false);
+      const folded = projectGroup('b1', false);
       folded.children[0].offsetHeight = 28;
-      const below = branchGroup('b2', true);
+      const below = projectGroup('b2', true);
       render(list, folded, below);
       motion.settle(prior);
 
@@ -345,13 +346,13 @@ describe('branched sidebar tree', () => {
     try {
       const list = new FakeElement('session-list');
       const motion = sessionTreeMotion({ list, state: { activeProjectId: 'p1' } });
-      render(list, branchGroup('b1', false), branchGroup('b2', false));
+      render(list, projectGroup('b1', false), projectGroup('b2', false));
       motion.settle(motion.capture());
 
       const prior = motion.capture();
-      const opened = branchGroup('b1', true, [sessionRow('s1')]);
+      const opened = projectGroup('b1', true, [sessionRow('s1')]);
       opened.children[1].offsetHeight = 44;
-      const below = branchGroup('b2', false);
+      const below = projectGroup('b2', false);
       render(list, opened, below);
       motion.settle(prior);
       expect(opened.classes.has('is-unfolding')).toBe(true);
@@ -368,11 +369,11 @@ describe('branched sidebar tree', () => {
   it('does not animate bulk expansion, first renders or reduced motion', () => {
     const list = new FakeElement('session-list');
     const motion = sessionTreeMotion({ list, state: { activeProjectId: 'p1' } });
-    render(list, branchGroup('b1', false), branchGroup('b2', false));
+    render(list, projectGroup('b1', false), projectGroup('b2', false));
     motion.settle(motion.capture());
     const prior = motion.capture();
-    const first = branchGroup('b1', true);
-    const second = branchGroup('b2', true);
+    const first = projectGroup('b1', true);
+    const second = projectGroup('b2', true);
     render(list, first, second);
     motion.settle(prior);
     expect(first.classes.has('is-unfolding')).toBe(false);
@@ -380,7 +381,7 @@ describe('branched sidebar tree', () => {
 
     const fresh = new FakeElement('session-list');
     const freshMotion = sessionTreeMotion({ list: fresh, state: { activeProjectId: 'p1' } });
-    const newcomer = branchGroup('b9', true);
+    const newcomer = projectGroup('b9', true);
     const freshPrior = freshMotion.capture();
     render(fresh, newcomer);
     freshMotion.settle(freshPrior);
@@ -392,10 +393,10 @@ describe('branched sidebar tree', () => {
       state: { activeProjectId: 'p1' },
       reducedMotion: true,
     });
-    render(still, branchGroup('b1', false));
+    render(still, projectGroup('b1', false));
     stillMotion.settle(stillMotion.capture());
     const stillPrior = stillMotion.capture();
-    const quiet = branchGroup('b1', true, [sessionRow('s1', true)]);
+    const quiet = projectGroup('b1', true, [sessionRow('s1', true)]);
     render(still, quiet);
     stillMotion.settle(stillPrior);
     expect(quiet.classes.has('is-unfolding')).toBe(false);
@@ -408,7 +409,7 @@ describe('branched sidebar tree', () => {
     const motion = sessionTreeMotion({ list, state: { activeProjectId: 'p1' } });
     function build(activeKey: string) {
       const rows = ['s1', 's2', 's3'].map((key) => sessionRow(key, key === activeKey));
-      const group = branchGroup('b1', true, rows);
+      const group = projectGroup('b1', true, rows);
       const trunk = group.children[1];
       trunk.top = 100;
       rows.forEach((wrap, index) => {

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
+import { exactKeys, object } from './acceptance-fields.mjs';
 
 import { normalizeOperatorArchitecture } from './validate-operator-acceptance.mjs';
 
@@ -108,25 +109,6 @@ const PERSONAL_PATH = /(?:\/Users\/|\/home\/|\/var\/folders\/|~\/|[A-Za-z]:\\)/;
 const MAX_TEXT = 280;
 // A person is named by GitHub login only, so a name field cannot carry prose.
 const GITHUB_LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$/;
-
-function object(value) {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
-function exactKeys(value, keys, path, errors) {
-  if (!object(value)) {
-    errors.push(`${path} must be an object`);
-    return false;
-  }
-  const allowed = new Set(keys);
-  for (const key of Object.keys(value)) {
-    if (!allowed.has(key)) errors.push(`${path} contains unsupported field ${key}`);
-  }
-  for (const key of keys) {
-    if (!(key in value)) errors.push(`${path} is missing ${key}`);
-  }
-  return true;
-}
 
 function filled(value) {
   return typeof value === 'string' && value.trim().length > 0;

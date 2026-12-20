@@ -1,6 +1,6 @@
 import type { PaneSpawnResult, StreamId } from '../../daemon/protocol.js';
 import { PaneAction, type ActionResult, type RemoteActionResponse } from '../../actions/types.js';
-import { RemoteActionSessions } from '../../actions/remoteActionSessions.js';
+import { RemoteActionSessionError, RemoteActionSessions } from '../../actions/remoteActionSessions.js';
 import { decodeBase64Payload } from '../../utils/base64.js';
 import type { BrowserFileRecord, BrowserSnapshot } from '../../utils/fileBrowser.js';
 import {
@@ -527,9 +527,11 @@ export class MobileControlGateway {
     try {
       return await operation();
     } catch (error) {
-      const code = actionErrorCode(error);
-      if (code) {
-        throw new MobileControlGatewayError(code, (error as Error).message, requestId);
+      // Only the session store's own refusals are passed on: their wording is
+      // fixed there. An action callback that throws an error which merely
+      // carries one of these codes is a host failure like any other.
+      if (error instanceof RemoteActionSessionError && isActionSessionCode(error.code)) {
+        throw new MobileControlGatewayError(error.code, error.message, requestId);
       }
       throw error;
     }
@@ -594,15 +596,13 @@ function requireActionResponse(value: unknown, requestId: string): RemoteActionR
   }
 }
 
-function actionErrorCode(error: unknown): string | undefined {
-  if (!error || typeof error !== 'object') return undefined;
-  const code = (error as { code?: unknown }).code;
-  return typeof code === 'string' && [
+function isActionSessionCode(code: string): boolean {
+  return [
     'action_session_limit',
     'action_session_not_found',
     'invalid_action_state',
     'invalid_action_response',
-  ].includes(code) ? code : undefined;
+  ].includes(code);
 }
 
 function optionalSequence(value: unknown, requestId: string): number | undefined {

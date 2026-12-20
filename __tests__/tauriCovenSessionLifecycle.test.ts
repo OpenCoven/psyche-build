@@ -120,19 +120,7 @@ function compileProjectFocusDependencies(dependencies: Record<string, unknown>) 
     findThread,
     findFilesPaneBySurfaceId,
   });
-  const findFocusSet = compileIsolatedFunction(functionSource(mainJs, 'findFocusSet'), {
-    focusSets: [],
-  });
-  const scopedPaneRoot = compileIsolatedFunction(functionSource(mainJs, 'scopedPaneRoot'), {
-    findFocusSet,
-    canvasSurfaceById,
-    PsychePanes,
-  });
-  const paneFocusEligible = compileIsolatedFunction(functionSource(mainJs, 'paneFocusEligible'), {
-    scopedPaneRoot,
-    PsychePanes,
-  });
-  return { paneLayoutFor, paneFocusEligible, scopedPaneRoot, PsychePanes };
+  return { paneLayoutFor, PsychePanes };
 }
 
 function compileOpenCovenSession<T extends (...args: never[]) => unknown>(

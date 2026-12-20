@@ -1,3 +1,4 @@
+import { createDeferred as deferred } from './utils/deferred.js';
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -98,16 +99,6 @@ function compileCloseThreadPaneDependencies(
   const paneLayoutForThread = compileExtractedFunction<
     (surface: Record<string, unknown> | null) => Record<string, unknown> | null
   >('paneLayoutForThread', { paneLayoutFor });
-  const findFocusSet = compileExtractedFunction<(id: string) => null>(
-    'findFocusSet',
-    { focusSets: [] },
-  );
-  const scopedPaneRoot = compileExtractedFunction<
-    (layout: Record<string, unknown>) => unknown
-  >('scopedPaneRoot', { findFocusSet, canvasSurfaceById, PsychePanes });
-  const paneFocusEligible = compileExtractedFunction<
-    (layout: Record<string, unknown> | null, threadId: string) => boolean
-  >('paneFocusEligible', { scopedPaneRoot, PsychePanes });
   const browserPaneLifecycle = compileExtractedFunction<
     (thread: object | null) => { tearingDown: boolean }
   >('browserPaneLifecycle', { browserPaneLifecycleStates: new WeakMap() });
@@ -116,8 +107,8 @@ function compileCloseThreadPaneDependencies(
     { browserPaneLifecycle },
   );
   const paneSurfaceFocusEligible = compileExtractedFunction<
-    (layout: Record<string, unknown> | null, surface: Record<string, unknown> | null) => boolean
-  >('paneSurfaceFocusEligible', { browserPaneIsClosing, paneFocusEligible });
+    (surface: Record<string, unknown> | null) => boolean
+  >('paneSurfaceFocusEligible', { browserPaneIsClosing });
   const resolvePaneFocusSuccessor = compileExtractedFunction<
     (
       layout: Record<string, unknown> | null,
@@ -127,7 +118,6 @@ function compileCloseThreadPaneDependencies(
   >('resolvePaneFocusSuccessor', {
     canvasSurfaceById,
     paneSurfaceFocusEligible,
-    scopedPaneRoot,
     PsychePanes,
   });
   return {
@@ -136,16 +126,6 @@ function compileCloseThreadPaneDependencies(
     paneSurfaceFocusEligible,
     resolvePaneFocusSuccessor,
   };
-}
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (reason?: unknown) => void;
-  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
-    resolve = resolvePromise;
-    reject = rejectPromise;
-  });
-  return { promise, resolve, reject };
 }
 
 describe('Tauri workspace panels', () => {
@@ -286,13 +266,13 @@ describe('Tauri workspace panels', () => {
       expect(indexHtml).toContain('id="browser-surface-staging"');
       expect(mainJs).toMatch(/function createBrowserPane\(/);
       expect(mainJs).toMatch(/kind:\s*"web"/);
-      expect(mainJs).toMatch(/preparePanePlacement\(id, project\.id, worktreePath\)/);
+      expect(mainJs).toMatch(/prepareBrowserPanePlacement\(id, project\.id, worktreePath\)/);
       expect(mainJs).toMatch(/function closeBrowserPane\(/);
     });
 
     it('reveals the canvas before measuring a new Web pane placement', () => {
       expect(mainJs).toMatch(
-        /async function createBrowserPane\(project\)[\s\S]*await showTerminalView\(\)[\s\S]*preparePanePlacement\(id, project\.id, worktreePath\)/
+        /async function createBrowserPane\(project\)[\s\S]*await showTerminalView\(\)[\s\S]*prepareBrowserPanePlacement\(id, project\.id, worktreePath\)/
       );
     });
 
@@ -466,7 +446,7 @@ describe('Tauri workspace panels', () => {
       );
       expect(sidebarModel).toMatch(/const TOOL_KINDS = \['git', 'web'\];/);
       expect(sidebarModel).toMatch(
-        /buildCategory\('Tools', '◍', toolRows, normalizedQuery\)/,
+        /row\.type === 'agents' && isToolRow\(row\)/,
       );
       expect(sidebarModel).toMatch(
         /row\.type === 'agents' && !isToolRow\(row\)/,
@@ -483,13 +463,10 @@ describe('Tauri workspace panels', () => {
          return (${functionSource('localSessionContextActions')});`,
       )() as (
         thread: Record<string, unknown>,
-        memberships: unknown[],
         callbacks: Record<string, () => void>,
       ) => Array<{ label: string }>;
       const callbacks = {
         focus: () => undefined,
-        showSet: () => undefined,
-        removeSet: () => undefined,
         rename: () => undefined,
         duplicate: () => undefined,
         interrupt: () => undefined,
@@ -499,14 +476,12 @@ describe('Tauri workspace panels', () => {
 
       expect(actionsFor(
         { kind: 'git', name: 'Git', status: 'running' },
-        [{ name: 'Focus set' }],
         callbacks,
       ).map((action) => action.label)).toEqual([
         'Focus', 'Hide', 'Close Git pane',
       ]);
       expect(actionsFor(
         { kind: 'web', name: 'Web', status: 'running' },
-        [],
         callbacks,
       ).map((action) => action.label)).toEqual([
         'Focus', 'Hide', 'Close Web pane',
@@ -518,7 +493,6 @@ describe('Tauri workspace panels', () => {
           status: 'failed',
           launch: { launchKind: 'coven-recovery' },
         },
-        [],
         callbacks,
       ).map((action) => action.label)).toEqual([
         'Focus', 'Rename…', 'Hide', 'Resolve inspected Coven recovery for Codex CLI',
@@ -1021,53 +995,19 @@ describe('Tauri workspace panels', () => {
       ]);
     });
 
-    it('reveals an existing Git pane excluded by the current focus set', () => {
+    it('leaves the layout alone but clears another pane\'s maximize state before focusing Git', () => {
       const layout = {
         root: {
           type: 'split', id: 'split', orientation: 'column', ratio: 0.5,
           first: { type: 'leaf', id: 'git-leaf', threadId: 'git' },
           second: { type: 'leaf', id: 'other-leaf', threadId: 'other' },
         },
-        focusedLeafId: 'other-leaf', activeSetId: 'other-set',
-        spanRoot: { stale: true }, spanSignature: 'stale', maximizedLeafId: null,
-      };
-      const revealGitPane = Function(
-        'paneLayoutForThread', 'PsychePanes', 'seedSets',
-        `"use strict";
-         var focusSets = seedSets;
-         var findFocusSet = ${functionSource('findFocusSet')};
-         return (${functionSource('revealGitPane')});`,
-      )(
-        () => layout,
-        {
-          findLeafByThreadId(root: typeof layout.root, threadId: string) {
-            return threadId === 'git' ? root.first : root.second;
-          },
-        },
-        [{ id: 'other-set', threadIds: ['other'] }],
-      ) as (thread: { id: string }) => boolean;
-
-      expect(revealGitPane({ id: 'git' })).toBe(true);
-      expect(layout.activeSetId).toBeNull();
-      expect(layout.spanRoot).toBeNull();
-      expect(layout.spanSignature).toBeNull();
-    });
-
-    it('leaves compatible scope intact but clears another pane\'s maximize state before focusing Git', () => {
-      const layout = {
-        root: {
-          type: 'split', id: 'split', orientation: 'column', ratio: 0.5,
-          first: { type: 'leaf', id: 'git-leaf', threadId: 'git' },
-          second: { type: 'leaf', id: 'other-leaf', threadId: 'other' },
-        },
-        focusedLeafId: 'other-leaf', activeSetId: 'shared-set',
+        focusedLeafId: 'other-leaf',
         spanRoot: { keep: true }, spanSignature: 'keep', maximizedLeafId: 'other-leaf',
       };
       const revealGitPane = Function(
-        'paneLayoutForThread', 'PsychePanes', 'seedSets',
+        'paneLayoutForThread', 'PsychePanes',
         `"use strict";
-         var focusSets = seedSets;
-         var findFocusSet = ${functionSource('findFocusSet')};
          return (${functionSource('revealGitPane')});`,
       )(
         () => layout,
@@ -1076,11 +1016,9 @@ describe('Tauri workspace panels', () => {
             return threadId === 'git' ? root.first : root.second;
           },
         },
-        [{ id: 'shared-set', threadIds: ['git', 'other'] }],
       ) as (thread: { id: string }) => boolean;
 
       expect(revealGitPane({ id: 'git' })).toBe(true);
-      expect(layout.activeSetId).toBe('shared-set');
       expect(layout.spanRoot).toEqual({ keep: true });
       expect(layout.spanSignature).toBe('keep');
       expect(layout.maximizedLeafId).toBeNull();
@@ -1356,7 +1294,7 @@ describe('Tauri workspace panels', () => {
       'findThread', 'canvasSurfaceById', 'paneLayoutForThread', 'paneSurfaceFocusEligible',
       'resolvePaneFocusSuccessor', 'PsychePanes',
       'markActiveSurface', 'stageGitSurface', 'suspendGitRequests', 'clearTimeout',
-      'noteStatusActivity', 'pendingDataBuffers', 'forgetThreadInSets',
+      'noteStatusActivity', 'pendingDataBuffers',
       'detachThreadPane', 'stopThreadPty', 'state',
       'retainFileFocusAfterThreadRemoval', 'renderPaneWorkspace',
       'setProjectStatus', 'findProject', 'focusThread', 'refreshSidebar', 'refreshTabs',
@@ -1375,7 +1313,6 @@ describe('Tauri workspace panels', () => {
       () => undefined,
       () => undefined,
       new Map(),
-      () => undefined,
       () => { calls.push('detach'); return null; },
       () => { calls.push('stop'); return Promise.resolve(true); },
       state,
@@ -1399,7 +1336,7 @@ describe('Tauri workspace panels', () => {
     const syncThreadPaneMetadata = Function(
       'applyPaneStatus', 'syncPaneBranchStatusChrome', 'syncPaneFooter',
       'paneLayoutForThread', 'PsychePanes', 'syncPaneSpanControl', 'syncPaneMaxControl',
-      'sessionCloseLabel',
+      'sessionCloseLabel', 'PsycheSessions',
       `"use strict"; return (${functionSource('syncThreadPaneMetadata')});`,
     )(
       () => '',
@@ -1410,13 +1347,14 @@ describe('Tauri workspace panels', () => {
       () => undefined,
       () => undefined,
       (value: typeof thread) => value.kind === 'git' ? 'Close Git pane' : `Stop and close ${value.name}`,
+      { agentMark: () => null },
     ) as (value: typeof thread) => void;
     syncThreadPaneMetadata(thread);
     expect(thread.paneClose.title).toBe('Close Git pane');
     expect(attributes.get('aria-label')).toBe('Close Git pane');
 
     expect(functionSource('closeToolPane')).toContain('closeThread(thread.id)');
-    expect(functionSource('renderSessionList')).toContain('requestThreadClose(thread)');
+    expect(functionSource('wireLocalRow')).toContain('requestThreadClose(thread)');
     expect(functionSource('requestThreadClose')).toContain('closeThread(thread.id)');
     expect(mainJs).toMatch(
       /cmd: "\/close"[\s\S]{0,180}requestThreadClose\(findThread\(state\.activeThreadId\)\)/,
