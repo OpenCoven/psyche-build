@@ -939,7 +939,11 @@ export function routePtyBatch(batch: PtyDataBatch): boolean {
   const disposition = nativeBatchDisposition(state, batch);
   if (disposition === 'stale' || nativeGeneration === undefined) return false;
   const bytes = decodePtyBatchBytes(batch);
-  if (!bytes) return false;
+  if (!bytes) {
+    // Without this batch the pane can take no later one, so say why it stopped.
+    console.warn(`terminal output batch ${batch.sequence} for ${batch.threadId} could not be decoded`);
+    return false;
+  }
 
   if (disposition === 'pending') {
     const quarantined = quarantinePendingStartBatch(
