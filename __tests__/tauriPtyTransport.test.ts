@@ -459,9 +459,9 @@ describe('typed frontend PTY batch consumer', () => {
     try {
       expect(routePtyBatch(legacy)).toBe(false);
       expect(routePtyBatch(batch('thread-a', 1, [1], { bytesBase64: 'not base64!' }))).toBe(false);
-      // The pane stops here, so the refusal is reported, and without the output itself.
-      expect(warn).toHaveBeenCalledTimes(2);
-      expect(warn).toHaveBeenLastCalledWith('terminal output batch 1 for thread-a could not be decoded');
+      // The pane stops here, so each refusal is reported, and without the output itself.
+      const report = ['terminal output batch 1 for thread-a could not be decoded'];
+      expect(warn.mock.calls).toEqual([report, report]);
     } finally {
       warn.mockRestore();
     }
@@ -473,18 +473,27 @@ describe('typed frontend PTY batch consumer', () => {
     expect(Array.from(writes[0].bytes)).toEqual([1, 2]);
   });
 
-  test('accepts an empty batch and moves on to the next sequence', () => {
+  test('writes and acknowledges an empty batch, then takes the next sequence', async () => {
+    const lengths: number[] = [];
+    const invoke = vi.fn(async (_command: string, _args: Record<string, unknown>) => undefined);
     runtimeThreadIds.add('thread-a');
     createPtyClient({
       threadId: 'thread-a',
-      invoke: vi.fn(async () => undefined),
-      write(_bytes, callback) {
+      invoke,
+      write(bytes, callback) {
+        lengths.push(bytes.length);
         callback();
       },
     });
 
     expect(routePtyBatch(batch('thread-a', 1, []))).toBe(true);
     expect(routePtyBatch(batch('thread-a', 2, [65]))).toBe(true);
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(2));
+    expect(lengths).toEqual([0, 1]);
+    expect(invoke.mock.calls.map(([command, args]) => [command, args.sequence])).toEqual([
+      ['pty_ack', 1],
+      ['pty_ack', 2],
+    ]);
   });
 
   test('keeps the number-array copy out of the frontend batch path', () => {

@@ -3653,7 +3653,7 @@
 
   listen("pty:data-batch", function (event) {
     var payload = event.payload || {};
-    if (!payload.threadId || typeof payload.bytesBase64 !== "string") return;
+    if (!payload.threadId) return;
     var thread = findThread(payload.threadId);
     if (!isLiveThread(thread)) return;
     if (!thread.terminalController || !thread.terminalController.receive(payload)) return;
