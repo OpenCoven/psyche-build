@@ -14968,6 +14968,15 @@
     return activeProject() ? createTerminalPane() : openAddProject();
   }
 
+  // Nothing in the app works without a project, so a start with none opens
+  // Add a project. A workspace that did not restore is left as it is: its
+  // projects may still be on disk, and its notice says what to do.
+  function openAddProjectWhenEmpty() {
+    if (state.projects.length || state.workspaceNotRestored) return false;
+    openAddProject();
+    return true;
+  }
+
   function isTextEntryTarget(target) {
     var tag = String(target && target.tagName || "").toLowerCase();
     return tag === "input" || tag === "textarea" || tag === "select" ||
@@ -17617,6 +17626,7 @@
     paneMetricsPollTimer = setInterval(refreshVisiblePaneMetrics, 15000);
     refreshVisiblePaneMetrics();
     if (typeof refreshStatusController === "function") refreshStatusController();
+    openAddProjectWhenEmpty();
   }
 
   function handleBootFailure(error) {

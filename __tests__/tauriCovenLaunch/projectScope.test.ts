@@ -450,6 +450,9 @@ describe('Tauri Coven launch project scope', () => {
         },
         refreshVisiblePaneMetrics: () => { calls.push('refreshVisiblePaneMetrics'); },
         refreshStatusController: null,
+        openAddProjectWhenEmpty: compileFunction<() => boolean>(functionSource('openAddProjectWhenEmpty'), {
+          state, openAddProject: () => { calls.push('openAddProject'); },
+        }),
         flushDeferredStatusMessages: () => undefined,
         ensureProjectCoven: async () => {
           ensureProjectCovenCalls += 1;
@@ -597,6 +600,9 @@ describe('Tauri Coven launch project scope', () => {
         },
         refreshVisiblePaneMetrics: () => { calls.push('refreshVisiblePaneMetrics'); },
         refreshStatusController: null,
+        openAddProjectWhenEmpty: compileFunction<() => boolean>(functionSource('openAddProjectWhenEmpty'), {
+          state, openAddProject: () => { calls.push('openAddProject'); },
+        }),
         flushDeferredStatusMessages: () => undefined,
         ensureProjectCoven: async () => {
           ensureProjectCovenCalls += 1;
@@ -623,6 +629,7 @@ describe('Tauri Coven launch project scope', () => {
       'startCovenPolling',
       'setInterval:15000',
       'refreshVisiblePaneMetrics',
+      'openAddProject',
     ]);
     expect(functionSource('boot')).not.toContain('addProject(bootRoot)');
   });
@@ -636,6 +643,7 @@ describe('Tauri Coven launch project scope', () => {
     const storage = new Map([['legacy-workspace', legacy]]);
     const statuses: Array<[string, string]> = [];
     const commands: string[] = [];
+    let addProjectOffers = 0;
     const legacyWorkspaceMigration = { projectsPreserved: false };
     const state = {
       env: {},
@@ -712,6 +720,9 @@ describe('Tauri Coven launch project scope', () => {
         setInterval: () => 1,
         refreshVisiblePaneMetrics: () => undefined,
         refreshStatusController: null,
+        openAddProjectWhenEmpty: compileFunction<() => boolean>(functionSource('openAddProjectWhenEmpty'), {
+          state, openAddProject: () => { addProjectOffers += 1; },
+        }),
         flushDeferredStatusMessages: () => undefined,
       },
     );
@@ -722,6 +733,8 @@ describe('Tauri Coven launch project scope', () => {
     expect(state.activeProjectId).toBeNull();
     expect(storage.get('legacy-workspace')).toBe(legacy);
     expect(commands).toEqual(['workspace_load', 'native_project_reconcile']);
+    // The status points at the folder picker, which Add a project opens.
+    expect(addProjectOffers).toBe(1);
     expect(statuses.at(-1)).toEqual([
       'Legacy projects were preserved but cannot be opened automatically; reopen them with the folder picker.',
       'warn',
