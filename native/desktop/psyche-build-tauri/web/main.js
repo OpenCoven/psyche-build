@@ -74,7 +74,8 @@
   }
   if (!window.PsycheRuntime ||
       typeof window.PsycheRuntime.createTerminalPaneController !== "function" ||
-      typeof window.PsycheRuntime.FrameScheduler !== "function") {
+      typeof window.PsycheRuntime.FrameScheduler !== "function" ||
+      typeof window.PsycheRuntime.decodePtyBatchBytes !== "function") {
     showBootError("PTY runtime bundle missing. Run `pnpm --dir native/desktop/psyche-build-tauri build:web`.");
     return;
   }
@@ -3652,13 +3653,14 @@
 
   listen("pty:data-batch", function (event) {
     var payload = event.payload || {};
-    if (!payload.threadId || !payload.bytes) return;
+    if (!payload.threadId) return;
     var thread = findThread(payload.threadId);
     if (!isLiveThread(thread)) return;
     if (!thread.terminalController || !thread.terminalController.receive(payload)) return;
-    var bytes = new Uint8Array(payload.bytes);
     thread.lastOutputAt = Date.now();
-    if (typeof noteStatusPtyData === "function") noteStatusPtyData(payload.threadId, bytes);
+    // The client decoded this batch when it accepted it; this reuses those bytes.
+    var bytes = ptyRuntime.decodePtyBatchBytes(payload);
+    if (bytes && typeof noteStatusPtyData === "function") noteStatusPtyData(payload.threadId, bytes);
     scheduleSessionActivity();
     schedulePaneMetricsRefresh(thread, 1200);
   }).catch(function () {});

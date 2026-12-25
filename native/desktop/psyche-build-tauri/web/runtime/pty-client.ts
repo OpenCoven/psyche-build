@@ -2,7 +2,8 @@ export interface PtyDataBatch {
   threadId: string;
   generation?: number;
   sequence: number;
-  bytes: number[];
+  /** The output, as standard padded base64; `serialize_base64` in pty_transport.rs writes it. */
+  bytesBase64: string;
   byteCount: number;
   enqueuedAtMicros?: number;
   emittedAtMicros?: number;
@@ -104,9 +105,40 @@ const ACK_RETRY_DELAY_MS = 25;
 const clients = new Map<string, PtyClientState>();
 let activeAckRetryTimers = 0;
 
-function normalizeBatchBytes(batch: PtyDataBatch): Uint8Array {
-  const count = Number.isFinite(batch.byteCount) ? Math.max(0, batch.byteCount) : batch.bytes.length;
-  return Uint8Array.from(batch.bytes).subarray(0, count);
+const decodedBatches = new WeakMap<object, Uint8Array>();
+
+function decodeBase64(encoded: string): Uint8Array {
+  // WebKit has decoded base64 natively since Safari 18.2; older system
+  // WebKit on an older macOS goes through atob.
+  const fromBase64 = (Uint8Array as unknown as { fromBase64?: (value: string) => Uint8Array })
+    .fromBase64;
+  if (typeof fromBase64 === 'function') return fromBase64.call(Uint8Array, encoded);
+  const binary = atob(encoded);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+  return bytes;
+}
+
+/**
+ * The batch's output, decoded once per batch object: the status bar reads
+ * the same bytes after the client has accepted them. Null when the payload
+ * is not a base64 string, so a malformed batch is refused and never written.
+ */
+export function decodePtyBatchBytes(batch: PtyDataBatch): Uint8Array | null {
+  if (typeof batch !== 'object' || batch === null) return null;
+  const cached = decodedBatches.get(batch);
+  if (cached) return cached;
+  if (typeof batch.bytesBase64 !== 'string') return null;
+  let decoded: Uint8Array;
+  try {
+    decoded = decodeBase64(batch.bytesBase64);
+  } catch {
+    return null;
+  }
+  const count = Number.isFinite(batch.byteCount) ? Math.max(0, batch.byteCount) : decoded.length;
+  const bytes = decoded.subarray(0, count);
+  decodedBatches.set(batch, bytes);
+  return bytes;
 }
 
 function isNativeGeneration(value: unknown): value is number {
@@ -467,6 +499,7 @@ function quarantinePendingStartBatch(
   state: PtyClientState,
   batch: PtyDataBatch,
   nativeGeneration: number | null,
+  bytes: Uint8Array,
 ): boolean | null {
   const checkpoint = state.checkpointDelivery;
   if (
@@ -517,7 +550,7 @@ function quarantinePendingStartBatch(
   quarantine.batches.push({
     nativeGeneration,
     sequence: batch.sequence,
-    bytes: normalizeBatchBytes(batch),
+    bytes,
   });
   quarantine.nextSequence += 1;
   return true;
@@ -905,12 +938,19 @@ export function routePtyBatch(batch: PtyDataBatch): boolean {
   const nativeGeneration = readBatchNativeGeneration(batch);
   const disposition = nativeBatchDisposition(state, batch);
   if (disposition === 'stale' || nativeGeneration === undefined) return false;
+  const bytes = decodePtyBatchBytes(batch);
+  if (!bytes) {
+    // Without this batch the pane can take no later one, so say why it stopped.
+    console.warn(`terminal output batch ${batch.sequence} for ${batch.threadId} could not be decoded`);
+    return false;
+  }
 
   if (disposition === 'pending') {
     const quarantined = quarantinePendingStartBatch(
       state,
       batch,
       nativeGeneration,
+      bytes,
     );
     return quarantined ?? false;
   }
@@ -927,12 +967,12 @@ export function routePtyBatch(batch: PtyDataBatch): boolean {
     return acceptBatchForLane(state, checkpoint, {
       nativeGeneration,
       sequence: batch.sequence,
-      bytes: normalizeBatchBytes(batch),
+      bytes,
     });
   }
 
   if (disposition === 'legacy') {
-    const quarantined = quarantinePendingStartBatch(state, batch, null);
+    const quarantined = quarantinePendingStartBatch(state, batch, null, bytes);
     if (quarantined != null) return quarantined;
   }
 
@@ -948,7 +988,7 @@ export function routePtyBatch(batch: PtyDataBatch): boolean {
   return acceptBatchForLane(state, targetLane, {
     nativeGeneration,
     sequence: batch.sequence,
-    bytes: normalizeBatchBytes(batch),
+    bytes,
   });
 }
 

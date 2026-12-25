@@ -1748,3 +1748,55 @@ fn cancellation_during_emit_does_not_commit_the_batch() {
     assert_eq!(pump.snapshot().metrics.state.bytes_emitted, 0);
     assert_eq!(pump.snapshot().metrics.state.batches_emitted, 0);
 }
+
+fn batch_event_with(bytes: Vec<u8>) -> PtyDataBatchEvent {
+    PtyDataBatchEvent {
+        thread_id: "thread-a".to_string(),
+        generation: 3,
+        sequence: 7,
+        byte_count: bytes.len(),
+        bytes,
+        enqueued_at_micros: 11,
+        emitted_at_micros: 13,
+        queued_bytes: 17,
+        queue_depth: 1,
+    }
+}
+
+#[test]
+fn batch_event_carries_output_as_one_base64_string() {
+    let output: Vec<u8> = (0..=255u8).chain(*b"\x1b[1;32mok\x1b[0m\r\n").collect();
+    let payload = serde_json::to_value(batch_event_with(output.clone())).unwrap();
+
+    let encoded = payload["bytesBase64"]
+        .as_str()
+        .expect("bytesBase64 is a string");
+    use base64::Engine as _;
+    assert_eq!(
+        base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .unwrap(),
+        output
+    );
+    assert!(
+        payload.get("bytes").is_none(),
+        "no number array beside the string"
+    );
+    assert_eq!(payload["byteCount"], output.len());
+    assert_eq!(payload["threadId"], "thread-a");
+    assert_eq!(payload["sequence"], 7);
+}
+
+#[test]
+fn batch_event_encodes_empty_and_padded_output_canonically() {
+    let encode = |bytes: &[u8]| {
+        serde_json::to_value(batch_event_with(bytes.to_vec())).unwrap()["bytesBase64"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    assert_eq!(encode(b""), "");
+    assert_eq!(encode(b"a"), "YQ==");
+    assert_eq!(encode(b"ab"), "YWI=");
+    assert_eq!(encode(b"abc"), "YWJj");
+}

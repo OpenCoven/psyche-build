@@ -553,8 +553,10 @@ describe('Tauri desktop tab shortcuts', () => {
 
   it('delivers batched PTY output to the matching terminal thread', () => {
     expect(mainJs).toMatch(
-      /listen\("pty:data-batch",\s*function\s*\(event\)[\s\S]*?var\s+payload\s*=\s*event\.payload\s*\|\|\s*\{\};[\s\S]*?if\s*\(!payload\.threadId\s*\|\|\s*!payload\.bytes\)\s*return;[\s\S]*?var\s+thread\s*=\s*findThread\(payload\.threadId\);[\s\S]*?if\s*\(!isLiveThread\(thread\)\)\s*return;[\s\S]*?if\s*\(!thread\.terminalController\s*\|\|\s*!thread\.terminalController\.receive\(payload\)\)\s*return;[\s\S]*?var\s+bytes\s*=\s*new\s+Uint8Array\(payload\.bytes\);/,
+      /listen\("pty:data-batch",\s*function\s*\(event\)[\s\S]*?var\s+payload\s*=\s*event\.payload\s*\|\|\s*\{\};[\s\S]*?if\s*\(!payload\.threadId\)\s*return;[\s\S]*?var\s+thread\s*=\s*findThread\(payload\.threadId\);[\s\S]*?if\s*\(!isLiveThread\(thread\)\)\s*return;[\s\S]*?if\s*\(!thread\.terminalController\s*\|\|\s*!thread\.terminalController\.receive\(payload\)\)\s*return;[\s\S]*?var\s+bytes\s*=\s*ptyRuntime\.decodePtyBatchBytes\(payload\);/,
     );
+    // The client refuses and reports a batch without output; dropping it here would hide that.
+    expect(mainJs).not.toMatch(/typeof\s+payload\.bytesBase64/);
     expect(mainJs).not.toMatch(/listen\("pty:data",/);
     expect(mainJs).toMatch(
       /window\.PsycheRuntime[\s\S]*typeof window\.PsycheRuntime\.createTerminalPaneController !== "function"/,

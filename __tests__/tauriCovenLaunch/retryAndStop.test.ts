@@ -278,7 +278,7 @@ describe('native Coven launch routing', () => {
     expect(routePtyBatch({
       threadId: 'thread-1',
       sequence: 1,
-      bytes: [1],
+      bytesBase64: 'AQ==', // [1]
       byteCount: 1,
     })).toBe(true);
     writes[0].callback();
@@ -286,7 +286,7 @@ describe('native Coven launch routing', () => {
     expect(routePtyBatch({
       threadId: 'thread-1',
       sequence: 2,
-      bytes: [2],
+      bytesBase64: 'Ag==', // [2]
       byteCount: 1,
     })).toBe(true);
     writes[1].callback();
@@ -329,7 +329,7 @@ describe('native Coven launch routing', () => {
     expect(routePtyBatch({
       threadId: 'thread-1',
       sequence: 3,
-      bytes: [3],
+      bytesBase64: 'Aw==', // [3]
       byteCount: 1,
       generation: 1,
     })).toBe(true);
