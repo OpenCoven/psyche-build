@@ -372,11 +372,17 @@ mod tests {
     }
 
     #[test]
-    fn a_present_socket_path_or_a_link_is_not_missing() {
+    fn a_present_socket_path_is_not_missing() {
         let tree = tempfile::TempDir::new().unwrap();
         let file = tree.path().join("native-sessions.sock");
         std::fs::write(&file, b"").unwrap();
         assert!(!native_socket_missing(&file));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_at_the_socket_path_is_not_missing_even_when_dangling() {
+        let tree = tempfile::TempDir::new().unwrap();
         let link = tree.path().join("linked.sock");
         std::os::unix::fs::symlink(tree.path().join("absent"), &link).unwrap();
         assert!(!native_socket_missing(&link));
