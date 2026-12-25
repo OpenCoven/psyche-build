@@ -5580,6 +5580,8 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
 .session-row-branch-state { flex: none; }
 .session-row-branch.is-missing { color: var(--warn); }
 .session-row-detail { flex: none; max-width: 66%; }
+/* A lost connection's state is the one word the row must keep whole. */
+.session-row.status-disconnected .session-row-detail { max-width: none; }
 .session-row-detail::before { content: "·"; margin: 0 5px; color: var(--faint); }
 
 /* Rows: muted ink at rest, full ink under the pointer, accent when active.
