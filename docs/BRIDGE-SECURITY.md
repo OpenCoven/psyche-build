@@ -127,8 +127,8 @@ daemon token also uses a guarded timing-safe comparison.
 The LAN `TokenStore` finds a device by comparing SHA-256 digests of the
 presented token and of each stored one with `timingSafeEqual`, in `validate`,
 `touch` and `revoke`. Hashing gives both sides one length, so the length of
-what a peer presents decides nothing, and every record is compared with no
-early exit. This says less than "constant-time lookup", which is not claimed:
+what a peer presents changes only the time to hash its own input, never the
+comparison, and every record is compared with no early exit. This says less than "constant-time lookup", which is not claimed:
 
 - the time taken grows with the number of paired devices, and includes reading
   and parsing `devices.json` on each call;
@@ -148,7 +148,8 @@ inference tells a user who merely idled that someone is guessing at their code.
 Any future short-secret challenge needs an explicit attempt budget. A random
 256-bit daemon token has a different guessing risk from a six-digit code, but
 its entropy does not bound connection/resource exhaustion. Do not generalize a
-timing-safe primitive at one call site to a whole transport or token store.
+timing-safe primitive at one call site to a whole transport or token store (the
+device store's digest comparison above is not a constant-time lookup either).
 
 ### 4. Decoded payloads must be validated, not just typed
 
