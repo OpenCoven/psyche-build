@@ -27,6 +27,8 @@ describe('Tauri session launch', () => {
       functionSource('routeGlobalShortcut'),
       {
         routeGitPaneShortcut: () => false,
+        isTerminalInput: (target: { classList?: { contains: (name: string) => boolean } } | undefined) =>
+          Boolean(target && target.classList && target.classList.contains('xterm-helper-textarea')),
         routeFilesShortcut: () => false,
         handleExplicitFileSave: async () => undefined,
         createTerminalPane: async () => { throw new Error('terminal shortcut should not run'); },
@@ -158,6 +160,8 @@ describe('Tauri session launch', () => {
       functionSource('routeGlobalShortcut'),
       {
         routeGitPaneShortcut: () => false,
+        isTerminalInput: (target: { classList?: { contains: (name: string) => boolean } } | undefined) =>
+          Boolean(target && target.classList && target.classList.contains('xterm-helper-textarea')),
         filesPaneHasCanvasFocus: () => false,
         routeFilesShortcut: () => false,
         handleExplicitFileSave: (event: { preventDefault: () => void }) => {
@@ -205,6 +209,74 @@ describe('Tauri session launch', () => {
     ]);
   });
 
+  it('leaves Control-key combinations typed in a terminal to the shell, except Control-T and Control-1 to 9', async () => {
+    // ⌃W deletes a word in a shell. It once closed the whole project from a
+    // terminal, stopping every one of its sessions; ⌃B, ⌃F, ⌃O, ⌃[ and ⌃]
+    // were taken from the shell the same way.
+    const calls: string[] = [];
+    const never = (name: string) => async () => { throw new Error(`${name} must not run for a terminal Control key`); };
+    const terminal = { classList: { contains: (name: string) => name === 'xterm-helper-textarea' }, tagName: 'TEXTAREA' };
+    const routeGlobalShortcut = compileFunction<(event: Record<string, unknown>) => Promise<unknown>>(
+      functionSource('routeGlobalShortcut'),
+      {
+        isTerminalInput: (target: { classList?: { contains: (name: string) => boolean } }) =>
+          Boolean(target && target.classList && target.classList.contains('xterm-helper-textarea')),
+        routeGitPaneShortcut: () => false,
+        routeFilesShortcut: () => false,
+        runNewShellCommand: async () => { calls.push('new-shell'); },
+        canvasThreadIds: () => ['pane-1'],
+        focusThread: async (id: string) => { calls.push(`focus:${id}`); },
+        toggleSidebar: () => { calls.push('sidebar'); },
+        state: { activeFileId: null, activeProjectId: 'project', activeThreadId: 'pane-1', projects: [{ id: 'project' }, { id: 'other' }] },
+        removeProject: never('removeProject'),
+        openAddProject: never('openAddProject'),
+        createTerminalPane: never('createTerminalPane'),
+        openPalette: never('openPalette'),
+        commandInput: { focus: never('commandInput.focus') },
+        switchTab: never('switchTab'),
+        setActiveProject: never('setActiveProject'),
+        toggleHelp: never('toggleHelp'),
+      },
+    );
+    async function press(key: string, modifiers: Record<string, unknown>, code?: string) {
+      let prevented = false;
+      await routeGlobalShortcut({
+        key, code: code ?? `Key${key.toUpperCase()}`, metaKey: false, ctrlKey: false, altKey: false, shiftKey: false,
+        target: terminal,
+        preventDefault: () => { prevented = true; },
+        ...modifiers,
+      });
+      return prevented;
+    }
+
+    for (const [key, code] of [['w'], ['b'], ['f'], ['o'], ['k'], ['['], [']']] as Array<[string, string?]>) {
+      expect(await press(key, { ctrlKey: true }, code)).toBe(false);
+    }
+    // Shift and Option variants are the shell's too.
+    expect(await press('W', { ctrlKey: true, shiftKey: true }, 'KeyW')).toBe(false);
+    expect(await press('T', { ctrlKey: true, shiftKey: true }, 'KeyT')).toBe(false);
+    expect(await press('∫', { ctrlKey: true, altKey: true }, 'KeyB')).toBe(false);
+    expect(calls).toEqual([]);
+
+    // Outside a terminal, ⌃W still never closes the project: in the composer
+    // it is the same delete-word key.
+    let composerPrevented = false;
+    await routeGlobalShortcut({
+      key: 'w', code: 'KeyW', metaKey: false, ctrlKey: true, altKey: false, shiftKey: false,
+      target: { tagName: 'TEXTAREA', classList: { contains: () => false } },
+      preventDefault: () => { composerPrevented = true; },
+    });
+    expect(composerPrevented).toBe(false);
+    expect(calls).toEqual([]);
+
+    // The two Control shortcuts the app owns still work from a terminal.
+    expect(await press('t', { ctrlKey: true }, 'KeyT')).toBe(true);
+    expect(await press('1', { ctrlKey: true }, 'Digit1')).toBe(true);
+    // A ⌘ combination there is still the app's.
+    expect(await press('b', { metaKey: true }, 'KeyB')).toBe(true);
+    expect(calls).toEqual(['new-shell', 'focus:pane-1', 'sidebar']);
+  });
+
   it('prevents and dispatches non-Files shortcuts synchronously while Files owns focus', async () => {
     let prevented = false;
     let terminalCreates = 0;
@@ -218,6 +290,8 @@ describe('Tauri session launch', () => {
       functionSource('routeGlobalShortcut'),
       {
         routeGitPaneShortcut: () => false,
+        isTerminalInput: (target: { classList?: { contains: (name: string) => boolean } } | undefined) =>
+          Boolean(target && target.classList && target.classList.contains('xterm-helper-textarea')),
         filesPaneHasCanvasFocus: () => true,
         routeFilesShortcut,
         createTerminalPane: () => { terminalCreates += 1; return Promise.resolve(); },
@@ -261,6 +335,8 @@ describe('Tauri session launch', () => {
       functionSource('routeGlobalShortcut'),
       {
         routeGitPaneShortcut: () => false,
+        isTerminalInput: (target: { classList?: { contains: (name: string) => boolean } } | undefined) =>
+          Boolean(target && target.classList && target.classList.contains('xterm-helper-textarea')),
         routeFilesShortcut: () => false,
         handleExplicitFileSave: async () => undefined,
         createTerminalPane: async () => { throw new Error('terminal shortcut should not run'); },

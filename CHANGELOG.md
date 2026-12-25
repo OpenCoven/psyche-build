@@ -4,7 +4,7 @@
 
 ## [0.0.6] - 2026-12-25
 
-**Hardening release for the macOS public beta on Apple silicon.** This release adds no features. In the app, a terminal whose connection failed reconnects instead of being treated as ended, and the app framework moves past a published advisory. In the terminal cockpit run from a source checkout, the iOS pairing bridge and the local daemon are tightened. Keep your saved workspace in place when upgrading.
+**Hardening release for the macOS public beta on Apple silicon.** This release adds no features. In the app, Control keys typed in a terminal reach the shell, where ⌃W used to close the whole project; a terminal whose connection failed reconnects instead of being treated as ended; and the app framework moves past a published advisory. In the terminal cockpit run from a source checkout, the iOS pairing bridge and the local daemon are tightened. Keep your saved workspace in place when upgrading.
 
 ### Changed
 
@@ -14,6 +14,7 @@
 
 ### Fixed
 
+- Control-key combinations typed in a terminal reach the shell. Before, ⌃W, the shell's delete-word key, closed the whole project and stopped all of its shells without asking, in a terminal or anywhere else, and ⌃B, ⌃F, ⌃O, ⌃[ and ⌃] were taken by the app. ⌃W no longer closes a project anywhere; ⌘W still does. In a terminal, only ⌃T (new shell) and ⌃1–9 (focus a pane) stay the app's (#716).
 - A terminal whose connection failed while its shell kept running shows as disconnected, not exited, and its session row keeps the word "disconnected" whole. Retry in the pane menu reconnects the same shell. If the app cannot tell whether a shell is still running, Retry checks again before it starts a new one, and Stop cancels a Retry that is still checking (#645, #705).
 - If the app's terminal socket file is missing, restored terminals can still be retried or closed (#645).
 - If removing a project stops a shell but the workspace cannot be saved, the pane comes back with a working Retry (#645).
@@ -37,7 +38,7 @@ In the terminal cockpit, run from a source checkout:
 
 ### Upgrade and rollback
 
-Save your work and quit the previous app before opening 0.0.6. Keep a backup of the workspace. The workspace, settings, paired-device and daemon token formats are unchanged. The DMG updates only the app: if you run the terminal cockpit, the pairing bridge or the local daemon from a source checkout, update that checkout to `v0.0.6` separately. If you need to roll back, verify the 0.0.5 DMG against its published checksums and replace only the app. On 0.0.5, check that a shell has stopped before you use Retry, because 0.0.5 can mistake a lost connection for an exit and try to start a second session. Intel qualification is pending.
+Save your work and quit the previous app before opening 0.0.6. Keep a backup of the workspace. The workspace, settings, paired-device and daemon token formats are unchanged. The DMG updates only the app: if you run the terminal cockpit, the pairing bridge or the local daemon from a source checkout, update that checkout to `v0.0.6` separately. If you need to roll back, verify the 0.0.5 DMG against its published checksums and replace only the app. On 0.0.5, check that a shell has stopped before you use Retry, because 0.0.5 can mistake a lost connection for an exit and try to start a second session. Do not press ⌃W on 0.0.5: in a terminal or anywhere else, it closes the whole project. Intel qualification is pending.
 
 ### Known Limitations
 

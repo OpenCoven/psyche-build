@@ -78,6 +78,7 @@ describe('native Files pane commands and dirty boundaries', () => {
       (event: ReturnType<typeof keyEvent>) => Promise<void>
     >('routeGlobalShortcut', {
       routeGitPaneShortcut: () => false,
+      isTerminalInput: () => false,
       routeFilesShortcut: () => false,
       canvasThreadIds,
       focusThread: async (id: string) => { focused.push(id); return true; },
