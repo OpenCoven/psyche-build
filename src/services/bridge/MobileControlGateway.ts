@@ -449,7 +449,8 @@ export class MobileControlGateway {
     }
 
     // Launched before anything is remembered: an executor that throws at
-    // once leaves no entry, and takes no other device's place.
+    // once leaves no entry, and takes no other device's place. One that fails
+    // later holds a place while it runs, and may push out the idlest device.
     const execution = launch();
     const remembered = this.spawnsForDevice(deviceScope);
     remembered.set(rememberedKey, { fingerprint, execution });

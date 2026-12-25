@@ -860,6 +860,30 @@ describe('MobileControlGateway pane mutations', () => {
     expect(launches).toBe(2);
   });
 
+  it('gives back the place of a device whose only spawn failed', async () => {
+    let launches = 0;
+    let fail = false;
+    const gateway = mutationGateway({
+      spawnPane: async () => {
+        launches += 1;
+        await Promise.resolve();
+        if (fail) throw new Error('launch failed');
+        return { id: `%${500 + launches}` };
+      },
+    });
+    for (let i = 0; i < 63; i += 1) await gateway.handle(spawnRequest(), from(`device-${i}`));
+    fail = true;
+    await expect(gateway.handle(spawnRequest(), from('device-failing'))).rejects.toThrow('launch failed');
+    fail = false;
+    expect(launches).toBe(64);
+
+    // The failed device keeps no empty entry, so a 64th device still fits and
+    // the idlest one, device-0, keeps its key.
+    await gateway.handle(spawnRequest(), from('device-new'));
+    await gateway.handle(spawnRequest({ requestId: 'zero-retry' }), from('device-0'));
+    expect(launches).toBe(65);
+  });
+
   it('remembers nothing for a spawn whose executor throws at once', async () => {
     let available = false;
     let launches = 0;

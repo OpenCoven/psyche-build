@@ -514,16 +514,23 @@ paired device that sent a key the first had used:
 - by spawning 128 times, pushed the first device's keys out of the map, so the
   first device's retry opened a second pane.
 
+The shipped cockpit does not yet give the bridge a pane executor, so a paired
+device's `panes.spawn` is answered `command_not_supported` and none of the
+above was reachable from a real device. This rule hardens the gateway for when
+spawning is wired; its tests use a test executor.
+
 Keys are now remembered per device. `BridgeDaemon` gives the gateway a
 `deviceScope` with every control request: a SHA-256 digest of the device's
 token under a fixed prefix. It is the same on every connection the device
 makes, which a retry after a reconnect needs; the client cannot choose it, as
 it can its `clientId`; and the gateway never holds the token. Each device has
-its own 128 keys. The gateway remembers keys for 64 devices and drops those of
-the device whose last spawn is oldest. Revoking a device through the cockpit
+its own 128 keys. The gateway remembers keys for 64 devices, up to 8,192 keys in
+all, and drops those of the device that least recently sent a spawn request (a
+replay or a refused conflict counts as a request). Revoking a device through the cockpit
 drops its keys. A spawn request with no device scope is refused: there is no
-shared fallback. A key and its launch are remembered as SHA-256 digests, so an
-entry has one size however long they were.
+shared fallback. A key and its launch are remembered as SHA-256 digests, so they
+take the same space however long they were. The remembered outcome holds the
+pane's title and branch as the executor returned them.
 
 For one device nothing changes: the same key and launch replays the first
 outcome on any of its connections, the same key with a different launch is an
@@ -537,13 +544,16 @@ What this rule does not cover:
   rule, and two installations that hold a copy of one token are one device.
 - Within one device, a 129th key pushes out the oldest even if that spawn is
   still running.
-- With more than 64 paired devices spawning, the one whose last spawn is
-  oldest loses its remembered keys, even if it has been busy in other ways.
+- With more than 64 paired devices spawning, the one that least recently sent
+  a spawn request loses its remembered keys, even if it has been busy in other
+  ways. A spawn that fails holds its device's place while it runs, so it can
+  push out another device's keys even though it is not remembered afterwards.
 - A remembered key does not expire. A key used again much later replays the
   first answer, whose pane may have been closed since.
 - A spawn already past its checks when the device is revoked still opens its
-  pane, and its key is then remembered until the device's entry is pushed
-  out. `panes.spawn` does not check again that the session is live after it
+  pane, and its key is then remembered, as the most recent entry, until the
+  device's entry is pushed out. Until then it holds one of the 64 places and
+  can push out another device's keys. `panes.spawn` does not check again that the session is live after it
   has read the workspace, as pane input does. Tracked in #506.
 - Only revoking through the cockpit drops a device's keys. Removing a device
   by editing `devices.json` does not.
