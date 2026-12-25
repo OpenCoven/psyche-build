@@ -55,7 +55,7 @@ portable-pty = { path = "vendor/portable-pty", version = "=0.8.1" }
 # private high-refresh preference is explicitly enabled. Psyche Build is
 # distributed as notarized DMGs/Homebrew, not through the Mac App Store.
 tauri-plugin-macos-fps = "0.1.0"
-window-vibrancy = "0.8"
+window-vibrancy = "0.9"
 # Fetches the two update-manifest release assets over HTTPS (src/update_check.rs).
 # macOS-only because only macOS DMGs are published; native-tls uses the system
 # Security framework and trust store, so no TLS stack is bundled.
