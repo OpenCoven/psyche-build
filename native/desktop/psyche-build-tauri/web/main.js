@@ -10755,6 +10755,8 @@
         thread.exitDuringStart = false;
         thread.stopRequested = false;
         thread.replacingClient = true;
+        // An exit that arrived while Stop was waiting belongs to the stopped client.
+        thread.exitDuringClose = null;
         thread.persistentLive = false;
         thread.spawning = false;
         thread.status = thread.launch &&
@@ -10814,8 +10816,15 @@
       project.closing = false;
       if (project.root) closingNativeProjectRoots.delete(project.root);
       // Exited sessions have no sidebar row. Restore their pane and Retry
-      // menu after the layout, without starting a new client or shell.
-      terminalsToRemount.forEach(function (thread) { mountTerminal(thread); });
+      // menu after the layout, without starting a new client or shell. A pane
+      // that cannot be mounted must not keep the save section from finishing.
+      terminalsToRemount.forEach(function (thread) {
+        try {
+          mountTerminal(thread);
+        } catch (mountError) {
+          console.warn("[project rollback] could not restore a terminal pane: " + String(mountError));
+        }
+      });
       renderPaneWorkspace({ preserveTerminalFocus: false });
       var restoredActiveFile = state.activeProjectId === id
         ? state.openFiles.find(function (file) {

@@ -1840,7 +1840,7 @@ describe('Tauri workspace persistence model', () => {
     return { promise, resolve, reject };
   }
 
-  function closeRace(replies: Record<string, () => Promise<unknown>>) {
+  function closeRace(replies: Record<string, () => Promise<unknown>>, overrides: Record<string, unknown> = {}) {
     const thread: Record<string, any> = {
       id: 'pane', projectId: 'p', kind: 'shell', launch: { launchKind: 'shell' },
       status: 'running', persistentLive: true, ptyStarted: false, metricsGeneration: 0,
@@ -1868,6 +1868,7 @@ describe('Tauri workspace persistence model', () => {
       flushWorkspaceSaveCriticalSection: async () => { throw new Error('write denied'); },
       finishWorkspaceSaveCriticalSection: noop, syncProjectBrowser: noop, filesPanes: new Map(),
       covenDiscovery: {}, PsycheSessions: { invalidateCovenRequests: noop },
+      ...overrides,
     };
     const functions = [
       'findThread', 'findProject', 'isPersistentThread', 'isLiveThread', 'stopThreadPty',
@@ -1900,6 +1901,42 @@ describe('Tauri workspace persistence model', () => {
     expect(h.invoke.mock.calls.map(([name]) => name)).toEqual(['native_session_stop', 'pty_stop']);
     expect(await h.retryThread('pane')).toBe(true);
     expect(h.invoke.mock.calls.slice(-2).map(([name]) => name)).toEqual(['native_session_create', 'pty_attach']);
+  });
+
+  test('a pane that cannot be remounted does not hold the save section open after rollback', async () => {
+    const finish = vi.fn();
+    const h = closeRace({}, {
+      mountTerminal: () => { throw new Error('no host element'); },
+      finishWorkspaceSaveCriticalSection: finish,
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      Object.assign(h.thread, {
+        pane: { status: 'running' }, terminalController: { dispose: () => undefined },
+        ptyStarted: true, ptyGeneration: 7,
+      });
+      expect(await h.removeProject('p')).toBe(false);
+      expect(finish).toHaveBeenCalledOnce();
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('could not restore a terminal pane'));
+      expect(h.state.threads).toContain(h.thread);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test('rollback forgets an exit that arrived while Stop was waiting', async () => {
+    const stop = pendingTerminalCall<void>();
+    const h = closeRace({ pty_stop: () => stop.promise });
+    Object.assign(h.thread, {
+      pane: { status: 'running' }, terminalController: { dispose: () => undefined },
+      ptyStarted: true, ptyGeneration: 7,
+    });
+    const removing = h.removeProject('p');
+    await vi.waitFor(() => expect(h.invoke.mock.calls.map(([name]) => name)).toContain('pty_stop'));
+    await h.handlePtyExit({ thread_id: 'pane', generation: 7, code: 0 });
+    stop.resolve();
+    expect(await removing).toBe(false);
+    expect(h.thread.exitDuringClose ?? null).toBeNull();
   });
 
   test.each([false, true])('Stop cancels discovery before Retry can launch a session (refused: %s)', async (refused) => {

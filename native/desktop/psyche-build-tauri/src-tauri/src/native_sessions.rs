@@ -247,7 +247,23 @@ pub(crate) async fn native_session_list(webview: tauri::Webview) -> Result<Vec<S
 }
 
 fn list_native_sessions() -> Result<Vec<String>, String> {
-    let output = tmux_output(build_list_args(&native_socket_path()?))?;
+    list_native_sessions_at(&native_socket_path()?)
+}
+
+/// tmux is reached only through its socket file. Without the file there is no
+/// server to ask, but tmux says so as "error connecting to <path> (No such file
+/// or directory)", which is not one of its "no server" messages. Reporting that
+/// as a failed lookup would leave every restored pane unable to Retry or close.
+/// A link at that path is not treated as missing.
+fn native_socket_missing(socket: &Path) -> bool {
+    matches!(std::fs::symlink_metadata(socket), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+}
+
+fn list_native_sessions_at(socket: &Path) -> Result<Vec<String>, String> {
+    if native_socket_missing(socket) {
+        return Ok(Vec::new());
+    }
+    let output = tmux_output(build_list_args(socket))?;
     if !output.status.success() {
         let stderr = tmux_error(&output);
         if stderr.contains("no server running") || stderr.contains("failed to connect") {
@@ -264,7 +280,15 @@ fn list_native_sessions() -> Result<Vec<String>, String> {
 #[tauri::command]
 pub(crate) fn native_session_stop(webview: tauri::Webview, id: String) -> Result<(), String> {
     ensure_trusted_caller(webview.label())?;
-    let output = tmux_output(build_stop_args(&native_socket_path()?, &id)?)?;
+    stop_native_session_at(&native_socket_path()?, &id)
+}
+
+fn stop_native_session_at(socket: &Path, id: &str) -> Result<(), String> {
+    let args = build_stop_args(socket, id)?;
+    if native_socket_missing(socket) {
+        return Ok(());
+    }
+    let output = tmux_output(args)?;
     if output.status.success() {
         return Ok(());
     }
@@ -299,8 +323,8 @@ fn capture_native_session(id: &str) -> Result<Vec<u8>, String> {
 mod tests {
     use super::{
         build_attach_args, build_capture_args, build_create_args, build_list_args, build_stop_args,
-        claim_native_session_submission, session_name, shell_quote, NativeLaunchKind,
-        NativeSessionCreate,
+        claim_native_session_submission, list_native_sessions_at, native_socket_missing,
+        session_name, shell_quote, stop_native_session_at, NativeLaunchKind, NativeSessionCreate,
     };
     use std::path::Path;
 
@@ -334,6 +358,28 @@ mod tests {
                 [0..2],
             ["-S", "/tmp/psyche-native.sock"]
         );
+    }
+
+    #[test]
+    fn a_missing_socket_file_means_no_server_for_list_and_stop() {
+        let tree = tempfile::TempDir::new().unwrap();
+        let socket = tree.path().join("native-sessions.sock");
+        assert!(native_socket_missing(&socket));
+        assert_eq!(list_native_sessions_at(&socket), Ok(Vec::new()));
+        assert_eq!(stop_native_session_at(&socket, "session-1"), Ok(()));
+        // An invalid id is still refused before anything else.
+        assert!(stop_native_session_at(&socket, "../bad").is_err());
+    }
+
+    #[test]
+    fn a_present_socket_path_or_a_link_is_not_missing() {
+        let tree = tempfile::TempDir::new().unwrap();
+        let file = tree.path().join("native-sessions.sock");
+        std::fs::write(&file, b"").unwrap();
+        assert!(!native_socket_missing(&file));
+        let link = tree.path().join("linked.sock");
+        std::os::unix::fs::symlink(tree.path().join("absent"), &link).unwrap();
+        assert!(!native_socket_missing(&link));
     }
 
     #[test]
