@@ -220,6 +220,24 @@ or a generated artifact alone is insufficient.
   ([#674](https://github.com/OpenCoven/psyche-build/pull/674)).
 - **An agent CLI outside the known list shows as a plain shell**
   ([#674](https://github.com/OpenCoven/psyche-build/pull/674)).
+- **Three items from the security review of the pairing bridge and the local
+  daemon stay open,** all in the terminal cockpit run from a source checkout.
+  The local daemon's token cannot be rotated or revoked yet. Paired devices'
+  tokens are stored as issued, not as one-way verifiers. Revoking a device
+  while it is connecting can leave that one connection open until it
+  disconnects ([#506](https://github.com/OpenCoven/psyche-build/issues/506)).
+- **Four Rust libraries keep published advisories.** curve25519-dalek's
+  applies only to builds made with a nightly compiler for AVX-512, and release
+  builds use stable Rust. bit-vec and block-buffer have low-severity advisories
+  that no compatible release fixes yet. icu_normalizer's low-severity fix waits
+  for a larger update of its library family, and no locked library calls the
+  affected functions ([#702](https://github.com/OpenCoven/psyche-build/pull/702)).
+- **Three major dependency updates wait for a later release:** p-queue 10 for
+  the source-checkout CLI
+  ([#659](https://github.com/OpenCoven/psyche-build/pull/659)), and windows 0.62
+  ([#653](https://github.com/OpenCoven/psyche-build/pull/653)) and webview2-com
+  0.39 ([#487](https://github.com/OpenCoven/psyche-build/pull/487)), which build
+  only for Windows. No open alert involves them.
 
 ## Current known deferrals
 
