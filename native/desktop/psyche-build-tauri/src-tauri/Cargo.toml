@@ -16,12 +16,12 @@ tauri-build = { version = "2", features = [] }
 
 [dev-dependencies]
 # Keep in sync with the locked tauri-runtime-wry adapter.
-tauri-runtime = "=2.11.3"
+tauri-runtime = "=2.12.2"
 # tauri 2.11 asks for tauri-macros ^2.6.3, which 2.7 and later satisfy, but
 # their menu macro needs an error variant only tauri 2.12 has. Hold both on
 # 2.6 until tauri itself moves to 2.12.
 tauri-macros = "~2.6.3"
-tauri-codegen = "~2.6.3"
+tauri-codegen = "~2.7.4"
 
 [dependencies]
 # tauri-build validates macOSPrivateApi against this entry even though Tauri cfg-gates it off non-macOS targets.
