@@ -249,9 +249,24 @@ describe('Tauri session launch', () => {
       return prevented;
     }
 
-    for (const [key, code] of [['w'], ['b'], ['f'], ['o'], ['k'], ['['], [']'], ['2', 'Digit2']] as Array<[string, string?]>) {
+    for (const [key, code] of [['w'], ['b'], ['f'], ['o'], ['k'], ['['], [']']] as Array<[string, string?]>) {
       expect(await press(key, { ctrlKey: true }, code)).toBe(false);
     }
+    // Shift and Option variants are the shell's too.
+    expect(await press('W', { ctrlKey: true, shiftKey: true }, 'KeyW')).toBe(false);
+    expect(await press('T', { ctrlKey: true, shiftKey: true }, 'KeyT')).toBe(false);
+    expect(await press('∫', { ctrlKey: true, altKey: true }, 'KeyB')).toBe(false);
+    expect(calls).toEqual([]);
+
+    // Outside a terminal, ⌃W still never closes the project: in the composer
+    // it is the same delete-word key.
+    let composerPrevented = false;
+    await routeGlobalShortcut({
+      key: 'w', code: 'KeyW', metaKey: false, ctrlKey: true, altKey: false, shiftKey: false,
+      target: { tagName: 'TEXTAREA', classList: { contains: () => false } },
+      preventDefault: () => { composerPrevented = true; },
+    });
+    expect(composerPrevented).toBe(false);
     expect(calls).toEqual([]);
 
     // The two Control shortcuts the app owns still work from a terminal.

@@ -15172,8 +15172,9 @@
       toggleHelp();
       return;
     }
-    // Outside Files, ⌘W keeps its workspace-level project behavior.
-    if (e.key === "w") {
+    // Outside Files, ⌘W keeps its workspace-level project behavior. Only ⌘:
+    // ⌃W deletes a word wherever text is typed, so it never closes a project.
+    if (e.key === "w" && e.metaKey) {
       e.preventDefault();
       if (state.activeProjectId) await removeProject(state.activeProjectId);
       return;
