@@ -408,15 +408,18 @@ describe('security and supply-chain baseline contract', () => {
 
   it('leaves the held Tauri dev-dependency pins to move by hand with tauri', () => {
     // The desktop manifest holds some Tauri crates on an exact (=) or tilde (~)
-    // line that only the locked tauri accepts. A grouped Dependabot bump that
+    // line that compiles with the locked tauri. A grouped Dependabot bump that
     // moves one of them alone fails to compile (#684, #698, #703), so Dependabot
     // must ignore every held pin. Each one moves in the same change as tauri.
+    // Any section counts, in either string or table form; a vendored path crate
+    // is not fetched from crates.io, so it is not a pin Dependabot can move.
     const manifest = readFileSync(
       path.resolve('native/desktop/psyche-build-tauri/src-tauri/Cargo.toml'),
       'utf8',
     );
-    const devDependencies = /^\[dev-dependencies\]\n([\s\S]*?)(?=^\[)/m.exec(manifest)?.[1] ?? '';
-    const heldPins = [...devDependencies.matchAll(/^([a-z0-9_-]+) = "[=~]/gm)].map(([, name]) => name);
+    const heldPins = [
+      ...manifest.matchAll(/^([A-Za-z0-9_-]+) *= *(?:"[=~]|\{(?![^}\n]*\bpath *=)[^}\n]*\bversion *= *"[=~])/gm),
+    ].map(([, name]) => name);
     expect(heldPins.sort()).toEqual(['tauri-codegen', 'tauri-macros', 'tauri-runtime']);
 
     const config = readFileSync(dependabotConfigPath, 'utf8');
