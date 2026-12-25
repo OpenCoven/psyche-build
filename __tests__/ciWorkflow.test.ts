@@ -405,4 +405,30 @@ describe('security and supply-chain baseline contract', () => {
     // No label is created by this file; reference none that may not exist.
     expect(config).not.toMatch(/^\s+labels:/m);
   });
+
+  it('leaves the held Tauri dev-dependency pins to move by hand with tauri', () => {
+    // The desktop manifest holds some Tauri crates on an exact (=) or tilde (~)
+    // line that only the locked tauri accepts. A grouped Dependabot bump that
+    // moves one of them alone fails to compile (#684, #698, #703), so Dependabot
+    // must ignore every held pin. Each one moves in the same change as tauri.
+    const manifest = readFileSync(
+      path.resolve('native/desktop/psyche-build-tauri/src-tauri/Cargo.toml'),
+      'utf8',
+    );
+    const devDependencies = /^\[dev-dependencies\]\n([\s\S]*?)(?=^\[)/m.exec(manifest)?.[1] ?? '';
+    const heldPins = [...devDependencies.matchAll(/^([a-z0-9_-]+) = "[=~]/gm)].map(([, name]) => name);
+    expect(heldPins.sort()).toEqual(['tauri-codegen', 'tauri-macros', 'tauri-runtime']);
+
+    const config = readFileSync(dependabotConfigPath, 'utf8');
+    const cargoEntry =
+      config
+        .split(/^  - package-ecosystem: /m)
+        .find((entry) => entry.startsWith('cargo\n')) ?? '';
+    const ignoreBlock = /^    ignore:\n((?: {6}.*\n| *#.*\n)+)/m.exec(cargoEntry)?.[1] ?? '';
+    const ignored = [...ignoreBlock.matchAll(/^ {6}- dependency-name: (\S+)$/gm)].map(([, name]) => name);
+    expect(ignored.sort()).toEqual(heldPins.sort());
+    // Ignore the whole crate, not a version range, so no bump of a held pin
+    // can arrive on its own.
+    expect(ignoreBlock).not.toMatch(/versions:|update-types:/);
+  });
 });

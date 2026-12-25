@@ -53,6 +53,13 @@ updates:
     groups:
       cargo-minor-and-patch:
         update-types: [minor, patch]
+    # These dev-dependencies are held on the line the locked tauri accepts (see
+    # the comments in Cargo.toml). Moved alone they fail to compile, as #684,
+    # #698 and #703 did, so each moves by hand in the same change as tauri.
+    ignore:
+      - dependency-name: tauri-runtime
+      - dependency-name: tauri-macros
+      - dependency-name: tauri-codegen
 
   # Workflow and composite-action pins. Dependabot keeps the full commit SHA
   # and refreshes the trailing version comment.
