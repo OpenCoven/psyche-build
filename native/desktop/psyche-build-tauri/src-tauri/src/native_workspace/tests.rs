@@ -930,9 +930,9 @@ fn native_workspace_tests_candidate_swap_and_trusted_retry_failure_never_leave_a
     sync_parent_directory_standalone(parent).expect("sync simulated crash state");
     let restarted = load_workspace_from(&path);
     assert!(
-            restored.is_ok(),
-            "a pinned reserve must repair the swapped candidate after the trusted retry fails"
-        );
+        restored.is_ok(),
+        "a pinned reserve must repair the swapped candidate after the trusted retry fails"
+    );
     assert_eq!(
         restarted.expect("restart must reconstruct the exact committed prior"),
         Some(previous)
