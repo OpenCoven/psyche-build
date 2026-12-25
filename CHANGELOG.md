@@ -4,34 +4,40 @@
 
 ## [0.0.6] - 2026-12-25
 
-**Hardening release for the macOS public beta on Apple silicon.** This release adds no features. It reconnects a terminal whose connection failed instead of treating it as ended, tightens the iOS pairing bridge and the local daemon, and updates dependencies that carried published advisories. Keep your saved workspace in place when upgrading.
+**Hardening release for the macOS public beta on Apple silicon.** This release adds no features. In the app, a terminal whose connection failed reconnects instead of being treated as ended, and the app framework moves past a published advisory. In the terminal cockpit run from a source checkout, the iOS pairing bridge and the local daemon are tightened. Keep your saved workspace in place when upgrading.
 
 ### Changed
 
-- When the app starts with no project, Add a project opens (#687).
+- When the app starts with no project, Add a project opens. It stays closed when the saved workspace could not be restored, so that notice stays in view (#687).
 - Terminal output reaches the window as one encoded block per batch instead of a list of numbers, so heavy output takes less work to deliver (#683).
 - In the file editor, unquoted YAML numbers, booleans and `null` are colored as values (#700).
 
 ### Fixed
 
-- A terminal whose connection failed while its shell kept running shows as disconnected, not exited. Retry in the pane menu reconnects the same shell. If the app cannot tell whether a shell is still running, Retry checks again before it starts a new one, and Stop cancels a Retry that is still checking (#645).
+- A terminal whose connection failed while its shell kept running shows as disconnected, not exited, and its session row keeps the word "disconnected" whole. Retry in the pane menu reconnects the same shell. If the app cannot tell whether a shell is still running, Retry checks again before it starts a new one, and Stop cancels a Retry that is still checking (#645, #705).
 - If the app's terminal socket file is missing, restored terminals can still be retried or closed (#645).
 - If removing a project stops a shell but the workspace cannot be saved, the pane comes back with a working Retry (#645).
-- A disconnected session's row keeps the word "disconnected" whole; its branch name shortens instead (#705).
 
 ### Security
 
-- The app framework moves to Tauri 2.11.6, which closes an IPC access-control gap in Tauri's fetch command (GHSA-w28w-mhc8-qvjv, high) (#696).
-- The WebSocket library under the iOS pairing bridge and the local daemon moves to ws 8.23.4, outside four high-severity advisories that the library's own repository publishes (#700).
-- Five Rust libraries move to patch releases outside their published advisories: zerovec, rustix, url, bumpalo, and quick-xml by way of plist 1.10. Review found none of them reachable with untrusted input in the app (#702).
-- A terminal-UI dependency moves to es-toolkit 1.53.2, outside Dependabot alert 46 (#694).
-- iOS pairing bridge: a request's idempotency key is remembered per paired device, so two devices that reuse a key no longer share one outcome (#633). Device tokens are compared by digest, with every record compared (#634).
-- Local daemon and control socket: the daemon refuses connections from web pages, and never replaces a token file it cannot read. The control socket's folder and permissions are checked before it listens, and a connection that has not authenticated is closed after ten seconds (#635).
-- A test's failure message no longer prints the workspace value it checks (code scanning alert 50, #688).
+In the app:
+
+- The app framework moves to Tauri 2.11.6. Large responses on Tauri's internal channel are bound to the web view they were made for, so one web view cannot read or drain another's (GHSA-w28w-mhc8-qvjv, high) (#696).
+- Five Rust libraries in the app move outside their published advisories: zerovec, rustix, url, bumpalo, and quick-xml by way of plist 1.10. Review rated each one's reach in the app as low (#702).
+- Code scanning flagged a test whose failure message printed the value it checked. It no longer does; no app code changed (#688).
+
+In the terminal cockpit, run from a source checkout:
+
+- The WebSocket library under the iOS pairing bridge and the local daemon moves to ws 8.23.4, outside four high-severity denial-of-service advisories published by the library's repository (#700).
+- The terminal UI's es-toolkit moves to 1.53.2, outside GHSA-mc5p-3gj7-h877 (high) (#694).
+- A pane-spawn request's idempotency key is kept per paired device. Spawning a pane from a device is not enabled yet; this prepares the bridge for it (#633).
+- The bridge compares device tokens by digest, and compares every paired device's record (#634).
+- The local daemon refuses WebSocket connections from web pages. It no longer replaces a token file it cannot read, or one that is empty or too short: it stops with an error and leaves the file as it is. Restore the file, or delete it to create a new token (#635).
+- The control socket's folder is checked before the socket listens, and the control server stops if the socket cannot be restricted to you. A connection that has not authenticated within ten seconds is closed (#635).
 
 ### Upgrade and rollback
 
-Save your work and quit the previous app before opening 0.0.6. Keep a backup of the workspace. The workspace, settings, paired-device and daemon token formats are unchanged. If you need to roll back, verify the 0.0.5 DMG against its published checksums and replace only the app. Intel qualification is pending.
+Save your work and quit the previous app before opening 0.0.6. Keep a backup of the workspace. The workspace, settings, paired-device and daemon token formats are unchanged. The DMG updates only the app: if you run the terminal cockpit, the pairing bridge or the local daemon from a source checkout, update that checkout to `v0.0.6` separately. If you need to roll back, verify the 0.0.5 DMG against its published checksums and replace only the app. On 0.0.5, check that a shell has stopped before you use Retry, because 0.0.5 can mistake a lost connection for an exit and try to start a second session. Intel qualification is pending.
 
 ### Known Limitations
 
@@ -43,9 +49,9 @@ Save your work and quit the previous app before opening 0.0.6. Keep a backup of 
 - The browser pane does not handle downloads. Pop-up sign-in windows that message the page that opened them may not work (#674).
 - Suggestions list only files and folders inside the project (#674).
 - An agent CLI outside the known list shows as a plain shell (#674).
-- Three items from the iOS pairing bridge's security review stay open. The local daemon's token cannot be rotated or revoked yet. Paired devices' tokens are stored as issued, not as one-way verifiers. Revoking a device while it is connecting can leave that one connection open until it disconnects (#506).
-- Four Rust libraries keep advisories that no compatible release fixes yet. curve25519-dalek's applies only to builds made with a nightly compiler for AVX-512, and release builds use stable Rust. bit-vec, block-buffer and icu_normalizer carry low-severity advisories (#702).
-- Three major dependency updates wait for a later release: p-queue 10 (#659), windows 0.62 (#653) and webview2-com 0.39 (#487).
+- Three items from the security review of the pairing bridge and the local daemon stay open, all in the terminal cockpit run from a source checkout. The local daemon's token cannot be rotated or revoked yet. Paired devices' tokens are stored as issued, not as one-way verifiers. Revoking a device while it is connecting can leave that one connection open until it disconnects (#506).
+- Four Rust libraries keep published advisories. curve25519-dalek's applies only to builds made with a nightly compiler for AVX-512, and release builds use stable Rust. bit-vec and block-buffer have low-severity advisories that no compatible release fixes yet. icu_normalizer's low-severity fix waits for a larger update of its library family, and no locked library calls the affected functions (#702).
+- Three major dependency updates wait for a later release: p-queue 10 for the source-checkout CLI (#659), and windows 0.62 (#653) and webview2-com 0.39 (#487), which build only for Windows. No open alert involves them.
 
 ### TestFlight: What to Test
 
