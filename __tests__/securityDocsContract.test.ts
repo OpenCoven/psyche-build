@@ -84,4 +84,14 @@ describe('bridge security documentation truthfulness', () => {
     assert.match(security, /Its contents are not signed/);
     assert.doesNotMatch(security, /device list is tamper-proof|cannot be modified/i);
   });
+  it('states that a spawn key is scoped to a device, and what that does not give', () => {
+    // #506 item 8.
+    assert.match(security, /A spawn key belongs to the device that sent it/);
+    assert.match(security, /Keys are now remembered per device/);
+    assert.match(security, /a SHA-256 digest of the device's\s+token under a fixed prefix/);
+    assert.match(security, /remembers 128 keys for each paired device, for\s+at most 64 devices/);
+    assert.match(security, /Keys are held in memory\. After the cockpit restarts, a retry of a spawn that\s+succeeded before the restart opens a second pane/);
+    assert.match(security, /Only `panes\.spawn` has an idempotency key/);
+    assert.doesNotMatch(security, /exactly[- ]once/i);
+  });
 });
