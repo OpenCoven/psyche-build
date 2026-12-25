@@ -34,9 +34,11 @@ function errnoName(error: unknown): string | undefined {
  * other users away from it, before the socket exists.
  *
  * A socket is created with whatever the umask leaves and is restricted a
- * moment later; what covers that moment, and what stops another user from
- * replacing the socket afterwards, is the directory. It must be a real
- * directory, not a link, owned by this user.
+ * moment later. In the product's own directory, which is 0700, the directory
+ * covers that moment and stops another user from replacing the socket
+ * afterwards. A directory the caller chose covers only the replacing: other
+ * users who can enter it may connect in that moment. Either way it must be a
+ * real directory, not a link, owned by this user.
  *
  * `ownedByProduct` says the directory is the product's own runtime directory
  * (see `controlEndpointForProject`). That one is tightened to 0700. A

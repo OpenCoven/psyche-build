@@ -665,6 +665,8 @@ What this rule does not cover:
   and still sends the text of an unexpected error to an authenticated or
   unauthenticated local peer in its `internal` and `bad_request` errors.
 - Directory checks are skipped on Windows, where the endpoint is a named pipe.
+  The pipe keeps Windows' default access list; it is not narrowed to this
+  user.
 - A crash while the token is being created can leave a `*.tmp` file beside it.
 - Creating the token needs a file system with hard links. On one without them
   the daemon reports `Could not create the daemon token` and does not start.
