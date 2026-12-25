@@ -15148,6 +15148,11 @@
         return;
       }
     }
+    // In a terminal, a Control combination is the shell's: ⌃W deletes a word,
+    // ⌃B and ⌃F move the cursor, ⌃[ is Escape. Only ⌃T above and ⌃1–9 below
+    // are the app's there. ⌘ combinations stay the app's everywhere.
+    if (e.ctrlKey && !e.metaKey && isTerminalInput(e.target) &&
+        !/^[1-9]$/.test(String(e.key))) return;
     if (routeGitPaneShortcut(e)) return;
     var meta = e.metaKey || e.ctrlKey;
     if (!meta) return;

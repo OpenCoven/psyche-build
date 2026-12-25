@@ -567,6 +567,7 @@ describe('Tauri physical terminal panes', () => {
     >(functionSource('routeGlobalShortcut'), {
       runNewShellCommand: async () => undefined,
       routeGitPaneShortcut: () => false,
+      isTerminalInput: () => false,
       routeFilesShortcut: () => false,
       canvasThreadIds: () => [first.id, second.id],
       focusThread: harness.focusThread,
