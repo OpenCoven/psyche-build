@@ -931,7 +931,7 @@ fn native_workspace_tests_candidate_swap_and_trusted_retry_failure_never_leave_a
     let restarted = load_workspace_from(&path);
     assert!(
             restored.is_ok(),
-            "a pinned reserve must repair the swapped candidate after the trusted retry fails: {restored:?}"
+            "a pinned reserve must repair the swapped candidate after the trusted retry fails"
         );
     assert_eq!(
         restarted.expect("restart must reconstruct the exact committed prior"),
