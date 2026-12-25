@@ -1,7 +1,7 @@
+import { mkdtempSync } from 'node:fs';
 import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ControlServer, type ControlServerRuntime } from '../src/control/server.js';
@@ -33,8 +33,14 @@ let cleanups: Array<() => Promise<void>> = [];
 let externalStateRoots: TestControlStatePaths[] = [];
 let tempRoots: string[] = [];
 
+/**
+ * A socket in a directory of its own. The server refuses a directory that
+ * others can write to, which the shared temporary directory is on Linux.
+ */
 function socketPath(): string {
-  return path.join(tmpdir(), `psyche-ctl-${randomBytes(6).toString('hex')}.sock`);
+  const directory = mkdtempSync(path.join(tmpdir(), 'pctl-'));
+  tempRoots.push(directory);
+  return path.join(directory, 's.sock');
 }
 
 function credentialsPath(projectRoot: string): string {
