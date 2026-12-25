@@ -357,6 +357,44 @@ describe('New Session', () => {
   });
 });
 
+describe('starting with no project', () => {
+  const offer = (state: { projects: unknown[]; workspaceNotRestored?: boolean }) => {
+    const openAddProject = vi.fn();
+    const openAddProjectWhenEmpty = Function('state', 'openAddProject',
+      `"use strict"; return (${functionSource('openAddProjectWhenEmpty')});`)(
+      state, openAddProject,
+    ) as () => boolean;
+    return { opened: openAddProjectWhenEmpty(), openAddProject };
+  };
+
+  it('opens Add a project when the app starts with none', () => {
+    const { opened, openAddProject } = offer({ projects: [] });
+    expect(opened).toBe(true);
+    expect(openAddProject).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves a workspace with a project as it is', () => {
+    const { opened, openAddProject } = offer({ projects: [{ id: 'p' }] });
+    expect(opened).toBe(false);
+    expect(openAddProject).not.toHaveBeenCalled();
+  });
+
+  it('keeps the not-restored notice in view instead', () => {
+    const { opened, openAddProject } = offer({ projects: [], workspaceNotRestored: true });
+    expect(opened).toBe(false);
+    expect(openAddProject).not.toHaveBeenCalled();
+  });
+
+  it('asks once, after boot has finished restoring the workspace', () => {
+    const boot = functionSource('boot');
+    const restored = boot.indexOf('state.workspaceRestorePending = false;');
+    expect(restored).toBeGreaterThan(-1);
+    expect(boot.indexOf('openAddProjectWhenEmpty();')).toBeGreaterThan(restored);
+    expect(mainJs.match(/openAddProjectWhenEmpty\(\);/g)).toHaveLength(1);
+    expect(functionSource('handleBootFailure')).not.toContain('openAddProjectWhenEmpty');
+  });
+});
+
 describe('shells only', () => {
   it('offers no way to start an agent', () => {
     for (const source of [mainJs, indexHtml, stylesCss]) {

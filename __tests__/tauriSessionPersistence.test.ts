@@ -1928,10 +1928,12 @@ describe('Tauri workspace persistence model', () => {
       const sources = [
         'queueWorkspaceSave', 'saveWorkspaceNow', 'readSavedWorkspace', 'boot',
         'handleVisibilityChange', 'retryWorkspaceSave', 'setWorkspaceNotRestored', 'handleBootFailure',
-        'restoreSavedProjects',
+        'restoreSavedProjects', 'openAddProjectWhenEmpty',
       ].map(functionSource).join('\n');
       const noop = () => undefined;
+      const openAddProject = vi.fn();
       const dependencies: Record<string, unknown> = {
+        openAddProject,
         invoke, state, workspaceSaveNotice: notice, workspaceSaveNoticeText: noticeText,
         WORKSPACE_SAVE_NOTICE: { text: 'unsaved', action: 'Retry save' },
         workspaceSaveRetry: retryButton, showBootError: noop,
@@ -1983,7 +1985,7 @@ describe('Tauri workspace persistence model', () => {
         hide: () => void;
       };
       const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
-      return { page, disk, notice, noticeText, retryButton, settle, invoke, state };
+      return { page, disk, notice, noticeText, retryButton, settle, invoke, state, openAddProject };
     }
 
     test.each([
@@ -1991,7 +1993,7 @@ describe('Tauri workspace persistence model', () => {
       { roots: ['/repo', '/offline'], available: ['/repo'] },
       { roots: ['/a', '/b', '/c', '/d', '/e', '/f'], available: ['/a', '/b', '/c', '/d', '/e'] },
     ])('protects the full document when only $available can reopen from $roots', async ({ roots, available }) => {
-      const { page, disk, notice, noticeText, retryButton, settle, invoke } = bootRuntime();
+      const { page, disk, notice, noticeText, retryButton, settle, invoke, openAddProject } = bootRuntime();
       const original = {
         ...savedWorkspace,
         projects: roots.map((root, i) => ({ id: 'p' + i, root })),
@@ -2000,6 +2002,9 @@ describe('Tauri workspace persistence model', () => {
       disk.document = original;
       await page.boot({});
       expect(invoke).toHaveBeenCalledWith('native_project_reconcile', expect.objectContaining({ roots: available }));
+      // Even with no project reopened, the notice stays in view: the saved
+      // projects are not gone, and Add a project would cover what to do.
+      expect(openAddProject).not.toHaveBeenCalled();
       page.hide();
       await settle();
       expect(disk.document).toBe(original);
