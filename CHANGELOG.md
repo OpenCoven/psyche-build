@@ -2,6 +2,55 @@
 
 ## Unreleased
 
+## [0.0.6] - 2026-12-25
+
+**Hardening release for the macOS public beta on Apple silicon.** This release adds no features. It reconnects a terminal whose connection failed instead of treating it as ended, tightens the iOS pairing bridge and the local daemon, and updates dependencies that carried published advisories. Keep your saved workspace in place when upgrading.
+
+### Changed
+
+- When the app starts with no project, Add a project opens (#687).
+- Terminal output reaches the window as one encoded block per batch instead of a list of numbers, so heavy output takes less work to deliver (#683).
+- In the file editor, unquoted YAML numbers, booleans and `null` are colored as values (#700).
+
+### Fixed
+
+- A terminal whose connection failed while its shell kept running shows as disconnected, not exited. Retry in the pane menu reconnects the same shell. If the app cannot tell whether a shell is still running, Retry checks again before it starts a new one, and Stop cancels a Retry that is still checking (#645).
+- If the app's terminal socket file is missing, restored terminals can still be retried or closed (#645).
+- If removing a project stops a shell but the workspace cannot be saved, the pane comes back with a working Retry (#645).
+- A disconnected session's row keeps the word "disconnected" whole; its branch name shortens instead (#705).
+
+### Security
+
+- The app framework moves to Tauri 2.11.6, which closes an IPC access-control gap in Tauri's fetch command (GHSA-w28w-mhc8-qvjv, high) (#696).
+- The WebSocket library under the iOS pairing bridge and the local daemon moves to ws 8.23.4, outside four high-severity advisories that the library's own repository publishes (#700).
+- Five Rust libraries move to patch releases outside their published advisories: zerovec, rustix, url, bumpalo, and quick-xml by way of plist 1.10. Review found none of them reachable with untrusted input in the app (#702).
+- A terminal-UI dependency moves to es-toolkit 1.53.2, outside Dependabot alert 46 (#694).
+- iOS pairing bridge: a request's idempotency key is remembered per paired device, so two devices that reuse a key no longer share one outcome (#633). Device tokens are compared by digest, with every record compared (#634).
+- Local daemon and control socket: the daemon refuses connections from web pages, and never replaces a token file it cannot read. The control socket's folder and permissions are checked before it listens, and a connection that has not authenticated is closed after ten seconds (#635).
+- A test's failure message no longer prints the workspace value it checks (code scanning alert 50, #688).
+
+### Upgrade and rollback
+
+Save your work and quit the previous app before opening 0.0.6. Keep a backup of the workspace. The workspace, settings, paired-device and daemon token formats are unchanged. If you need to roll back, verify the 0.0.5 DMG against its published checksums and replace only the app. Intel qualification is pending.
+
+### Known Limitations
+
+- For `claude`, `opencode`, `codex`, `gemini`, `qwen`, `pi`, `cursor`, and `copilot`, other processes running as the same macOS user can read the initial prompt on the command line. Do not put a secret in an initial prompt for these agents. See [Agent prompt transport](https://github.com/OpenCoven/psyche-build/blob/v0.0.6/docs/AGENT-PROMPT-TRANSPORT.md#known-limitation-in-the-macos-public-beta) (#523).
+- The macOS app does not check for updates. It has no update signing key, so it makes no update request and shows no update notice. Run `brew upgrade --cask psyche-build` or download the DMG and verify it against the release’s `SHA256SUMS` (#477).
+- Creating a support bundle from Settings requires Node.js. The bundle omits terminal content and authoritative receipt data. Its snapshots are unverified (#476).
+- Cloning a private repository needs GitHub sign-in on the Mac, through Git's own credentials (#674).
+- If the app quits during a clone, a hidden `.psyche-clone-` folder can stay in the projects location. You can delete it (#674).
+- The browser pane does not handle downloads. Pop-up sign-in windows that message the page that opened them may not work (#674).
+- Suggestions list only files and folders inside the project (#674).
+- An agent CLI outside the known list shows as a plain shell (#674).
+- Three items from the iOS pairing bridge's security review stay open. The local daemon's token cannot be rotated or revoked yet. Paired devices' tokens are stored as issued, not as one-way verifiers. Revoking a device while it is connecting can leave that one connection open until it disconnects (#506).
+- Four Rust libraries keep advisories that no compatible release fixes yet. curve25519-dalek's applies only to builds made with a nightly compiler for AVX-512, and release builds use stable Rust. bit-vec, block-buffer and icu_normalizer carry low-severity advisories (#702).
+- Three major dependency updates wait for a later release: p-queue 10 (#659), windows 0.62 (#653) and webview2-com 0.39 (#487).
+
+### TestFlight: What to Test
+
+This release targets macOS and uploads no iOS build. It adds no new iOS test scope; the pairing test scope noted for 0.0.5 still applies to the next iOS build.
+
 ## [0.0.5] - 2026-12-17
 
 **macOS public beta for Apple silicon.** This release reworks the cockpit around projects and shells. You can add a project from GitHub, choose which projects the sidebar shows, see which agent CLI each shell runs, follow links in the browser pane, and take suggestions as you type at a shell prompt. Keep your saved workspace in place when upgrading.
