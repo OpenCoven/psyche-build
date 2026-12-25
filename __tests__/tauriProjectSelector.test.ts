@@ -535,6 +535,13 @@ describe('long names on a narrow window', () => {
     expect(rule('.session-row-branch')).toMatch(/flex: 0 1 auto;/);
   });
 
+  it('never shortens a lost connection\'s state; the branch gives way instead', () => {
+    // Beside the Retry badge, 66% of the line cut "disconnected" to "disconnec…".
+    const cap = stylesCss.indexOf('.session-row-detail { flex: none; max-width: 66%; }');
+    const uncap = stylesCss.indexOf('.session-row.status-disconnected .session-row-detail { max-width: none; }');
+    expect(uncap).toBeGreaterThan(cap);
+  });
+
   it('gives the folder hint a muted place after the project name', () => {
     expect(stylesCss).toContain('.session-project-name.has-hint { flex: 0 1 auto; }');
     expect(rule('.session-project-hint')).toMatch(/color: var\(--muted\);/);
