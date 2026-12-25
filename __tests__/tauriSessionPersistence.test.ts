@@ -1714,6 +1714,70 @@ describe('Tauri workspace persistence model', () => {
     expect(nativeCreate).toContain('finally');
   });
 
+  test.each(['live', 'gone', 'closing'] as const)('Retry resolves unknown session discovery before acting (%s)', async (outcome) => {
+    const thread = {
+      id: 'panel', projectId: 'project', launch: { launchKind: 'shell' },
+      status: 'failed', persistentLive: false, sessionDiscoveryPending: true, closeStarted: false,
+    };
+    const create = vi.fn();
+    const attach = vi.fn().mockResolvedValue(true);
+    const invalidLists = [null, [123], [' '], ['one '], ['bad/id'], ['x'.repeat(97)], ['bad\n']];
+    const invoke = vi.fn().mockRejectedValueOnce(new Error('offline'));
+    for (const list of invalidLists) invoke.mockResolvedValueOnce(list);
+    invoke.mockImplementationOnce(async () => {
+      thread.closeStarted = outcome === 'closing';
+      return outcome === 'gone' ? [] : ['panel'];
+    });
+    const retry = compileFunction<(id: string) => Promise<boolean>>(functionSource('retryThread'), {
+      findThread: () => thread, isLiveThread: () => true, isPersistentThread: () => true,
+      findProject: () => ({}), setStatus: vi.fn(),
+      invoke: compileFunction(functionSource('invoke'), { invokeNative: invoke, statusController: null }),
+      createNativeSessionForThread: create, attachThreadClientAndResolveRecovery: attach,
+    });
+    for (let attempt = 0; attempt < invalidLists.length + 1; attempt += 1) {
+      expect(await retry(thread.id)).toBe(false);
+      expect(thread.sessionDiscoveryPending).toBe(true);
+      expect(create).not.toHaveBeenCalled();
+      expect(attach).not.toHaveBeenCalled();
+    }
+    expect(await retry(thread.id)).toBe(outcome !== 'closing');
+    expect(invoke.mock.calls.map(([name]) => name)).toEqual(Array(invalidLists.length + 2).fill('native_session_list'));
+    expect(create).toHaveBeenCalledTimes(outcome === 'gone' ? 1 : 0);
+    expect(attach).toHaveBeenCalledTimes(outcome === 'closing' ? 0 : 1);
+    expect(thread.sessionDiscoveryPending).toBe(outcome === 'closing');
+  });
+
+  test.each([true, false])('Retry reattaches after a successful create but failed first attach (pre-admission %s)', async (initial) => {
+    const thread = {
+      id: 'panel', projectId: 'project', launch: { launchKind: 'shell' },
+      status: 'failed', persistentLive: false,
+    };
+    const create = vi.fn().mockResolvedValueOnce(true).mockRejectedValue(new Error('already exists'));
+    const createNativeSessionForThread = compileFunction<(pane: typeof thread, opts?: object) => Promise<unknown>>(
+      functionSource('createNativeSessionForThread'), {
+        findProject: () => ({}), isLiveThread: () => true, nativeSessionRequest: () => ({}),
+        nativeSessionCreatesByProject: new Map(), projectNativeSessionCreateCount: () => 0, invoke: create,
+      },
+    );
+    const attach = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    const retry = compileFunction<(id: string) => Promise<boolean>>(functionSource('retryThread'), {
+      findThread: () => thread, isLiveThread: () => true, isPersistentThread: () => true, setStatus: vi.fn(),
+      createNativeSessionForThread, attachThreadClientAndResolveRecovery: attach,
+    });
+    if (initial) {
+      await createNativeSessionForThread(thread, { mode: 'pre-admission' });
+      expect(await attach(thread)).toBe(false);
+    } else {
+      expect(await retry(thread.id)).toBe(false);
+    }
+    expect(await retry(thread.id)).toBe(true);
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(attach).toHaveBeenCalledTimes(2);
+    thread.persistentLive = false;
+    await expect(createNativeSessionForThread(thread)).rejects.toThrow('already exists');
+    expect(thread.persistentLive).toBe(false);
+  });
+
   test('attaches disposable PTYs with the Rust sessionId contract', () => {
     const attach = functionSource('attachThreadClient');
     expect(attach).toContain('attachPtyAfterReload({');
@@ -1764,6 +1828,216 @@ describe('Tauri workspace persistence model', () => {
         status: live ? 'failed' : 'exited', exitCode: 0, persistentLive: live,
       });
       expect(thread.term.write).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  function pendingTerminalCall<T>() {
+    let resolve!: (value: T) => void;
+    let reject!: (error: Error) => void;
+    const promise = new Promise<T>((ok, fail) => { resolve = ok; reject = fail; });
+    return { promise, resolve, reject };
+  }
+
+  function closeRace(replies: Record<string, () => Promise<unknown>>) {
+    const thread: Record<string, any> = {
+      id: 'pane', projectId: 'p', kind: 'shell', launch: { launchKind: 'shell' },
+      status: 'running', persistentLive: true, ptyStarted: false, metricsGeneration: 0,
+    };
+    const state = { threads: [thread], projects: [{ id: 'p', root: '/project' }], openFiles: [] };
+    const invoke = vi.fn(async (command: string, _args?: unknown) => replies[command]?.() ?? true);
+    const noop = () => undefined;
+    const saveWorkspaceSoon = vi.fn();
+    const mountTerminal = vi.fn((pane: typeof thread) => {
+      expect(state.threads).toContain(pane);
+      expect(pane.terminalController).toBeNull();
+      pane.pane = { status: pane.status };
+    });
+    const deps = {
+      mountTerminal,
+      state, invoke, saveWorkspaceSoon, saveWorkspaceNow: noop, setStatus: noop,
+      createNativeSessionForThread: () => invoke('native_session_create'),
+      attachThreadClientAndResolveRecovery: () => invoke('pty_attach'),
+      attentionTracker: { forget: noop }, syncThreadAttentionChrome: noop, clearThreadAttention: noop,
+      ensureThreadPtyController: noop, syncThreadPaneMetadata: noop, refreshTabs: noop, refreshSidebar: noop,
+      PTY_ATTACH_RETRY_DELAYS_MS: [120], forgetThreadInSets: noop, detachThreadPane: noop,
+      renderPaneWorkspace: noop, projectNativeSessionCreateCount: () => 0,
+      fileNavigationInFlight: false, fileDecisionInFlight: false, guardDirtyFiles: () => true,
+      closingNativeProjectRoots: new Set(), beginWorkspaceSaveCriticalSection: noop,
+      flushWorkspaceSaveCriticalSection: async () => { throw new Error('write denied'); },
+      finishWorkspaceSaveCriticalSection: noop, syncProjectBrowser: noop, filesPanes: new Map(),
+      covenDiscovery: {}, PsycheSessions: { invalidateCovenRequests: noop },
+    };
+    const functions = [
+      'findThread', 'findProject', 'isPersistentThread', 'isLiveThread', 'stopThreadPty',
+      'attachThreadClient', 'attachPtyAfterReload', 'handlePtyExit', 'settlePaneAfterFailedClose',
+      'closeThread', 'removeProject', 'retryThread',
+    ].map(functionSource).join('\n');
+    const api: {
+      attachThreadClient: (pane: typeof thread) => Promise<boolean>;
+      handlePtyExit: (payload: object) => Promise<boolean>;
+      closeThread: (id: string) => Promise<boolean>;
+      removeProject: (id: string) => Promise<boolean>;
+      retryThread: (id: string) => Promise<boolean>;
+    } = Function(...Object.keys(deps), '"use strict";\n' + functions +
+      '\nreturn { attachThreadClient, handlePtyExit, closeThread, removeProject, retryThread };')(...Object.values(deps));
+    return { ...api, mountTerminal, thread, state, invoke, saveWorkspaceSoon };
+  }
+
+  test('rollback restores the exited terminal and its Retry menu without restarting a stopped shell', async () => {
+    const h = closeRace({});
+    const dispose = vi.fn();
+    const oldPane = { status: 'running' };
+    Object.assign(h.thread, {
+      pane: oldPane, terminalController: { dispose }, ptyStarted: true, ptyGeneration: 7,
+    });
+    expect(await h.removeProject('p')).toBe(false);
+    expect(dispose).toHaveBeenCalledOnce();
+    expect(h.mountTerminal).toHaveBeenCalledExactlyOnceWith(h.thread);
+    expect(h.thread.pane).not.toBe(oldPane);
+    expect(h.thread.pane).toEqual({ status: 'exited' });
+    expect(h.invoke.mock.calls.map(([name]) => name)).toEqual(['native_session_stop', 'pty_stop']);
+    expect(await h.retryThread('pane')).toBe(true);
+    expect(h.invoke.mock.calls.slice(-2).map(([name]) => name)).toEqual(['native_session_create', 'pty_attach']);
+  });
+
+  test.each([false, true])('Stop cancels discovery before Retry can launch a session (refused: %s)', async (refused) => {
+    const list = pendingTerminalCall<string[]>();
+    const h = closeRace({
+      native_session_list: () => list.promise,
+      native_session_stop: async () => { if (refused) throw new Error('refused'); },
+    });
+    Object.assign(h.thread, { status: 'failed', sessionDiscoveryPending: true });
+    const retry = h.retryThread('pane');
+    const close = h.closeThread('pane');
+    list.resolve([]);
+    expect(await retry).toBe(false);
+    expect(await close).toBe(!refused);
+    const commands = () => h.invoke.mock.calls.map(([command]) => command);
+    expect(commands()).not.toContain('native_session_create');
+    expect(commands()).not.toContain('pty_attach');
+    if (refused) {
+      expect(h.thread.sessionDiscoveryPending).toBe(true);
+      expect(await h.retryThread('pane')).toBe(true);
+      expect(commands().slice(-3)).toEqual(['native_session_list', 'native_session_create', 'pty_attach']);
+    }
+  });
+
+  test.each([7, 8])('a refused close retains only the early exit for the acknowledged generation %s', async (generation) => {
+    const attach = pendingTerminalCall<{ generation: number }>();
+    const stop = pendingTerminalCall<void>();
+    const h = closeRace({
+      pty_attach: () => attach.promise, native_session_stop: () => stop.promise,
+      native_session_list: async () => ['pane'],
+    });
+    const starting = h.attachThreadClient(h.thread);
+    const closing = h.closeThread('pane');
+    await h.handlePtyExit({ thread_id: 'pane', generation: 7, code: 0 });
+    await h.handlePtyExit({ thread_id: 'pane', generation: 6, code: 1 });
+    stop.reject(new Error('refused'));
+    expect(await closing).toBe(false);
+    attach.resolve({ generation });
+    expect(await starting).toBe(generation === 8);
+    expect(h.thread).toMatchObject(generation === 8
+      ? { status: 'running', ptyStarted: true, ptyGeneration: 8 }
+      : { status: 'failed', ptyStarted: false, persistentLive: true, exitCode: 0 });
+  });
+
+  test('an exit after attachment acknowledgement but before Stop refusal rechecks the session', async () => {
+    const stop = pendingTerminalCall<void>();
+    const h = closeRace({
+      pty_attach: async () => ({ generation: 7 }), native_session_stop: () => stop.promise,
+      native_session_list: async () => [],
+    });
+    const starting = h.attachThreadClient(h.thread);
+    const closing = h.closeThread('pane');
+    expect(await starting).toBe(false);
+    await h.handlePtyExit({ thread_id: 'pane', generation: 7, code: 0 });
+    stop.reject(new Error('refused'));
+    expect(await closing).toBe(false);
+    expect(h.thread).toMatchObject({ status: 'exited', persistentLive: false, exitCode: 0 });
+  });
+
+  test.each(['acknowledged', 'pending', 'backoff', 'current'])('replacement compares early exits to its own attachment (%s)', async (order) => {
+    vi.useFakeTimers();
+    try {
+      const first = pendingTerminalCall<{ generation: number }>();
+      const second = pendingTerminalCall<{ generation: number }>();
+      let attempts = 0;
+      const h = closeRace({
+        pty_attach: async () => {
+          if (++attempts === 1) return first.promise;
+          if (order === 'backoff' && attempts === 2) throw new Error("thread 'pane' cleanup in progress");
+          return second.promise;
+        },
+        native_session_list: async () => ['pane'],
+      });
+      const prior = h.attachThreadClient(h.thread);
+      if (order !== 'pending') {
+        first.resolve({ generation: 7 });
+        expect(await prior).toBe(true);
+      }
+      expect(await h.removeProject('p')).toBe(false);
+      h.thread.persistentLive = true;
+      const replacement = h.attachThreadClient(h.thread);
+      await vi.advanceTimersByTimeAsync(0);
+      const current = order === 'current';
+      await h.handlePtyExit({ thread_id: 'pane', generation: current ? 8 : 7, code: 0 });
+      if (order === 'pending') {
+        first.resolve({ generation: 7 });
+        expect(await prior).toBe(false);
+      }
+      await vi.runAllTimersAsync();
+      second.resolve({ generation: 8 });
+      expect(await replacement).toBe(!current);
+      expect(h.thread).toMatchObject(current
+        ? { status: 'failed', ptyStarted: false, exitCode: 0 }
+        : { status: 'running', ptyStarted: true, ptyGeneration: 8 });
+      expect(h.invoke).not.toHaveBeenCalledWith('pty_stop', expect.objectContaining({ generation: 8 }));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test.each([false, true])('closing retires pending exit discovery even after removal rollback (%s)', async (rollback) => {
+    const list = pendingTerminalCall<string[]>();
+    const h = closeRace({ native_session_list: () => list.promise });
+    Object.assign(h.thread, { ptyGeneration: 7, ptyStarted: true });
+    const exit = h.handlePtyExit({ thread_id: 'pane', generation: 7, code: 0 });
+    if (rollback) expect(await h.removeProject('p')).toBe(false);
+    else expect(await h.closeThread('pane')).toBe(true);
+    list.resolve(['pane']);
+    expect(await exit).toBe(false);
+    expect(h.saveWorkspaceSoon).not.toHaveBeenCalled();
+    if (rollback) expect(h.thread).toMatchObject({ status: 'exited', persistentLive: false });
+    else expect(h.state.threads).toHaveLength(0);
+  });
+
+  test.each(['success', 'failure', 'backoff'])('rollback retires pre-stop attachment (%s)', async (result) => {
+    vi.useFakeTimers();
+    try {
+      const first = pendingTerminalCall<{ generation: number }>();
+      let calls = 0;
+      const h = closeRace({ pty_attach: async () => ++calls === 1 ? first.promise : { generation: 9 } });
+      const starting = h.attachThreadClient(h.thread);
+      if (result === 'backoff') {
+        first.reject(new Error("thread 'pane' already running"));
+        await vi.advanceTimersByTimeAsync(0);
+        expect(vi.getTimerCount()).toBe(1);
+      }
+      expect(await h.removeProject('p')).toBe(false);
+      expect(h.state.threads).toEqual([h.thread]);
+      expect(h.thread).toMatchObject({ status: 'exited', persistentLive: false, startInFlight: false });
+      if (result === 'success') first.resolve({ generation: 7 });
+      else if (result === 'failure') first.reject(new Error('refused'));
+      await vi.runAllTimersAsync();
+      expect(await starting).toBe(false);
+      expect(calls).toBe(1);
+      expect(h.thread).toMatchObject({ status: 'exited', ptyStarted: false });
+      if (result === 'success') {
+        expect(h.invoke).toHaveBeenCalledWith('pty_stop', expect.objectContaining({ threadId: 'pane', generation: 7 }));
+      }
     } finally {
       vi.useRealTimers();
     }
@@ -1910,6 +2184,7 @@ describe('Tauri workspace persistence model', () => {
     // Runs the shipped boot, load, save and page-hide code against one stored
     // document, so a lost pane shows up as a changed document.
     function bootRuntime(answers: Record<string, () => unknown> = {}, realModel = false) {
+      const observedDiscovery = vi.fn();
       const disk = { document: savedWorkspace as Record<string, any> };
       const notice = { hidden: true };
       const noticeText = { textContent: 'unsaved' };
@@ -1950,8 +2225,9 @@ describe('Tauri workspace persistence model', () => {
         },
         migrateProjectRoot: (project: object, _old: string, root: string) => ({ ...project, root }),
         mergeRestoredProject: noop,
-        restorePersistedSessions: async (saved: any) => {
+        restorePersistedSessions: async (saved: any, liveIds: string[] | null) => {
           answers.restorePersistedSessions?.();
+          observedDiscovery(liveIds);
           state.threads = saved.sessions.filter((session: { projectId?: string }) =>
             !session.projectId || state.projects.some((project) => (project as { id: string }).id === session.projectId),
           );
@@ -1985,7 +2261,7 @@ describe('Tauri workspace persistence model', () => {
         hide: () => void;
       };
       const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
-      return { page, disk, notice, noticeText, retryButton, settle, invoke, state, openAddProject };
+      return { page, disk, notice, noticeText, retryButton, settle, invoke, state, openAddProject, observedDiscovery };
     }
 
     test.each([
@@ -2076,6 +2352,15 @@ describe('Tauri workspace persistence model', () => {
       expect(state.threads).toEqual([]);
       expect(notice.hidden).toBe(false);
       expect(disk.document).toBe(original);
+    });
+
+    test('startup distinguishes failed discovery from a confirmed empty server', async () => {
+      const failed = bootRuntime({ native_session_list: () => Promise.reject(new Error('unavailable')) });
+      const empty = bootRuntime({ native_session_list: () => [] });
+      await failed.page.boot({});
+      await empty.page.boot({});
+      expect(failed.observedDiscovery).toHaveBeenCalledWith(null);
+      expect(empty.observedDiscovery).toHaveBeenCalledWith([]);
     });
 
     test('a pending session list cannot authorize a new pane or satisfy a durable save', async () => {
