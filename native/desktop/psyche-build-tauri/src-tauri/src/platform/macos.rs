@@ -1,6 +1,8 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+use objc2::MainThreadMarker;
+use objc2_app_kit::{NSWindow, NSWindowButton};
 use tauri::Manager;
 use window_vibrancy::{apply_vibrancy, NSVisualEffectMaterial, NSVisualEffectState};
 
@@ -82,6 +84,44 @@ pub(super) fn configure_window(app: &tauri::App) -> Result<(), String> {
             Some(NSVisualEffectState::Active),
             Some(10.0),
         );
+    }
+    Ok(())
+}
+
+/// Shows or hides the close, minimize and zoom buttons. They are drawn over the
+/// web content (`titleBarStyle: Overlay`), so only AppKit can remove them. The
+/// window stays closable and miniaturizable: ⌘W, ⌘M and the menus still work.
+pub(super) fn set_window_controls_visible(
+    window: &tauri::Window,
+    visible: bool,
+) -> Result<(), String> {
+    MainThreadMarker::new().ok_or("window controls require the main thread")?;
+    let handle = window
+        .ns_window()
+        .map_err(|error| format!("window handle unavailable: {error}"))?
+        .cast::<NSWindow>();
+    // SAFETY: Tauri returns this live window's NSWindow, and the marker above
+    // proves this is the main thread, where AppKit may be used.
+    let ns_window = unsafe { handle.as_ref() }.ok_or("window handle unavailable")?;
+    for button in [
+        NSWindowButton::CloseButton,
+        NSWindowButton::MiniaturizeButton,
+        NSWindowButton::ZoomButton,
+    ] {
+        if let Some(button) = ns_window.standardWindowButton(button) {
+            button.setHidden(!visible);
+        }
+    }
+    // Showing a button makes AppKit lay all three out at its own default spot.
+    // The window library moves them to `trafficLightPosition` whenever the
+    // content view draws, so have it draw again.
+    if visible {
+        if let Some(content) = ns_window.contentView() {
+            content.setNeedsDisplay(true);
+            for view in content.subviews().iter() {
+                view.setNeedsDisplay(true);
+            }
+        }
     }
     Ok(())
 }

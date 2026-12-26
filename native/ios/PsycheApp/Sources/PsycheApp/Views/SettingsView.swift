@@ -74,7 +74,7 @@ struct SettingsView: View {
                     .frame(minHeight: PsycheTheme.minimumTapTarget)
                     .accessibilityIdentifier("settings-pair-host")
             } footer: {
-                Text("Pairing exchanges a token with a host on your local network.")
+                Text("Connect to your Mac over Tailscale using :pair in the Psyche Build terminal.")
             }
 
             Section("Diagnostics") {
@@ -96,9 +96,7 @@ struct SettingsView: View {
         .navigationTitle("Settings")
         .accessibilityIdentifier("settings-view")
         .sheet(isPresented: $isPairSheetPresented) {
-            PairHostSheet { host, _ in
-                model.recordPairedHostName(host)
-            }
+            PairHostSheet()
         }
     }
 

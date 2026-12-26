@@ -3,8 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { render } from 'ink-testing-library';
 import { Text } from 'ink';
 import { useInputHandling } from '../src/hooks/useInputHandling.js';
-import type { PopupManager } from '../src/services/PopupManager.js';
-import type { PsychePane } from '../src/types.js';
+import { inputFixture } from './helpers/inputFixture.js';
 import type { CovenSessionsLoadState } from '../src/utils/covenSessions.js';
 
 vi.mock('../src/utils/remotePaneActions.js', () => ({
@@ -13,18 +12,6 @@ vi.mock('../src/utils/remotePaneActions.js', () => ({
 }));
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
-function pane(overrides: Partial<PsychePane> = {}): PsychePane {
-  return {
-    id: 'psyche-1',
-    slug: 'thread-a',
-    prompt: '',
-    paneId: '%1',
-    projectRoot: '/repo',
-    projectName: 'Repo',
-    ...overrides,
-  };
-}
 
 function Harness({
   onToggleSidePanel,
@@ -39,75 +26,13 @@ function Harness({
   setStatusMessage?: (...args: any[]) => any;
   covenSessionsState?: CovenSessionsLoadState;
 }) {
-  const params = {
-    panes: [pane()],
-    selectedIndex: 0,
-    setSelectedIndex: vi.fn(),
-    isCreatingPane: false,
-    setIsCreatingPane: vi.fn(),
-    runningCommand: false,
-    isUpdating: false,
-    isLoading: false,
-    ignoreInput: false,
-    isDevMode: false,
-    quitConfirmMode: false,
-    setQuitConfirmMode: vi.fn(),
-    showCommandPrompt: null,
-    setShowCommandPrompt: vi.fn(),
-    commandInput: '',
-    setCommandInput: vi.fn(),
-    showFileCopyPrompt: false,
-    setShowFileCopyPrompt: vi.fn(),
-    currentCommandType: null,
-    setCurrentCommandType: vi.fn(),
-    projectSettings: {},
-    saveSettings: vi.fn(),
-    settingsManager: {},
-    // Only the methods this test exercises; PopupManager has ~29 members.
-    popupManager: {
-      launchKebabMenuPopup: vi.fn(async () => null),
-      launchSettingsPopup: vi.fn(async () => null),
-    } as unknown as PopupManager,
-    actionSystem: {
-      actionState: {},
-      executeAction: vi.fn(),
-      executeCallback: vi.fn(),
-      clearDialog: vi.fn(),
-      clearStatus: vi.fn(),
-      setActionState: vi.fn(),
-    },
-    controlPaneId: '%0',
-    trackProjectActivity: vi.fn(async (work: () => unknown) => await work()),
-    setStatusMessage,
-    copyNonGitFiles: vi.fn(),
-    runCommandInternal: vi.fn(),
-    handlePaneCreationWithAgent: vi.fn(),
-    openRitual: vi.fn(),
-    handleCreateChildWorktree: vi.fn(),
-    handleReopenWorktree: vi.fn(),
-    setDevSourceFromPane: vi.fn(),
-    refreshPsycheSettings: vi.fn(),
-    savePanes: vi.fn(),
-    sidebarProjects: [{ projectRoot: '/repo', projectName: 'Repo' }],
-    saveSidebarProjects: vi.fn(async (projects) => projects),
-    loadPanes: vi.fn(),
-    cleanExit: vi.fn(),
-    getAvailableAgentsForProject: vi.fn(() => []),
-    panesFile: '/tmp/psyche.config.json',
-    projectRoot: '/repo',
-    projectActionItems: [],
-    covenSessionsState,
-    findCardInDirection: vi.fn(() => null),
+  useInputHandling(inputFixture({
     onToggleSidePanel,
     sidePanelCollapsed,
     sidePanelWidth,
-  } as Parameters<typeof useInputHandling>[0] & {
-    onToggleSidePanel: () => void;
-    sidePanelCollapsed: boolean;
-    sidePanelWidth: number;
-  };
-
-  useInputHandling(params as Parameters<typeof useInputHandling>[0]);
+    setStatusMessage,
+    covenSessionsState,
+  }));
 
   return <Text>psyche</Text>;
 }

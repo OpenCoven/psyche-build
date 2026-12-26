@@ -61,16 +61,20 @@ function createModalFocusScope({ dialog, getActiveElement, getTargets, getPrefer
   };
 }
 
-export function createHelpModalController({ dialog, trigger, action, close, getActiveElement, onVisibilityChange = () => {} }) {
+export function createHelpModalController({ dialog, trigger, action, close, controls = [], getActiveElement, onVisibilityChange = () => {} }) {
   let previousFocus = null;
-  const scope = createModalFocusScope({ dialog, getActiveElement, getTargets: () => [action, close],
-    getPreferred: () => action.disabled ? close : action, onEscape: () => setOpen(false) });
+  // Settings opens on Close, the first thing in the card, so an Enter straight
+  // away closes it instead of opening a folder picker. Tab then follows the
+  // card from top to bottom.
+  const first = () => close;
+  const scope = createModalFocusScope({ dialog, getActiveElement, getTargets: () => [close, ...controls, action],
+    getPreferred: first, onEscape: () => setOpen(false) });
   function setOpen(open) {
     const wasOpen = !dialog.hidden;
     if (open && !wasOpen) previousFocus = getActiveElement();
     dialog.hidden = !open;
     trigger.setAttribute('aria-expanded', String(open));
-    if (open) { scope.activate(); (action.disabled ? close : action).focus(); }
+    if (open) { scope.activate(); first().focus(); }
     else {
       scope.release();
       if (!wasOpen) { onVisibilityChange(); return; }

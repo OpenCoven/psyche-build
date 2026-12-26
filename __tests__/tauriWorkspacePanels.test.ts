@@ -1,3 +1,4 @@
+import { createDeferred as deferred } from './utils/deferred.js';
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -98,16 +99,6 @@ function compileCloseThreadPaneDependencies(
   const paneLayoutForThread = compileExtractedFunction<
     (surface: Record<string, unknown> | null) => Record<string, unknown> | null
   >('paneLayoutForThread', { paneLayoutFor });
-  const findFocusSet = compileExtractedFunction<(id: string) => null>(
-    'findFocusSet',
-    { focusSets: [] },
-  );
-  const scopedPaneRoot = compileExtractedFunction<
-    (layout: Record<string, unknown>) => unknown
-  >('scopedPaneRoot', { findFocusSet, canvasSurfaceById, PsychePanes });
-  const paneFocusEligible = compileExtractedFunction<
-    (layout: Record<string, unknown> | null, threadId: string) => boolean
-  >('paneFocusEligible', { scopedPaneRoot, PsychePanes });
   const browserPaneLifecycle = compileExtractedFunction<
     (thread: object | null) => { tearingDown: boolean }
   >('browserPaneLifecycle', { browserPaneLifecycleStates: new WeakMap() });
@@ -116,8 +107,8 @@ function compileCloseThreadPaneDependencies(
     { browserPaneLifecycle },
   );
   const paneSurfaceFocusEligible = compileExtractedFunction<
-    (layout: Record<string, unknown> | null, surface: Record<string, unknown> | null) => boolean
-  >('paneSurfaceFocusEligible', { browserPaneIsClosing, paneFocusEligible });
+    (surface: Record<string, unknown> | null) => boolean
+  >('paneSurfaceFocusEligible', { browserPaneIsClosing });
   const resolvePaneFocusSuccessor = compileExtractedFunction<
     (
       layout: Record<string, unknown> | null,
@@ -127,7 +118,6 @@ function compileCloseThreadPaneDependencies(
   >('resolvePaneFocusSuccessor', {
     canvasSurfaceById,
     paneSurfaceFocusEligible,
-    scopedPaneRoot,
     PsychePanes,
   });
   return {
@@ -136,16 +126,6 @@ function compileCloseThreadPaneDependencies(
     paneSurfaceFocusEligible,
     resolvePaneFocusSuccessor,
   };
-}
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (reason?: unknown) => void;
-  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
-    resolve = resolvePromise;
-    reject = rejectPromise;
-  });
-  return { promise, resolve, reject };
 }
 
 describe('Tauri workspace panels', () => {
@@ -223,7 +203,8 @@ describe('Tauri workspace panels', () => {
     );
     expect(sidebar).not.toContain('aria-label="Sidebar sections"');
     expect(sidebar).not.toContain('data-sidebar-tab=');
-    expect(sidebar).toContain('id="files-back"');
+    // The title bar's switch is the way back to Sessions.
+    expect(sidebar).not.toContain('id="files-back"');
     expect(sidebar).toContain('id="file-tree"');
     // File tabs belong to the file view now, not the whole terminal area.
     const fileView = indexHtml.slice(indexHtml.indexOf('class="file-view"'));
@@ -285,13 +266,13 @@ describe('Tauri workspace panels', () => {
       expect(indexHtml).toContain('id="browser-surface-staging"');
       expect(mainJs).toMatch(/function createBrowserPane\(/);
       expect(mainJs).toMatch(/kind:\s*"web"/);
-      expect(mainJs).toMatch(/preparePanePlacement\(id, project\.id, worktreePath\)/);
+      expect(mainJs).toMatch(/prepareBrowserPanePlacement\(id, project\.id, worktreePath\)/);
       expect(mainJs).toMatch(/function closeBrowserPane\(/);
     });
 
     it('reveals the canvas before measuring a new Web pane placement', () => {
       expect(mainJs).toMatch(
-        /async function createBrowserPane\(project\)[\s\S]*await showTerminalView\(\)[\s\S]*preparePanePlacement\(id, project\.id, worktreePath\)/
+        /async function createBrowserPane\(project\)[\s\S]*await showTerminalView\(\)[\s\S]*prepareBrowserPanePlacement\(id, project\.id, worktreePath\)/
       );
     });
 
@@ -356,10 +337,38 @@ describe('Tauri workspace panels', () => {
       expect(indexHtml).toContain('id="help-overlay"');
     });
 
-    it('collapses appearance to a single row with a theme swatch', () => {
-      expect(indexHtml).toContain('class="appearance-swatch"');
-      expect(stylesCss).toMatch(/\.sidebar-settings > summary\s*\{[^}]*height: 22px;/s);
-      expect(stylesCss).toMatch(/\.appearance-swatch\s*\{[^}]*background: var\(--accent\);/s);
+    it('offers no appearance controls: Coven is the only presentation', () => {
+      for (const removed of [
+        'id="sidebar-settings"',
+        'id="theme-select"',
+        'id="solid-bg"',
+        'id="bg-opacity"',
+        'class="appearance-swatch"',
+      ]) {
+        expect(indexHtml).not.toContain(removed);
+      }
+      expect(stylesCss).not.toMatch(/\.(?:sidebar-settings|appearance-swatch|theme-select|solid-toggle|bg-opacity-slider)\b/);
+    });
+
+    it('puts Settings in one footer-height row and gathers settings in its dialog', () => {
+      const foot = indexHtml.match(/<div class="sidebar-foot">[\s\S]*?<\/div>/)![0];
+      expect(foot).toMatch(/<button id="help-toggle" class="settings-row"[^>]*aria-controls="help-overlay"/);
+      expect(foot).toContain('<span class="settings-row-label">Settings</span>');
+      expect(foot).toContain('<kbd class="settings-row-key">⌘,</kbd>');
+      // ⌘, opens Settings from anywhere, a focused terminal included.
+      expect(mainJs).toMatch(/if \(e\.key === "," && e\.metaKey && !e\.ctrlKey && !e\.altKey && !e\.shiftKey\) \{\s*e\.preventDefault\(\);\s*toggleHelp\(\);/);
+      expect(foot).not.toContain('update-checks-row');
+      // The row is the status bar's height so the two read as one footer line.
+      expect(stylesCss).toMatch(/\.settings-row \{[^}]*height: var\(--status-h\);/);
+
+      const dialog = indexHtml.match(/<div class="help-card settings-card"[\s\S]*?<\/div>\s*<\/div>/)![0];
+      for (const section of ['settings-shortcuts-title', 'settings-updates-title', 'support-bundle-open']) {
+        expect(dialog).toContain(section);
+      }
+      expect(dialog).toContain('id="update-checks-row"');
+      // Shortcuts lead, so a hidden Updates section never leaves a stray rule.
+      expect(dialog.indexOf('settings-shortcuts-title')).toBeLessThan(dialog.indexOf('settings-updates-title'));
+      expect(stylesCss).toContain('.settings-section:has(> .update-checks-row[hidden]) { display: none; }');
     });
   });
 
@@ -437,7 +446,7 @@ describe('Tauri workspace panels', () => {
       );
       expect(sidebarModel).toMatch(/const TOOL_KINDS = \['git', 'web'\];/);
       expect(sidebarModel).toMatch(
-        /buildCategory\('Tools', '◍', toolRows, normalizedQuery\)/,
+        /row\.type === 'agents' && isToolRow\(row\)/,
       );
       expect(sidebarModel).toMatch(
         /row\.type === 'agents' && !isToolRow\(row\)/,
@@ -454,13 +463,10 @@ describe('Tauri workspace panels', () => {
          return (${functionSource('localSessionContextActions')});`,
       )() as (
         thread: Record<string, unknown>,
-        memberships: unknown[],
         callbacks: Record<string, () => void>,
       ) => Array<{ label: string }>;
       const callbacks = {
         focus: () => undefined,
-        showSet: () => undefined,
-        removeSet: () => undefined,
         rename: () => undefined,
         duplicate: () => undefined,
         interrupt: () => undefined,
@@ -470,14 +476,12 @@ describe('Tauri workspace panels', () => {
 
       expect(actionsFor(
         { kind: 'git', name: 'Git', status: 'running' },
-        [{ name: 'Focus set' }],
         callbacks,
       ).map((action) => action.label)).toEqual([
         'Focus', 'Hide', 'Close Git pane',
       ]);
       expect(actionsFor(
         { kind: 'web', name: 'Web', status: 'running' },
-        [],
         callbacks,
       ).map((action) => action.label)).toEqual([
         'Focus', 'Hide', 'Close Web pane',
@@ -489,7 +493,6 @@ describe('Tauri workspace panels', () => {
           status: 'failed',
           launch: { launchKind: 'coven-recovery' },
         },
-        [],
         callbacks,
       ).map((action) => action.label)).toEqual([
         'Focus', 'Rename…', 'Hide', 'Resolve inspected Coven recovery for Codex CLI',
@@ -992,53 +995,19 @@ describe('Tauri workspace panels', () => {
       ]);
     });
 
-    it('reveals an existing Git pane excluded by the current focus set', () => {
+    it('leaves the layout alone but clears another pane\'s maximize state before focusing Git', () => {
       const layout = {
         root: {
           type: 'split', id: 'split', orientation: 'column', ratio: 0.5,
           first: { type: 'leaf', id: 'git-leaf', threadId: 'git' },
           second: { type: 'leaf', id: 'other-leaf', threadId: 'other' },
         },
-        focusedLeafId: 'other-leaf', activeSetId: 'other-set',
-        spanRoot: { stale: true }, spanSignature: 'stale', maximizedLeafId: null,
-      };
-      const revealGitPane = Function(
-        'paneLayoutForThread', 'PsychePanes', 'seedSets',
-        `"use strict";
-         var focusSets = seedSets;
-         var findFocusSet = ${functionSource('findFocusSet')};
-         return (${functionSource('revealGitPane')});`,
-      )(
-        () => layout,
-        {
-          findLeafByThreadId(root: typeof layout.root, threadId: string) {
-            return threadId === 'git' ? root.first : root.second;
-          },
-        },
-        [{ id: 'other-set', threadIds: ['other'] }],
-      ) as (thread: { id: string }) => boolean;
-
-      expect(revealGitPane({ id: 'git' })).toBe(true);
-      expect(layout.activeSetId).toBeNull();
-      expect(layout.spanRoot).toBeNull();
-      expect(layout.spanSignature).toBeNull();
-    });
-
-    it('leaves compatible scope intact but clears another pane\'s maximize state before focusing Git', () => {
-      const layout = {
-        root: {
-          type: 'split', id: 'split', orientation: 'column', ratio: 0.5,
-          first: { type: 'leaf', id: 'git-leaf', threadId: 'git' },
-          second: { type: 'leaf', id: 'other-leaf', threadId: 'other' },
-        },
-        focusedLeafId: 'other-leaf', activeSetId: 'shared-set',
+        focusedLeafId: 'other-leaf',
         spanRoot: { keep: true }, spanSignature: 'keep', maximizedLeafId: 'other-leaf',
       };
       const revealGitPane = Function(
-        'paneLayoutForThread', 'PsychePanes', 'seedSets',
+        'paneLayoutForThread', 'PsychePanes',
         `"use strict";
-         var focusSets = seedSets;
-         var findFocusSet = ${functionSource('findFocusSet')};
          return (${functionSource('revealGitPane')});`,
       )(
         () => layout,
@@ -1047,11 +1016,9 @@ describe('Tauri workspace panels', () => {
             return threadId === 'git' ? root.first : root.second;
           },
         },
-        [{ id: 'shared-set', threadIds: ['git', 'other'] }],
       ) as (thread: { id: string }) => boolean;
 
       expect(revealGitPane({ id: 'git' })).toBe(true);
-      expect(layout.activeSetId).toBe('shared-set');
       expect(layout.spanRoot).toEqual({ keep: true });
       expect(layout.spanSignature).toBe('keep');
       expect(layout.maximizedLeafId).toBeNull();
@@ -1327,7 +1294,7 @@ describe('Tauri workspace panels', () => {
       'findThread', 'canvasSurfaceById', 'paneLayoutForThread', 'paneSurfaceFocusEligible',
       'resolvePaneFocusSuccessor', 'PsychePanes',
       'markActiveSurface', 'stageGitSurface', 'suspendGitRequests', 'clearTimeout',
-      'noteStatusActivity', 'pendingDataBuffers', 'forgetThreadInSets',
+      'noteStatusActivity', 'pendingDataBuffers',
       'detachThreadPane', 'stopThreadPty', 'state',
       'retainFileFocusAfterThreadRemoval', 'renderPaneWorkspace',
       'setProjectStatus', 'findProject', 'focusThread', 'refreshSidebar', 'refreshTabs',
@@ -1346,7 +1313,6 @@ describe('Tauri workspace panels', () => {
       () => undefined,
       () => undefined,
       new Map(),
-      () => undefined,
       () => { calls.push('detach'); return null; },
       () => { calls.push('stop'); return Promise.resolve(true); },
       state,
@@ -1370,7 +1336,7 @@ describe('Tauri workspace panels', () => {
     const syncThreadPaneMetadata = Function(
       'applyPaneStatus', 'syncPaneBranchStatusChrome', 'syncPaneFooter',
       'paneLayoutForThread', 'PsychePanes', 'syncPaneSpanControl', 'syncPaneMaxControl',
-      'sessionCloseLabel',
+      'sessionCloseLabel', 'PsycheSessions',
       `"use strict"; return (${functionSource('syncThreadPaneMetadata')});`,
     )(
       () => '',
@@ -1381,13 +1347,14 @@ describe('Tauri workspace panels', () => {
       () => undefined,
       () => undefined,
       (value: typeof thread) => value.kind === 'git' ? 'Close Git pane' : `Stop and close ${value.name}`,
+      { agentMark: () => null },
     ) as (value: typeof thread) => void;
     syncThreadPaneMetadata(thread);
     expect(thread.paneClose.title).toBe('Close Git pane');
     expect(attributes.get('aria-label')).toBe('Close Git pane');
 
     expect(functionSource('closeToolPane')).toContain('closeThread(thread.id)');
-    expect(functionSource('renderSessionList')).toContain('requestThreadClose(thread)');
+    expect(functionSource('wireLocalRow')).toContain('requestThreadClose(thread)');
     expect(functionSource('requestThreadClose')).toContain('closeThread(thread.id)');
     expect(mainJs).toMatch(
       /cmd: "\/close"[\s\S]{0,180}requestThreadClose\(findThread\(state\.activeThreadId\)\)/,

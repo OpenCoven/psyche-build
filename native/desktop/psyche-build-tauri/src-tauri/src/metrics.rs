@@ -72,29 +72,48 @@ pub(crate) struct MetricsSnapshot {
 
 /// Shared, long-lived collector for repeated snapshots. `snapshot` may wait for
 /// the remaining `sysinfo::MINIMUM_CPU_UPDATE_INTERVAL` before refreshing CPU data.
+#[derive(Default)]
 pub(crate) struct MetricsCollector {
+    sampler: Option<SystemSampler>,
+}
+
+impl MetricsCollector {
+    pub(crate) fn snapshot(
+        &mut self,
+        app_pid: u32,
+        tracked: &[TrackedPty],
+        scope: MetricsScope,
+    ) -> Result<MetricsSnapshot, String> {
+        let sampler = match self.sampler.as_mut() {
+            Some(sampler) => sampler,
+            None => self.sampler.insert(SystemSampler::new()?),
+        };
+        Ok(sampler.snapshot(app_pid, tracked, scope))
+    }
+}
+
+struct SystemSampler {
     system: sysinfo::System,
     last_process_refresh_at: Option<Instant>,
 }
 
-impl Default for MetricsCollector {
-    fn default() -> Self {
-        let mut system = sysinfo::System::new_all();
+impl SystemSampler {
+    fn new() -> Result<Self, String> {
+        let mut system =
+            sysinfo::System::new_all().map_err(|_| "system metrics unavailable".to_owned())?;
         system.refresh_memory();
         system.refresh_processes_specifics(
             ProcessesToUpdate::All,
             true,
             ProcessRefreshKind::nothing().with_cpu().with_memory(),
         );
-        Self {
+        Ok(Self {
             system,
             last_process_refresh_at: Some(Instant::now()),
-        }
+        })
     }
-}
 
-impl MetricsCollector {
-    pub(crate) fn snapshot(
+    fn snapshot(
         &mut self,
         app_pid: u32,
         tracked: &[TrackedPty],

@@ -342,7 +342,6 @@ describe('pane metrics refresh contract', () => {
   function metricsEligibility(
     layout: Record<string, any>,
     threads: Record<string, any>[],
-    focusSets: Record<string, any>[] = [],
     visibility: { documentHidden?: boolean; terminalHidden?: boolean; mounted?: boolean } = {},
   ) {
     const terminalHost = {
@@ -355,14 +354,10 @@ describe('pane metrics refresh contract', () => {
       'PsychePanes',
       'state',
       'activePaneLayout',
-      'seedFocusSets',
       'document',
       'terminalHost',
       `"use strict";
-       var focusSets = seedFocusSets;
        var SPAN_ORIENTATION = { column: "row", row: "column" };
-       var findFocusSet = ${functionSource(mainJs, 'findFocusSet')};
-       var scopedPaneRoot = ${functionSource(mainJs, 'scopedPaneRoot')};
        var spanSignature = ${functionSource(mainJs, 'spanSignature')};
        var effectivePaneRoot = ${functionSource(mainJs, 'effectivePaneRoot')};
        var effectiveCanvasThreadIds = ${functionSource(mainJs, 'effectiveCanvasThreadIds')};
@@ -373,7 +368,6 @@ describe('pane metrics refresh contract', () => {
       paneTreeModule,
       { threads },
       () => layout,
-      focusSets,
       { hidden: Boolean(visibility.documentHidden) },
       terminalHost,
     ) as (thread: Record<string, any>) => boolean;
@@ -415,7 +409,7 @@ describe('pane metrics refresh contract', () => {
     })).toBe(false);
   });
 
-  it('excludes panes hidden by maximize and focus-set presentation state', () => {
+  it('excludes panes hidden while another one is maximized', () => {
     const visible = eligibleThread('visible');
     const excluded = eligibleThread('excluded');
     const root = paneTreeModule.insertBelow(
@@ -428,12 +422,10 @@ describe('pane metrics refresh contract', () => {
       root: Record<string, any>;
       focusedLeafId: string;
       maximizedLeafId: string | null;
-      activeSetId: string | null;
     } = {
       root,
       focusedLeafId: 'leaf-visible',
       maximizedLeafId: 'leaf-visible',
-      activeSetId: null,
     };
     let threadWantsMetrics = metricsEligibility(layout, [visible, excluded]);
 
@@ -441,24 +433,20 @@ describe('pane metrics refresh contract', () => {
     expect(threadWantsMetrics(excluded)).toBe(false);
 
     layout.maximizedLeafId = null;
-    layout.activeSetId = 'set-visible';
-    threadWantsMetrics = metricsEligibility(layout, [visible, excluded], [{
-      id: 'set-visible',
-      threadIds: [visible.id],
-    }]);
+    threadWantsMetrics = metricsEligibility(layout, [visible, excluded]);
     expect(threadWantsMetrics(visible)).toBe(true);
-    expect(threadWantsMetrics(excluded)).toBe(false);
+    expect(threadWantsMetrics(excluded)).toBe(true);
   });
 
   it('requires the document and mounted terminal canvas to be actually visible', () => {
     const visible = eligibleThread('visible');
     const layout = { root: paneTreeModule.createLeaf('leaf-visible', visible.id) };
 
-    expect(metricsEligibility(layout, [visible], [], { documentHidden: true })(visible))
+    expect(metricsEligibility(layout, [visible], { documentHidden: true })(visible))
       .toBe(false);
-    expect(metricsEligibility(layout, [visible], [], { terminalHidden: true })(visible))
+    expect(metricsEligibility(layout, [visible], { terminalHidden: true })(visible))
       .toBe(false);
-    expect(metricsEligibility(layout, [visible], [], { mounted: false })(visible))
+    expect(metricsEligibility(layout, [visible], { mounted: false })(visible))
       .toBe(false);
     expect(metricsEligibility(layout, [visible])(visible)).toBe(true);
   });

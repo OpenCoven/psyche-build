@@ -84,6 +84,7 @@ import {
 } from './utils/paneTitlePrefix.js';
 import type { PsycheConfig } from './types.js';
 import { BridgeDaemon } from './services/bridge/BridgeDaemon.js';
+import { ClientVisibleError } from './services/bridge/clientErrors.js';
 import type { PaneSnapshot, Project, Ritual } from './services/bridge/wireProtocol.js';
 import { toLegacyPaneSnapshot } from './services/bridge/legacyPaneSnapshot.js';
 import { tmuxSessionNameForRoot } from './services/tmuxControl.js';
@@ -426,12 +427,19 @@ class Psyche {
       } else {
         // Expected - session doesn't exist, create new one
         // Create new session first
-        execSync(`tmux new-session -d -s ${this.sessionName}`, { stdio: 'inherit' });
+        const newSessionResult = spawnSync(
+          'tmux',
+          ['new-session', '-d', '-s', this.sessionName],
+          { stdio: 'inherit' },
+        );
+        if (newSessionResult.status !== 0) {
+          throw new Error('Failed to create tmux session');
+        }
         ensureTmuxRuntimeCompatibility(this.sessionName);
         // Batch all session configuration commands into a single tmux call for faster startup
         // This reduces 5 process spawns to 1, significantly improving startup time
         this.applySessionPaneBorderOptions(this.sessionName, 'inherit');
-        execSync(`tmux select-pane -t ${this.sessionName} -T "psyche"`, { stdio: 'inherit' });
+        spawnSync('tmux', ['select-pane', '-t', this.sessionName, '-T', 'psyche'], { stdio: 'inherit' });
         // Send psyche command to the new session (use dev command if in dev mode)
         // Determine the psyche command to use
         let psycheCommand: string;
@@ -452,7 +460,7 @@ class Psyche {
 
         sendTmuxShellCommand(this.sessionName, psycheCommand, 'inherit');
       }
-      execSync(`tmux attach-session -t ${this.sessionName}`, { stdio: 'inherit' });
+      spawnSync('tmux', ['attach-session', '-t', this.sessionName], { stdio: 'inherit' });
       return;
     }
 
@@ -867,7 +875,8 @@ class Psyche {
             projectId: ritual.scope === 'builtin' ? null : projectRoot,
           }));
         },
-        launchRitual: async () => { throw new Error("psyche UI not ready — try again in a moment"); },
+        // Written for the person holding the phone, so it is sent as it is.
+        launchRitual: async () => { throw new ClientVisibleError("psyche UI not ready — try again in a moment"); },
       });
 
       const { port, fingerprint } = await this.bridgeDaemon.start();
@@ -1428,18 +1437,29 @@ class Psyche {
   }
 
   private applySessionPaneBorderOptions(sessionName: string, stdio: 'pipe' | 'inherit' = 'pipe') {
-    const sessionOptions = [
-      `set-option -t ${sessionName} pane-border-status top`,
-      `set-option -t ${sessionName} pane-border-format " #{?@psyche_attention,#[bold]![ready] #[default],}${TMUX_PANE_TITLE_PREFIX_FORMAT}${TMUX_PANE_TITLE_LABEL_FORMAT} "`,
+    const tmuxCommands: string[][] = [
+      ['set-option', '-t', sessionName, 'pane-border-status', 'top'],
+      [
+        'set-option',
+        '-t',
+        sessionName,
+        'pane-border-format',
+        ` #{?@psyche_attention,#[bold]![ready] #[default],}${TMUX_PANE_TITLE_PREFIX_FORMAT}${TMUX_PANE_TITLE_LABEL_FORMAT} `,
+      ],
       // Session-scoped mouse on so the Ink sidebar's click/dbl-click handlers
       // receive mouse events. Session-scoped (-t) means we don't touch the
       // user's global tmux preferences. ensureMouseMode() in PsycheApp also
       // tries to set this on mount, but that races with session creation —
       // applying it here guarantees it's on before the control pane spawns.
-      `set-option -t ${sessionName} mouse on`,
-    ].join(' \\; ');
+      ['set-option', '-t', sessionName, 'mouse', 'on'],
+    ];
 
-    execSync(`tmux ${sessionOptions}`, { stdio });
+    for (const args of tmuxCommands) {
+      const result = spawnSync('tmux', args, { stdio, encoding: 'utf-8' });
+      if (result.status !== 0) {
+        throw new Error(result.stderr || `Failed to run tmux ${args.join(' ')}`);
+      }
+    }
     applyTmuxThemeToSession(sessionName, this.projectRoot);
   }
 

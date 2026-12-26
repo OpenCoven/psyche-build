@@ -190,7 +190,7 @@ Step 1 works in production. Step 3 does not: the owner refuses the grant with
 are **unavailable in production**.
 
 1. An agent requests narrow grants with `psyche_control_lease`.
-2. The Agent control drawer shows the agent, task, exact resources,
+2. The Agent control drawer (⌘⇧K, then **Agent control**) shows the agent, task, exact resources,
    capabilities, and expiry.
 3. An operator grants the request. Agents cannot self-grant, widen, renew, or
    approve authority.

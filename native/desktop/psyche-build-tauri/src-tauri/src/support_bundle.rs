@@ -1,7 +1,6 @@
 //! Local support export; only the trusted main WebView may request it.
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -370,7 +369,7 @@ fn decode_file_result(
         result.file_name.as_deref().ok_or("worker_failed")?,
     )?;
     if result.bytes != Some(data.len() as u64)
-        || result.digest.as_deref() != Some(format!("{:x}", Sha256::digest(&data)).as_str())
+        || result.digest.as_deref() != Some(crate::support_store::sha256_hex(&data).as_str())
     {
         return Err("worker_failed".into());
     }

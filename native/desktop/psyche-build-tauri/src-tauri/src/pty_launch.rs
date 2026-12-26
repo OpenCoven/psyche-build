@@ -87,6 +87,26 @@ pub struct PtyAttachOptions {
     pub session_id: String,
     pub cols: Option<u16>,
     pub rows: Option<u16>,
+    /// The main-window document that asked for this client.
+    pub document: u64,
+}
+
+const ATTACH_DOCUMENT_REPLACED: &str = "the window reloaded while this pane was attaching";
+
+/// The main-window document current now. `app_environment` reports it to the
+/// page. The page-load hook bumps the authority's number and this registry
+/// adopts it in one step on the main thread, where `app_environment` (a
+/// synchronous command) also runs, so the two never disagree for a request.
+pub(crate) fn current_main_document() -> u64 {
+    ATTACH_CLIENTS.lock().document()
+}
+
+/// Refuses an attach that a replaced main-window document asked for.
+pub(crate) fn admit_attach_document(document: u64) -> Result<(), String> {
+    if ATTACH_CLIENTS.lock().document() != document {
+        return Err(ATTACH_DOCUMENT_REPLACED.to_string());
+    }
+    Ok(())
 }
 
 pub(crate) fn prepare_pty_start(
@@ -316,15 +336,69 @@ fn pty_start_blocking_with_launch(
     resolved_cwd.configure_command_cwd(&mut cmd)?;
     let child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
     drop(resolved_cwd);
-    register_pty_client(app, thread_id, pending_start, pair, child)
+    register_pty_client(app, thread_id, pending_start, pair, child, stock_pty_writer)
+}
+
+/// Creates the input writer for a PTY client. `register_pty_client` calls it
+/// only after the spawned process is under its termination guard, so a failure
+/// here never leaves that process running.
+type PtyWriterFactory = fn(&dyn portable_pty::MasterPty) -> Result<Box<dyn Write + Send>, String>;
+
+/// portable-pty's own writer, for a process whose input should see end-of-file
+/// when the client goes away.
+fn stock_pty_writer(master: &dyn portable_pty::MasterPty) -> Result<Box<dyn Write + Send>, String> {
+    master.take_writer().map_err(|error| error.to_string())
+}
+
+/// The input writer for a `tmux attach` client.
+///
+/// portable-pty's own writer sends a newline and VEOF when it is dropped, so a
+/// process reading the PTY sees end-of-input. For an attach client that is
+/// destructive: the tmux server reads the client's terminal directly and can
+/// still hold it while the client is torn down, so those two bytes reach the
+/// durable session as Enter then Ctrl-D and end its shell. Detaching a client
+/// must never type into the session, so attach clients write through a plain
+/// duplicate of the master descriptor that closes without writing anything.
+#[cfg(unix)]
+pub(crate) fn attach_client_writer(
+    master: &dyn portable_pty::MasterPty,
+) -> Result<Box<dyn Write + Send>, String> {
+    let descriptor = master
+        .as_raw_fd()
+        .ok_or_else(|| "PTY master did not expose its descriptor".to_string())?;
+    let duplicate = duplicate_cloexec_fd(descriptor).map_err(|error| error.to_string())?;
+    Ok(Box::new(std::fs::File::from(duplicate)))
+}
+
+#[cfg(not(unix))]
+pub(crate) fn attach_client_writer(
+    master: &dyn portable_pty::MasterPty,
+) -> Result<Box<dyn Write + Send>, String> {
+    stock_pty_writer(master)
+}
+
+trait PtyEventSink: Clone + Send + 'static {
+    fn output(&self, payload: &crate::pty_transport::PtyDataBatchEvent) -> Result<(), String>;
+    fn exit(&self, payload: PtyExitEvent);
+}
+
+impl PtyEventSink for AppHandle {
+    fn output(&self, payload: &crate::pty_transport::PtyDataBatchEvent) -> Result<(), String> {
+        self.emit("pty:data-batch", payload)
+            .map_err(|error| error.to_string())
+    }
+    fn exit(&self, payload: PtyExitEvent) {
+        let _ = self.emit("pty:exit", payload);
+    }
 }
 
 fn register_pty_client(
-    app: AppHandle,
+    app: impl PtyEventSink,
     thread_id: String,
     pending_start: PendingPtyStart,
     pair: portable_pty::PtyPair,
     mut child: Box<dyn Child + Send + Sync>,
+    take_writer: PtyWriterFactory,
 ) -> Result<PtyStartResult, String> {
     let spawn_time_unix_secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -335,17 +409,13 @@ fn register_pty_client(
         .map_err(|error| error.to_string())?;
     let mut spawn_guard = PtySpawnTerminationGuard::new(terminator.clone());
     let (mut reader, reader_cancellation) = prepare_pty_reader(pair.master.as_ref())?;
-    let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
+    let writer = take_writer(pair.master.as_ref())?;
     let generation = pending_start.token.generation;
     let pump = OutputPump::new_with_generation(thread_id.clone(), generation)
         .map_err(|e| e.to_string())?;
     let app_for_output = app.clone();
-    pump.start_worker(move |payload| {
-        app_for_output
-            .emit("pty:data-batch", payload)
-            .map_err(|error| error.to_string())
-    })
-    .map_err(|e| e.to_string())?;
+    pump.start_worker(move |payload| app_for_output.output(payload))
+        .map_err(|e| e.to_string())?;
 
     let (session_token, install_outcome) = pending_start.install(PtySession {
         master: Arc::new(Mutex::new(pair.master)),
@@ -410,15 +480,16 @@ fn register_pty_client(
             outcome,
             transport: shutdown.pump.snapshot(),
         });
-        if shutdown.exit_event_allowed {
-            let _ = app_for_exit.emit(
-                "pty:exit",
-                PtyExitEvent {
-                    thread_id: exit_token.thread_id.clone(),
-                    generation: exit_token.generation,
-                    code,
-                },
-            );
+        if shutdown.exit_event_allowed
+            && ATTACH_CLIENTS
+                .lock()
+                .report_exit(&exit_token.thread_id, exit_token.generation)
+        {
+            app_for_exit.exit(PtyExitEvent {
+                thread_id: exit_token.thread_id.clone(),
+                generation: exit_token.generation,
+                code,
+            });
         }
         // Timeout cleanup has its own bounded budget, so it must happen only after
         // observers receive the exit. If reader or worker cleanup is still
@@ -465,21 +536,31 @@ pub(crate) async fn pty_attach(
     options: PtyAttachOptions,
 ) -> Result<PtyStartResult, String> {
     ensure_trusted_pty_caller(webview.label())?;
-    match tauri::async_runtime::spawn_blocking(move || pty_attach_blocking(app, options)).await {
+    // The page that asked names its own document (see
+    // `NativeProjectAuthority::main_document`). A request from a replaced page
+    // is refused here, or, if the reload lands while it attaches, when the
+    // client is recorded.
+    let document = options.document;
+    admit_attach_document(document)?;
+    match tauri::async_runtime::spawn_blocking(move || {
+        validate_pty_thread_id(&options.thread_id)?;
+        let socket = native_sessions::native_socket_path()?;
+        pty_attach_blocking(app, options, document, &socket)
+    })
+    .await
+    {
         Ok(result) => result,
         Err(error) => Err(format!("failed to join PTY attach task: {error}")),
     }
 }
 
 fn pty_attach_blocking(
-    app: AppHandle,
+    app: impl PtyEventSink,
     options: PtyAttachOptions,
+    document: u64,
+    socket: &std::path::Path,
 ) -> Result<PtyStartResult, String> {
-    validate_pty_thread_id(&options.thread_id)?;
-    let attach_args = native_sessions::build_attach_args(
-        &native_sessions::native_socket_path()?,
-        &options.session_id,
-    )?;
+    let attach_args = native_sessions::build_attach_args(socket, &options.session_id)?;
     let pending_start = PendingPtyStart::reserve(&options.thread_id)?;
     let pty_system = native_pty_system();
     let pair = pty_system
@@ -502,5 +583,233 @@ fn pty_attach_blocking(
         .slave
         .spawn_command(command)
         .map_err(|error| error.to_string())?;
-    register_pty_client(app, options.thread_id, pending_start, pair, child)
+    let thread_id = options.thread_id.clone();
+    let result = register_pty_client(
+        app,
+        options.thread_id,
+        pending_start,
+        pair,
+        child,
+        attach_client_writer,
+    )?;
+    if !ATTACH_CLIENTS
+        .lock()
+        .record(document, &thread_id, result.generation)
+    {
+        // The document that asked for this client was replaced while it
+        // attached: no page will ever show it, and the new document must be
+        // able to attach the same session.
+        release_attach_clients(vec![(thread_id, result.generation)]);
+        return Err(ATTACH_DOCUMENT_REPLACED.to_string());
+    }
+    Ok(result)
+}
+
+/// The `tmux attach` clients that belong to the main window's current
+/// document, keyed by thread identifier and PTY generation. A raw `pty_start`
+/// process is the user's work itself and is never listed here.
+///
+/// A new main document (a reload) adopts the authority's new document number
+/// as `document` and takes every current client in one step under this lock,
+/// so an attach that finishes later can tell that its document is gone. Clients released that way are remembered
+/// until they exit, and their exit is not reported: it belongs to no page, and
+/// reaching the new page while that page re-attaches the same thread would
+/// read as the new client failing.
+#[derive(Default)]
+pub(crate) struct AttachClients {
+    document: u64,
+    current: HashMap<String, u64>,
+    released: HashSet<(String, u64)>,
+}
+
+impl AttachClients {
+    pub(crate) fn document(&self) -> u64 {
+        self.document
+    }
+
+    /// A new main document begins: returns the previous document's clients,
+    /// which the caller must release.
+    pub(crate) fn begin_document(&mut self, document: u64) -> Vec<(String, u64)> {
+        self.document = document;
+        let previous: Vec<(String, u64)> = self.current.drain().collect();
+        self.released.extend(previous.iter().cloned());
+        previous
+    }
+
+    /// Records a client attached on behalf of `document`. Returns false, and
+    /// marks the client released, when that document has since been replaced.
+    pub(crate) fn record(&mut self, document: u64, thread_id: &str, generation: u64) -> bool {
+        if self.document == document {
+            self.current.insert(thread_id.to_string(), generation);
+            true
+        } else {
+            self.released.insert((thread_id.to_string(), generation));
+            false
+        }
+    }
+
+    /// Called once as a PTY exits: whether its exit is reported to the page.
+    pub(crate) fn report_exit(&mut self, thread_id: &str, generation: u64) -> bool {
+        if self.current.get(thread_id) == Some(&generation) {
+            self.current.remove(thread_id);
+        }
+        !self.released.remove(&(thread_id.to_string(), generation))
+    }
+
+    /// A released client turned out to have exited already; nothing will
+    /// report it, so stop remembering it.
+    fn forget_released(&mut self, thread_id: &str, generation: u64) {
+        self.released.remove(&(thread_id.to_string(), generation));
+    }
+}
+
+pub(crate) static ATTACH_CLIENTS: Lazy<Mutex<AttachClients>> =
+    Lazy::new(|| Mutex::new(AttachClients::default()));
+
+/// Ends attach clients whose document is gone. The tmux sessions they display
+/// keep running; only each client's own process group is signalled. A stale
+/// generation (an identifier reused by a newer PTY) is refused by the
+/// lifecycle's generation check and left alone.
+pub(crate) fn release_attach_clients(clients: Vec<(String, u64)>) -> usize {
+    let mut released = 0;
+    for (thread_id, generation) in clients {
+        let action = PTY_LIFECYCLES.lock().stop(&thread_id, Some(generation));
+        match action {
+            Ok(StopSessionOutcome::Terminate { session, .. }) => {
+                if terminate_pty_session(session).is_ok() {
+                    released += 1;
+                }
+            }
+            Ok(StopSessionOutcome::RecordedDuringStart { .. }) => released += 1,
+            // Its exit is still to come, and stays unreported.
+            Err(PtyLifecycleError::AlreadyStopping { .. }) => {}
+            Err(_) => ATTACH_CLIENTS
+                .lock()
+                .forget_released(&thread_id, generation),
+        }
+    }
+    released
+}
+
+#[cfg(all(test, unix))]
+mod reload_integration_tests {
+    use super::*;
+    use std::process::Command;
+
+    struct Server(std::path::PathBuf);
+
+    impl Server {
+        fn run(&self, args: &[&str]) -> String {
+            let output = Command::new("tmux")
+                .arg("-S")
+                .arg(&self.0)
+                .args(args)
+                .env_remove("TMUX")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "tmux failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8(output.stdout).unwrap()
+        }
+    }
+
+    impl Drop for Server {
+        fn drop(&mut self) {
+            let _ = Command::new("tmux")
+                .arg("-S")
+                .arg(&self.0)
+                .arg("kill-server")
+                .output();
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a real tmux executable"]
+    fn reload_during_real_tmux_attach_preserves_the_session() {
+        let _serial = crate::workspace_panel_tests::ATTACH_CLIENT_TEST.lock();
+        let temp = tempfile::Builder::new()
+            .prefix("pty-race-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let server = Server(temp.path().join("tmux.sock"));
+        let id = "reload-in-flight";
+        let target = native_sessions::session_name(id).unwrap();
+        server.run(&[
+            "-f",
+            "/dev/null",
+            "new-session",
+            "-d",
+            "-s",
+            &target,
+            "sleep 120",
+        ]);
+        let pane = || {
+            server.run(&[
+                "display-message",
+                "-p",
+                "-t",
+                &target,
+                "#{pane_id}:#{pane_pid}",
+            ])
+        };
+        let original = pane();
+        #[derive(Clone)]
+        struct Events;
+        impl PtyEventSink for Events {
+            fn output(&self, _: &crate::pty_transport::PtyDataBatchEvent) -> Result<(), String> {
+                Ok(())
+            }
+            fn exit(&self, _: PtyExitEvent) {}
+        }
+        let mut clients = ATTACH_CLIENTS.lock();
+        let document = clients.document();
+        let socket = server.0.clone();
+        // Holding the registry lock stops the real worker from publishing its
+        // generation. Wait until tmux sees the client before retiring its page.
+        let attach = std::thread::spawn(move || {
+            let options = PtyAttachOptions {
+                thread_id: id.into(),
+                session_id: id.into(),
+                cols: None,
+                rows: None,
+                document,
+            };
+            pty_attach_blocking(Events, options, document, &socket)
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        while server
+            .run(&["list-clients", "-t", &target])
+            .trim()
+            .is_empty()
+        {
+            assert!(
+                !attach.is_finished() && std::time::Instant::now() < deadline,
+                "no in-flight tmux client"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let previous = clients.begin_document(document + 1);
+        drop(clients);
+        release_attach_clients(previous);
+        assert_eq!(
+            attach.join().unwrap().err().as_deref(),
+            Some(ATTACH_DOCUMENT_REPLACED)
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        while !server
+            .run(&["list-clients", "-t", &target])
+            .trim()
+            .is_empty()
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "stale tmux client survived reload"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(pane(), original);
+    }
 }

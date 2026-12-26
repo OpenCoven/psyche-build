@@ -6,6 +6,8 @@ private let testCertificateFingerprint = String(repeating: "a", count: 64)
 @MainActor
 final class ConnectionManagerTests: XCTestCase {
 
+    // MARK: - Version negotiation
+
     /// Fails cleanly instead of trapping when a message list is shorter than a
     /// test expects. XCTAssertEqual on `.count` does not halt execution, so the
     /// following subscript would still crash the whole test process and take
@@ -339,6 +341,8 @@ final class ConnectionManagerTests: XCTestCase {
             return XCTFail("Expected failed state")
         }
     }
+
+    // MARK: - Pairing and persistence
 
     func testPairRegistersItsWaiterBeforeSendingAndReturnsPersistedHostBeforeSnapshot() async throws {
         let fake = FakeTransport()
@@ -776,6 +780,8 @@ final class ConnectionManagerTests: XCTestCase {
         XCTAssertEqual(hellos.count, 2)
         XCTAssertEqual(hellos.last?.token, "original-token")
     }
+
+    // MARK: - Stored hosts and selection rollback
 
     func testStoredHostReconnectRestoresClientIdentityAndToken() async throws {
         let fake = FakeTransport()
@@ -1230,6 +1236,34 @@ final class ConnectionManagerTests: XCTestCase {
         }
     }
 
+    func testManualPairingReportsLiveOnlySelectionAfterVerifiedRollback() async throws {
+        let store = FailableWriteSecureStore()
+        let previous = makeStoredHost()
+        try await PairedHostStore(secureStore: store).save(previous)
+        let fake = FakeTransport()
+        let composition = makeComposition(transport: fake, secureStore: store)
+        let candidate = testEndpoint()
+        let attempt = Task {
+            try await composition.manager.connectAndPair(to: candidate, code: "123456")
+        }
+        defer { attempt.cancel() }
+        try await waitForHello(on: fake)
+        await fake.emit(.legacy(.welcome(makeWelcome(serverID: "server-z"))))
+        try await waitForPairRequest(on: fake)
+        await fake.emit(.legacy(.pairAccepted(PairAcceptedPayload(token: "candidate-token"))))
+        let requestID = try await waitForSnapshotRequest(on: fake)
+        store.setBehavior(.succeedOnceThenFailCompletion)
+        await fake.emit(.control(.workspaceSnapshot(MobileWorkspaceSnapshotResult(
+            requestID: requestID, sequence: 1, workspace: makeWorkspace(revision: 2)
+        ))))
+        let selection = try await attempt.value
+        XCTAssertEqual(selection, .sessionOnly)
+        XCTAssertEqual(composition.hostReadiness.state, .ready)
+        let restarted = try await PairedHostStore(secureStore: store).selectedHost()
+        XCTAssertEqual(restarted, previous)
+        await composition.manager.disconnect()
+    }
+
     func testIndeterminateSelectionCompletionQuarantinesUnknownAuthority() async throws {
         let secureStore = FailableWriteSecureStore()
         let previouslyReady = makeStoredHost()
@@ -1348,6 +1382,8 @@ final class ConnectionManagerTests: XCTestCase {
             XCTFail("Retired generation must not leave \(hostID) live")
         }
     }
+
+    // MARK: - Credential replacement and reconnect races
 
     func testPairOverridePersistsAndReconnectsWithRequestIdentityAndToken() async throws {
         let fake = FakeTransport()
@@ -1740,6 +1776,8 @@ final class ConnectionManagerTests: XCTestCase {
         }
     }
 
+    // MARK: - Stream closure and revocation
+
     func testReconnectCancelsPriorReaderBeforeProcessingNewStream() async throws {
         let fake = FakeTransport()
         let manager = makeComposition(transport: fake, token: "token").manager
@@ -1979,7 +2017,7 @@ final class ConnectionManagerTests: XCTestCase {
         )
     }
 
-    // MARK: - Review follow-ups from #4
+    // MARK: - Concurrent connect, teardown and cancellation (#4)
 
     // The guard used to allow re-entry while .authenticating. Because connect()
     // keeps awaiting past that transition, a second call tore down the first
@@ -2459,6 +2497,8 @@ final class ConnectionManagerTests: XCTestCase {
         _ = await pairing.value
     }
 
+    // MARK: - Snapshot recovery and ordered events
+
     func testControlSnapshotAndOrderedWorkspaceEventsUpdateSharedStore() async throws {
         let fake = FakeTransport()
         let composition = makeComposition(transport: fake, token: "token")
@@ -2901,7 +2941,7 @@ final class ConnectionManagerTests: XCTestCase {
         }
     }
 
-    // MARK: - Host readiness composition (issue #241)
+    // MARK: - Identity and workspace visibility (#241)
 
     func testStoredHostReconnectCommitsIdentityBeforeAnyWorkspaceBecomesVisible() async throws {
         let fake = FakeTransport()
@@ -3447,6 +3487,8 @@ final class ConnectionManagerTests: XCTestCase {
 
 }
 
+// MARK: - Composition and scheduling fixtures
+
 private struct TestComposition {
     let manager: ConnectionManager
     let workspaceStore: WorkspaceStore
@@ -3700,6 +3742,8 @@ private actor SuspendedDisconnectTransport: PsycheTransport {
     }
 }
 
+// MARK: - Secure store fixtures
+
 private final class BlockingReadSecureStore: SecureStore, @unchecked Sendable {
     private let condition = NSCondition()
     private let readBeganSignal = BoundedAsyncSignal()
@@ -3770,6 +3814,7 @@ private final class FailableWriteSecureStore: SecureStore, @unchecked Sendable {
         case failWriteAndCompensation
         case mutateThenFailWrite
         case mutateThenFailWriteAndCompensation
+        case succeedOnceThenFailCompletion
         case succeedOnceThenFailCompletionCompensationAndReadback
     }
 
@@ -3790,7 +3835,7 @@ private final class FailableWriteSecureStore: SecureStore, @unchecked Sendable {
             self.behavior = behavior
             hasRefusedWrite = false
             successfulWritesRemaining =
-                behavior == .succeedOnceThenFailCompletionCompensationAndReadback
+                behavior == .succeedOnceThenFailCompletionCompensationAndReadback || behavior == .succeedOnceThenFailCompletion
                 ? 1
                 : 0
             failedWrites = 0
@@ -3836,6 +3881,13 @@ private final class FailableWriteSecureStore: SecureStore, @unchecked Sendable {
                     storage[key] = data
                 }
                 throw StoreError.denied
+            case .succeedOnceThenFailCompletion:
+                if successfulWritesRemaining == 0 && !hasRefusedWrite {
+                    hasRefusedWrite = true
+                    throw StoreError.denied
+                }
+                successfulWritesRemaining = 0
+                storage[key] = data
             case .succeedOnceThenFailCompletionCompensationAndReadback:
                 guard successfulWritesRemaining == 0 else {
                     successfulWritesRemaining -= 1
@@ -3901,6 +3953,8 @@ private final class CancellationOnceSecureStore: SecureStore, @unchecked Sendabl
         }
     }
 }
+
+// MARK: - Reader startup fixture
 
 private actor MessageProcessorStartGate {
     private var isReleased = false

@@ -1,6 +1,6 @@
-// psyche — Tauri prototype workspace shell
-// One module, no bundler. The runtime bundle owns xterm's UMD globals and the
-// global Tauri API surface exposed via `withGlobalTauri: true`.
+// Psyche Build desktop shell. index.html loads the feature bundles before
+// this script. Edit their source entries and regenerate with build:web.
+// The shell connects those APIs to the DOM, xterm and the global Tauri API.
 
 (function () {
   "use strict";
@@ -60,17 +60,6 @@
     element.__compositorTransitionCleanup = finish;
   }
 
-  function initializeTitlebarBrandMark() {
-    var mark = document.getElementById("titlebar-brand-mark");
-    if (!mark) return;
-    function removeFailedMark() {
-      mark.remove();
-    }
-    mark.addEventListener("error", removeFailedMark, { once: true });
-    if (mark.complete && mark.naturalWidth === 0) removeFailedMark();
-  }
-  initializeTitlebarBrandMark();
-
   if (typeof window.Terminal !== "function") {
     showBootError("xterm.js did not register a global Terminal constructor.");
     return;
@@ -85,7 +74,8 @@
   }
   if (!window.PsycheRuntime ||
       typeof window.PsycheRuntime.createTerminalPaneController !== "function" ||
-      typeof window.PsycheRuntime.FrameScheduler !== "function") {
+      typeof window.PsycheRuntime.FrameScheduler !== "function" ||
+      typeof window.PsycheRuntime.decodePtyBatchBytes !== "function") {
     showBootError("PTY runtime bundle missing. Run `pnpm --dir native/desktop/psyche-build-tauri build:web`.");
     return;
   }
@@ -103,7 +93,7 @@
   var currentWindow = window.__TAURI__.window && window.__TAURI__.window.getCurrentWindow
     ? window.__TAURI__.window.getCurrentWindow()
     : null;
-  var gpuDiagnosticsToggleEl = document.getElementById("gpu-diagnostics-toggle");
+  var gpuDiagnosticsReturnFocusEl = null;
   var gpuDiagnosticsPanelEl = document.getElementById("gpu-diagnostics-panel");
   var gpuDiagnosticsCloseEl = document.getElementById("gpu-diagnostics-close");
   var gpuDiagnosticsStatusEl = document.getElementById("gpu-diagnostics-status");
@@ -132,6 +122,12 @@
     try {
       return Promise.resolve(invokeNative(command, args)).then(
         function (value) {
+          // An invalid discovery response is never evidence of an empty server.
+          if (command === "native_session_list" && (!Array.isArray(value) ||
+              !value.every(function (id) { return typeof id === "string" && /^[A-Za-z0-9._:-]{1,96}$/.test(id); }))) {
+            if (statusController) statusController.noteOperation(command, performance.now() - startedAt, false);
+            throw new Error("invalid session list");
+          }
           if (statusController) {
             statusController.noteOperation(command, performance.now() - startedAt, true);
           }
@@ -395,15 +391,17 @@
   }
 
   function setGpuDiagnosticsOpen(open) {
-    if (!gpuDiagnosticsPanelEl || !gpuDiagnosticsToggleEl) return;
+    if (!gpuDiagnosticsPanelEl || gpuDiagnosticsPanelEl.hidden === !open) return;
     gpuDiagnosticsPanelEl.hidden = !open;
-    gpuDiagnosticsToggleEl.setAttribute("aria-expanded", open ? "true" : "false");
     if (open) {
+      gpuDiagnosticsReturnFocusEl = document.activeElement;
       beginCompositorTransition(gpuDiagnosticsPanelEl);
       renderGpuDiagnostics();
       if (gpuDiagnosticsCloseEl && gpuDiagnosticsCloseEl.focus) gpuDiagnosticsCloseEl.focus();
-    } else if (gpuDiagnosticsToggleEl.focus) {
-      gpuDiagnosticsToggleEl.focus();
+    } else {
+      var returnFocusEl = gpuDiagnosticsReturnFocusEl;
+      gpuDiagnosticsReturnFocusEl = null;
+      if (returnFocusEl && returnFocusEl.focus) returnFocusEl.focus();
     }
   }
 
@@ -527,7 +525,6 @@
       }, 1000);
     }
     console.info("[psyche:graphics]", deterministicGpuDiagnosticsJson(gpuDiagnosticsReport).trim());
-    if (gpuDiagnosticsToggleEl && gpuDiagnosticsReport.debugBuild === true) gpuDiagnosticsToggleEl.hidden = false;
     renderGpuDiagnostics();
   }
 
@@ -1385,6 +1382,12 @@
    */
   var state = {
     env: null,
+    /** The stored workspace could not be read, or boot failed before restoring
+     *  it. Nothing is saved over it until the user asks, from the save notice. */
+    workspaceNotRestored: false,
+    workspaceRestorePending: true,
+    workspaceReplacement: null,
+    workspaceChangedDuringReplacement: false,
     projects: [],
     threads: [],
     activeProjectId: null,
@@ -1407,6 +1410,9 @@
   };
   var paneLayouts = new Map();
   var filesPanes = new Map();
+  // Projects with a row action (Show, or the browser toggle) still running, so
+  // a double click can't open the browser and then put it straight back.
+  var paneTogglesInFlight = new Set();
   var imageDropScaleFactor = 1;
   var imageDropTarget = null;
   var covenEnsureFlights = new Map();
@@ -1416,6 +1422,14 @@
   var covenSessionMutationGeneration = 0;
   var covenDiscoveryFlight = null;
   var covenPollTimer = null;
+  // Git runs on a worker thread, so two refreshes of one project could answer
+  // out of order, and only the latest may change the project. Today no two
+  // refreshes of one project overlap (add and restore each refresh once), so
+  // this is a guard for the next caller rather than a fix for a current one.
+  var worktreeRefreshGenerations = new Map();
+  // agent_skills runs on a worker thread, so a scan for the project the user
+  // just left can answer after the one for the project they opened (#649).
+  var agentSkillsRequest = 0;
   var COVEN_POLL_MS = 5000;
   // The pinned Coven launch profile: prompt-backed provider launches are
   // accepted only by this daemon API version, with the composer prompt
@@ -1456,6 +1470,8 @@
   // own CSS floor have to agree, or a layout the tree calls valid renders
   // overflowing. 200x137 includes the fixed 27px footer rail.
   var PANE_MINIMUMS = { width: 200, height: 137, separator: 6 };
+  // Narrower than this, panes beside an open browser are stacked instead.
+  var COMFORTABLE_PANE_WIDTH = 360;
 
   function handleVisibilityChange() {
     if (document.hidden || document.visibilityState === "hidden") {
@@ -1492,6 +1508,7 @@
   var agentControlRefreshFlight = null;
   var agentControlRefreshQueued = false;
   var agentControlUiLifecycle = null;
+  var agentControlAnnouncedCounts = new Map();
 
   function agentControlCommand(project, command) {
     var currentProject = activeProject();
@@ -1547,6 +1564,22 @@
     });
   }
 
+  // The count sits in the composer, which is usually collapsed, so a new
+  // request also has to say that it is waiting.
+  function announceAgentControlRequests(projectRoot, pendingCount) {
+    var announced = agentControlAnnouncedCounts.get(projectRoot) || 0;
+    agentControlAnnouncedCounts.set(projectRoot, pendingCount);
+    if (pendingCount <= announced) return;
+    // An open drawer already lists the new request.
+    var overlay = document.getElementById("agent-control-overlay");
+    if (overlay && !overlay.hidden) return;
+    toast(
+      (pendingCount === 1 ? "1 agent request is" : pendingCount + " agent requests are") +
+        " waiting — ⌘⇧K, then Agent control",
+      8000
+    );
+  }
+
   function renderAgentControl() {
     var content = document.getElementById("agent-control-content");
     var count = document.getElementById("agent-control-count");
@@ -1556,6 +1589,7 @@
       count.textContent = String(model ? model.pendingCount : 0);
       count.hidden = !model || model.pendingCount === 0;
     }
+    if (model) announceAgentControlRequests(project.root, model.pendingCount);
     updateAgentControlBadges(model);
     if (!content || !window.PsycheControl) return;
     if (!model || !project) {
@@ -1731,6 +1765,10 @@
     return paneLayoutKey(projectId, workspaceRoot);
   }
   function ensureFilesPane(project, workspaceRoot) {
+    if (state.workspaceRestorePending) {
+      setStatus("Wait for workspace restoration before opening files", "warn");
+      return null;
+    }
     if (!project || project.closing) return null;
     var key = filesPaneKey(project.id, workspaceRoot);
     var existing = filesPanes.get(key);
@@ -1758,52 +1796,7 @@
     var project = activeProject();
     return project ? paneLayoutFor(project.id, activeWorkspaceRoot(project)) : null;
   }
-  function activePaneLayoutKey() {
-    var project = activeProject();
-    return project ? paneLayoutKey(project.id, activeWorkspaceRoot(project)) : null;
-  }
 
-  // -------- Focus sets --------
-  // A set is a named, colour-coded subset of the panes on one canvas. It scopes
-  // what the canvas draws; it never changes the tiling underneath, and it never
-  // gains or loses a pane except when the user says so.
-  //
-  // Sets are keyed by pane layout (project + worktree) for the same reason the
-  // tiling is: a set that spanned two worktrees would have no single canvas to
-  // scope. They live for the session — restoring them is a follow-up.
-  var focusSets = [];
-  var setPicking = null;
-  var SET_COLOR_COUNT = 4;
-
-  function setsForKey(key) {
-    return focusSets.filter(function (set) { return set.key === key; });
-  }
-
-  /** The sets a pane belongs to, for its row's membership swatches. */
-  function setsForThread(thread) {
-    if (!thread) return [];
-    var key = paneLayoutKey(thread.projectId, thread.worktreePath);
-    return focusSets.filter(function (set) {
-      return set.key === key && set.threadIds.indexOf(thread.id) !== -1;
-    });
-  }
-
-  function findFocusSet(id) {
-    for (var i = 0; i < focusSets.length; i++) {
-      if (focusSets[i].id === id) return focusSets[i];
-    }
-    return null;
-  }
-
-  /** The set scoping the active canvas, if it still has members. */
-  function activeFocusSet() {
-    var layout = activePaneLayout();
-    if (!layout || !layout.activeSetId) return null;
-    var set = findFocusSet(layout.activeSetId);
-    if (set && set.threadIds.length) return set;
-    layout.activeSetId = null;
-    return null;
-  }
   function activatePaneLayoutFocus(project, worktreePath) {
     assignSelectedWorktreePath(project, worktreePath);
     var layout = paneLayoutFor(project.id, worktreePath);
@@ -1870,44 +1863,106 @@
       height: Math.max(0, rect.height - verticalPadding),
     };
   }
+  // The pane a new one opens next to. A browser on the right edge keeps its full
+  // height, so the new pane joins the others, or takes the left half if there
+  // are none.
+  function paneAnchor(layout) {
+    var ids = PsychePanes.leafIds(layout.root);
+    var dock = PsychePanes.rightDock(layout.root);
+    var dockThread = dock && findThread(dock.threadId);
+    var dockId = dockThread && dockThread.kind === "web" ? dock.id : null;
+    if (layout.focusedLeafId !== dockId && ids.indexOf(layout.focusedLeafId) !== -1) {
+      return { leafId: layout.focusedLeafId, docked: false };
+    }
+    if (!dockId) return { leafId: ids[0], docked: false };
+    var others = ids.filter(function (id) { return id !== dockId; });
+    return others.length
+      ? { leafId: others[others.length - 1], docked: false }
+      : { leafId: dockId, docked: true };
+  }
   function preparePanePlacement(threadId, projectId, worktreePath) {
     var key = paneLayoutKey(projectId, worktreePath);
     var current = paneLayouts.get(key) || null;
     var leaf = PsychePanes.createLeaf(nextPaneId("leaf"), threadId);
-    var anchorLeaf = current && current.root
-      ? PsychePanes.findLeafById(current.root, current.focusedLeafId)
-      : null;
-    var anchorLeafId = anchorLeaf
-      ? anchorLeaf.id
-      : (current && current.root ? PsychePanes.leafIds(current.root)[0] : null);
-    var root = current && current.root
-      ? PsychePanes.insertBelow(
-          current.root,
-          anchorLeafId,
-          leaf,
-          nextPaneId("split")
-        )
-      : leaf;
+    var root = leaf;
+    if (current && current.root) {
+      var anchor = paneAnchor(current);
+      root = PsychePanes.insertRelative(
+        current.root,
+        anchor.leafId,
+        leaf,
+        nextPaneId("split"),
+        anchor.docked ? "left" : "below"
+      );
+    }
     if (!PsychePanes.canFit(root, measuredTerminalHost(), PANE_MINIMUMS)) return null;
     return { key: key, value: { root: root, focusedLeafId: leaf.id } };
+  }
+  // Where the browser was last left in each workspace: beside another pane, if
+  // it was dragged there, and how wide it was on the right edge.
+  var browserPlacements = new Map();
+  function prepareBrowserPanePlacement(threadId, projectId, worktreePath) {
+    var key = paneLayoutKey(projectId, worktreePath);
+    var root = (paneLayouts.get(key) || {}).root;
+    if (!root) return preparePanePlacement(threadId, projectId, worktreePath);
+    var host = measuredTerminalHost();
+    var last = browserPlacements.get(key) || {};
+    var leaf = PsychePanes.createLeaf(nextPaneId("leaf"), threadId);
+    function splitId() { return nextPaneId("split"); }
+    function placed(nextRoot, unstacked) {
+      if (!PsychePanes.canFit(nextRoot, host, PANE_MINIMUMS)) return null;
+      var value = { root: nextRoot, focusedLeafId: leaf.id };
+      if (unstacked) value.unstacked = unstacked;
+      return { key: key, value: value };
+    }
+    var beside = last.besideThreadId &&
+      PsychePanes.findLeafByThreadId(root, last.besideThreadId);
+    var placement = beside && placed(
+      PsychePanes.insertRelative(root, beside.id, leaf, splitId(), last.position)
+    );
+    if (placement) return placement;
+    var ratio = last.ratio || 0.5;
+    var readable = PsychePanes.canFit(
+      root,
+      { width: host.width * ratio, height: host.height },
+      Object.assign({}, PANE_MINIMUMS, { width: COMFORTABLE_PANE_WIDTH })
+    );
+    if (!readable) {
+      var stacked = PsychePanes.stackLeaves(root, splitId);
+      placement = placed(
+        PsychePanes.dockRight(stacked, leaf, splitId(), ratio),
+        { from: stacked, to: root }
+      );
+    }
+    return placement || placed(PsychePanes.dockRight(root, leaf, splitId(), ratio)) ||
+      preparePanePlacement(threadId, projectId, worktreePath);
+  }
+  // Dragging the browser is how its place is chosen. Dragging it back to the
+  // right edge returns it to the default.
+  function rememberBrowserMove(thread, root, targetThreadId, position) {
+    if (!thread || thread.kind !== "web") return;
+    var key = paneLayoutKey(thread.projectId, thread.worktreePath);
+    if ((PsychePanes.rightDock(root) || {}).threadId === thread.id) browserPlacements.delete(key);
+    else browserPlacements.set(key, { besideThreadId: targetThreadId, position: position });
+  }
+  function rememberBrowserWidth(key, root, leafId) {
+    if (root.type === "split" && root.second.id === leafId &&
+        PsychePanes.rightDock(root) === root.second) {
+      browserPlacements.set(key, { ratio: root.ratio });
+    }
   }
   function prepareFilesPanePlacement(filesPane) {
     var key = filesPaneKey(filesPane.projectId, filesPane.workspaceRoot);
     var current = paneLayouts.get(key) || null;
     var filesLeaf = PsychePanes.createLeaf(filesPane.id, filesPane.id);
-    var focusedLeaf = current && current.root
-      ? PsychePanes.findLeafById(current.root, current.focusedLeafId)
-      : null;
-    var focusedLeafId = focusedLeaf
-      ? focusedLeaf.id
-      : (current && current.root ? PsychePanes.leafIds(current.root)[0] : null);
-    var proposedRoot = current && current.root
+    var anchor = current && current.root ? paneAnchor(current) : null;
+    var proposedRoot = anchor
       ? PsychePanes.insertRelative(
           current.root,
-          focusedLeafId,
+          anchor.leafId,
           filesLeaf,
           nextPaneId("split"),
-          "right"
+          anchor.docked ? "left" : "right"
         )
       : filesLeaf;
     var value = Object.assign({}, current || {}, {
@@ -2023,6 +2078,29 @@
       return sessions.concat(covenDiscovery.allSessionsByProject.get(root) || []);
     }, []);
   }
+  // Psyche Build lists only the Coven sessions it launched itself. A session
+  // started elsewhere (another client, the CLI) under the same project root is
+  // not ours to show, attach, or close, so discovery is filtered to the ids
+  // our own panes carry and is skipped entirely while we own none.
+  function psycheLaunchedCovenSessionIds() {
+    var ids = new Set();
+    state.threads.forEach(function (thread) {
+      if (!thread) return;
+      var id = thread.covenSessionId ||
+        (thread.launch && thread.launch.covenSessionId) || null;
+      if (id) ids.add(String(id));
+    });
+    return ids;
+  }
+  function onlyPsycheLaunchedCovenSessions(response) {
+    if (!response || !Array.isArray(response.sessions)) return response;
+    var launched = psycheLaunchedCovenSessionIds();
+    var filtered = Object.assign({}, response);
+    filtered.sessions = response.sessions.filter(function (session) {
+      return session && session.id && launched.has(String(session.id));
+    });
+    return filtered;
+  }
   async function refreshCovenSessions(options) {
     if (state.env && state.env.acceptance_profile) return covenDiscovery;
     var force = !!(options && options.force);
@@ -2030,6 +2108,20 @@
       ? Number(options && options.requiredGeneration) || covenSessionMutationGeneration
       : 0;
     if ((!force && document.visibilityState === "hidden") || state.projects.length === 0) {
+      return covenDiscovery;
+    }
+    if (psycheLaunchedCovenSessionIds().size === 0) {
+      // Nothing of ours to reconcile: settle to an empty, ready discovery
+      // without contacting the daemon, and supersede any request in flight.
+      if (covenDiscovery.phase !== "ready" || covenDiscovery.allSessionsByProject.size > 0) {
+        var settled = PsycheSessions.beginCovenRequest(covenDiscovery);
+        covenDiscovery = PsycheSessions.applyCovenResponse(
+          settled.state,
+          settled.requestId,
+          { status: "empty", sessions: [] }
+        );
+        renderSessionList();
+      }
       return covenDiscovery;
     }
     var roots = covenDiscoveryRoots();
@@ -2080,7 +2172,7 @@
         covenDiscovery = PsycheSessions.applyCovenResponse(
           covenDiscovery,
           started.requestId,
-          response
+          onlyPsycheLaunchedCovenSessions(response)
         );
         ownsDiscovery = covenDiscovery.requestId === started.requestId;
       } catch (error) {
@@ -2143,46 +2235,11 @@
     refreshCovenSessions();
     covenPollTimer = setInterval(refreshCovenSessions, COVEN_POLL_MS);
   }
-  function refreshProjectWorktrees(project) {
-    if (!project) return Promise.resolve([]);
-    var previousWorkspaceRoot = activeWorkspaceRoot(project);
-    function invalidateChangedDiffScope() {
-      if (project.id === state.activeProjectId &&
-          activeWorkspaceRoot(project) !== previousWorkspaceRoot) {
-        suspendGitRequests();
-      }
-    }
-    if (state.env && state.env.native_workspace_v2 === false) {
-      project.worktrees = mergeWorktreePresentationState(project, [{
-        path: project.root, branch: null, is_main: true, dirty: false, missing: false,
-      }]);
-      assignSelectedWorktreePath(project, project.root);
-      invalidateChangedDiffScope();
-      refreshSidebar();
-      if (typeof refreshStatusController === "function") refreshStatusController();
-      refreshCovenSessions();
-      return Promise.resolve(project.worktrees);
-    }
-    return invoke("git_worktrees", { root: project.root }).then(function (worktrees) {
-      project.worktrees = mergeWorktreePresentationState(project, worktrees);
-      var selected = selectedWorktree(project);
-      assignSelectedWorktreePath(project, selected ? selected.path : project.root);
-      invalidateChangedDiffScope();
-      refreshSidebar();
-      saveWorkspaceSoon();
-      if (typeof refreshStatusController === "function") refreshStatusController();
-      refreshCovenSessions();
-      return project.worktrees;
-    }).catch(function () {
-      project.worktrees = mergeWorktreePresentationState(project, [{
-        path: project.root, branch: null, is_main: true, dirty: false, missing: false,
-      }]);
-      assignSelectedWorktreePath(project, project.root);
-      invalidateChangedDiffScope();
-      refreshSidebar();
-      if (typeof refreshStatusController === "function") refreshStatusController();
-      refreshCovenSessions();
-      return project.worktrees;
+  function refreshProjectWorktrees(project, options) {
+    return PsycheWorkspace.refreshProjectWorktrees(project, options, {
+      state, invoke, worktreeRefreshGenerations, activeWorkspaceRoot, suspendGitRequests,
+      mergeWorktreePresentationState, selectedWorktree, assignSelectedWorktreePath,
+      refreshSidebar, saveWorkspaceSoon, refreshStatusController, refreshCovenSessions,
     });
   }
   function activeProjectThreads() {
@@ -2218,7 +2275,6 @@
       restoreFilesPaneSelection(project, workspaceRoot);
     }
     var layout = paneLayoutFor(id, workspaceRoot);
-    var scopedRoot = layout ? scopedPaneRoot(layout) : null;
     var threads = state.threads.filter(function (t) {
       return t.projectId === id && t.worktreePath === workspaceRoot && !t.hidden &&
         t.kind !== "coven-code" && t.kind !== "coven-attach";
@@ -2230,28 +2286,14 @@
         (rememberedThread.kind === "coven-code" || rememberedThread.kind === "coven-attach")) {
       project.lastActiveThreadId = null;
     }
-    var fallbackIds = layout && layout.activeSetId && scopedRoot
-      ? PsychePanes.leafIds(scopedRoot).map(function (leafId) {
-          var leaf = PsychePanes.findLeafById(scopedRoot, leafId);
-          return leaf ? leaf.threadId : null;
-        })
-      : threads.map(function (thread) { return thread.id; });
-    var candidateIds = [];
-    if (project.lastActiveThreadId &&
-        threads.some(function (thread) { return thread.id === project.lastActiveThreadId; }) &&
-        paneFocusEligible(layout, project.lastActiveThreadId)) {
-      candidateIds.push(project.lastActiveThreadId);
+    var candidateIds = threads.map(function (thread) { return thread.id; });
+    var rememberedIndex = candidateIds.indexOf(project.lastActiveThreadId);
+    if (rememberedIndex > 0) {
+      candidateIds.unshift(candidateIds.splice(rememberedIndex, 1)[0]);
     }
-    fallbackIds.forEach(function (threadId) {
-      if (threadId && candidateIds.indexOf(threadId) === -1 &&
-          threads.some(function (thread) { return thread.id === threadId; })) {
-        candidateIds.push(threadId);
-      }
-    });
     var focused = false;
     var focusOptions = Object.assign({}, options || {}, { refreshStatus: false });
     for (var i = 0; i < candidateIds.length; i += 1) {
-      if (!paneFocusEligible(layout, candidateIds[i])) continue;
       if (await focusThread(candidateIds[i], focusOptions)) {
         focused = true;
         break;
@@ -2284,8 +2326,10 @@
 
   var HARD_MAX_PROJECTS = 10;
   var HARD_MAX_BROWSER_TABS_PER_PROJECT = 10;
-  var THEMES = ["coven-purple", "claude-orange", "codex-blackish", "gemini-blue", "emerald", "rose"];
-  var DEFAULT_THEME = "coven-purple";
+  // Psyche Build ships one presentation: the canonical Coven design. Older
+  // persisted theme slugs (coven-purple, claude-orange, ...) resolve to it.
+  var THEMES = ["coven"];
+  var DEFAULT_THEME = "coven";
   var DEFAULT_BG_OPACITY = 1;
   // Surfaces are rgba(..., calc(--bg-opacity * own-alpha)) and CSS clamps alpha
   // to 1, so a multiplier this large drives every one of them fully opaque —
@@ -2301,7 +2345,9 @@
   var LEGACY_WORKSPACE_STATE_KEY = "psyche.tauri.workspace.v1";
   var settings = loadSettings();
   var projectAppearances = loadProjectAppearances();
-  var isRestoringWorkspace = false;
+  // True until boot has restored the stored workspace. A save before then would
+  // replace the stored panes with a page that has none.
+  var isRestoringWorkspace = true;
   var legacyWorkspaceMigration = { projectsPreserved: false };
   var saveWorkspaceTimer = 0;
 
@@ -2383,20 +2429,34 @@
       maxBrowserTabsPerProject: 10,
       bgOpacity: DEFAULT_BG_OPACITY,
       theme: DEFAULT_THEME,
-      solidBg: false,
+      solidBg: true,
       sessionFilter: "all",
       selectedSessionKey: "",
+      projectFilter: [],
+      shellSuggestions: true,
+      projectsLocation: "",
+      lastProjectsLocation: "",
     };
+    function savedPath(value) { return typeof value === "string" ? value.slice(0, 4096) : ""; }
     try {
       var saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}");
       return {
         maxProjects: clampInt(saved.maxProjects, defaults.maxProjects, 1, HARD_MAX_PROJECTS),
         maxBrowserTabsPerProject: clampInt(saved.maxBrowserTabsPerProject, defaults.maxBrowserTabsPerProject, 1, HARD_MAX_BROWSER_TABS_PER_PROJECT),
-        bgOpacity: clampFloat(saved.bgOpacity, defaults.bgOpacity, MIN_BG_OPACITY, MAX_BG_OPACITY),
-        theme: THEMES.indexOf(saved.theme) === -1 ? defaults.theme : saved.theme,
-        solidBg: saved.solidBg === true,
-        sessionFilter: PsycheSessions.normalizeSidebarFilter(saved.sessionFilter),
+        bgOpacity: DEFAULT_BG_OPACITY,
+        theme: DEFAULT_THEME,
+        // The Coven canvas is opaque by design; vibrancy is no longer offered.
+        solidBg: true,
+        // The sidebar no longer offers type filters; every session is listed.
+        sessionFilter: "all",
         selectedSessionKey: typeof saved.selectedSessionKey === "string" ? saved.selectedSessionKey.slice(0, 1024) : "",
+        // The projects chosen in the title bar; none means all of them.
+        projectFilter: PsycheSessions.parseProjectFilter(saved.projectFilter),
+        shellSuggestions: saved.shellSuggestions !== false,
+        // Where folder dialogs start: the choice made in Settings, then the
+        // place the last project was saved.
+        projectsLocation: savedPath(saved.projectsLocation),
+        lastProjectsLocation: savedPath(saved.lastProjectsLocation),
       };
     } catch (_) { return defaults; }
   }
@@ -2414,11 +2474,23 @@
     settings.maxProjects = clampInt(settings.maxProjects, 10, 1, HARD_MAX_PROJECTS);
     settings.maxBrowserTabsPerProject = clampInt(settings.maxBrowserTabsPerProject, 10, 1, HARD_MAX_BROWSER_TABS_PER_PROJECT);
     settings.bgOpacity = clampFloat(settings.bgOpacity, DEFAULT_BG_OPACITY, MIN_BG_OPACITY, MAX_BG_OPACITY);
-    if (THEMES.indexOf(settings.theme) === -1) settings.theme = DEFAULT_THEME;
-    settings.solidBg = settings.solidBg === true;
+    settings.theme = DEFAULT_THEME;
+    settings.solidBg = true;
     settings.sessionFilter = PsycheSessions.normalizeSidebarFilter(settings.sessionFilter);
     settings.selectedSessionKey = typeof settings.selectedSessionKey === "string" ? settings.selectedSessionKey.slice(0, 1024) : "";
-    localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+    // The appearance the previous release let users choose (theme, vibrancy,
+    // opacity, sidebar filter) is ignored at run time but kept in storage, so
+    // rolling back to that release restores it instead of the Coven defaults.
+    var stored = Object.assign({}, settings);
+    try {
+      var previous = JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}");
+      if (previous && typeof previous === "object" && !Array.isArray(previous)) {
+        ["theme", "solidBg", "bgOpacity", "sessionFilter"].forEach(function (key) {
+          if (Object.prototype.hasOwnProperty.call(previous, key)) stored[key] = previous[key];
+        });
+      }
+    } catch (_) { /* unreadable settings are replaced, as before */ }
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(stored));
   }
   function saveProjectAppearances() {
     try {
@@ -2444,7 +2516,6 @@
     var t = THEMES.indexOf(name) === -1 ? DEFAULT_THEME : name;
     settings.theme = t;
     document.documentElement.setAttribute("data-theme", t);
-    if (themeSelectEl && themeSelectEl.value !== t) themeSelectEl.value = t;
     refreshTerminalThemes();
     if (!opts || opts.persist !== false) saveSettings();
   }
@@ -2463,9 +2534,6 @@
     document.documentElement.setAttribute("data-surface", v ? "solid" : "vibrant");
     document.documentElement.style.setProperty(
       "--bg-opacity", String(v ? SOLID_BG_MULTIPLIER : settings.bgOpacity));
-    if (solidBgEl && solidBgEl.checked !== v) solidBgEl.checked = v;
-    // The opacity slider only bites against the vibrancy material.
-    if (bgOpacityInput) bgOpacityInput.disabled = v;
     refreshTerminalThemes();
     if (!opts || opts.persist !== false) saveSettings();
   }
@@ -2475,8 +2543,6 @@
     // Solid mode wins: it pins the multiplier regardless of the slider.
     document.documentElement.style.setProperty(
       "--bg-opacity", String(settings.solidBg ? SOLID_BG_MULTIPLIER : v));
-    if (bgOpacityInput && bgOpacityInput.value !== String(v)) bgOpacityInput.value = String(v);
-    if (bgOpacityValueEl) bgOpacityValueEl.textContent = Math.round(v * 100) + "%";
     refreshTerminalThemes();
     if (!opts || opts.persist !== false) saveSettings();
   }
@@ -2551,25 +2617,94 @@
   }
   var workspaceSaveQueue = Promise.resolve();
   var workspaceSaveCriticalSection = null;
-  function queueWorkspaceSave() {
-    if (isRestoringWorkspace) return workspaceSaveQueue;
+  var workspaceSaveNotice = document.getElementById("workspace-save-notice");
+  var workspaceSaveNoticeText = workspaceSaveNotice.querySelector("[role=alert]");
+  var workspaceSaveRetry = document.getElementById("workspace-save-retry");
+  var WORKSPACE_SAVE_NOTICE = {
+    text: workspaceSaveNoticeText.textContent,
+    action: workspaceSaveRetry.textContent,
+  };
+  function setWorkspaceNotRestored(notRestored, missingProjects) {
+    state.workspaceNotRestored = notRestored;
+    isRestoringWorkspace = notRestored;
+    workspaceSaveNoticeText.textContent = notRestored
+      ? (missingProjects
+        ? "Some projects could not reopen. Changes are not being saved. Check the folders, duplicate paths and project limit. "
+        : "The saved workspace was not restored, so changes are not being saved. ") +
+        "Reopen the app to try again, or replace it with what is open now."
+      : WORKSPACE_SAVE_NOTICE.text;
+    workspaceSaveRetry.textContent = notRestored
+      ? "Replace saved workspace"
+      : WORKSPACE_SAVE_NOTICE.action;
+    if (notRestored) workspaceSaveNotice.hidden = false;
+  }
+  async function retryWorkspaceSave() {
+    // A second click can retry a failed write, but cannot run alongside it.
+    while (state.workspaceReplacement) {
+      await state.workspaceReplacement.catch(function () {});
+      if (!state.workspaceNotRestored) return true;
+    }
+    if (!state.workspaceNotRestored) return saveWorkspaceNow();
+    if (state.workspaceRestorePending || state.threads.some(function (t) { return t.closeStarted; })) {
+      setStatus("Wait for the workspace to settle before replacing it.", "warn");
+      return false;
+    }
+    // Ordinary edits can still arrive while the native write is in flight.
+    // Keep protection and the notice until the last snapshot is durable.
+    state.workspaceReplacement = (async function () {
+      do {
+        state.workspaceChangedDuringReplacement = false;
+        await queueWorkspaceSave({ replace: true });
+      } while (state.workspaceChangedDuringReplacement);
+      setWorkspaceNotRestored(false);
+      workspaceSaveNotice.hidden = true;
+      toast("Workspace saved.");
+      return true;
+    })();
+    try {
+      return await state.workspaceReplacement;
+    } finally {
+      state.workspaceReplacement = null;
+    }
+  }
+  workspaceSaveRetry.addEventListener("click", function () {
+    retryWorkspaceSave().catch(function () {});
+  });
+  function queueWorkspaceSave(options) {
+    var replace = !!(options && options.replace);
+    // Callers that need a durable record must see that there is none.
+    if (state.workspaceNotRestored && !replace) {
+      return Promise.reject(new Error("the saved workspace was not restored; nothing was saved"));
+    }
+    if (isRestoringWorkspace && !replace) {
+      return Promise.reject(new Error("workspace restore is in progress, nothing was saved"));
+    }
     workspaceSaveQueue = workspaceSaveQueue.catch(function () {});
-    workspaceSaveQueue = workspaceSaveQueue.then(function () {
+    var requestedVersion;
+    var save = workspaceSaveQueue.then(function () {
+      requestedVersion = workspaceSaveCriticalSection && workspaceSaveCriticalSection.requestVersion;
       var model = workspaceModel();
       if (!model) throw new Error("workspace model is unavailable");
       var workspace = model.sanitizeWorkspaceV3(buildPersistedWorkspace());
       if (!workspace) throw new Error("workspace state is invalid");
       return invoke("workspace_save", { workspace: workspace });
     }).then(function () {
+      if (!replace && !workspaceSaveNotice.hidden && workspaceSaveQueue === save && !saveWorkspaceTimer &&
+          (!workspaceSaveCriticalSection ||
+            workspaceSaveCriticalSection.requestVersion === requestedVersion)) {
+        workspaceSaveNotice.hidden = true;
+        toast("Workspace saved.");
+      }
       return true;
     }).catch(function (error) {
-      setStatus("workspace save failed: " + String(error), "error");
+      workspaceSaveNotice.hidden = false;
       throw error;
     });
+    workspaceSaveQueue = save;
     return workspaceSaveQueue;
   }
   function saveWorkspaceNow() {
-    if (isRestoringWorkspace) return workspaceSaveQueue;
+    if (isRestoringWorkspace) return queueWorkspaceSave();
     if (workspaceSaveCriticalSection) {
       workspaceSaveCriticalSection.requestVersion += 1;
       return workspaceSaveCriticalSection.promise;
@@ -2577,6 +2712,7 @@
     return queueWorkspaceSave();
   }
   function saveWorkspaceSoon() {
+    if (state.workspaceReplacement) state.workspaceChangedDuringReplacement = true;
     if (isRestoringWorkspace) return workspaceSaveQueue;
     if (workspaceSaveCriticalSection) {
       workspaceSaveCriticalSection.requestVersion += 1;
@@ -2652,10 +2788,25 @@
       var saved = await invoke("workspace_load");
       if (saved) {
         var sanitized = model.sanitizeWorkspaceV3(saved);
+        // Ambiguous identities cannot safely bind even a well-formed pane.
+        var projectIds = new Set();
+        if (sanitized && sanitized.projects.some(function (project) {
+          if (!project || !project.id) return false;
+          if (projectIds.has(project.id)) return true;
+          projectIds.add(project.id);
+          return false;
+        })) sanitized = null;
+        // Restore valid records, but keep the original if validation discarded
+        // any pane, including a launch that might still need recovery.
+        state.workspaceNotRestored = !sanitized || ["sessions", "filesPanes"].some(function (key) {
+          return saved[key] != null && (!Array.isArray(saved[key]) ||
+            saved[key].length !== (sanitized[key] || []).length);
+        });
         if (!sanitized) setStatus("workspace restore failed: invalid workspace v3", "error");
         return sanitized;
       }
     } catch (error) {
+      state.workspaceNotRestored = true;
       setStatus("workspace restore failed: " + String(error), "error");
       return null;
     }
@@ -2737,21 +2888,17 @@
 
   var appEl = document.getElementById("app");
   var sidebarEl = document.getElementById("sidebar");
-  var sidebarMiniEl = document.getElementById("sidebar-mini");
   var sidebarCollapseEl = document.getElementById("sidebar-collapse");
-  var sidebarExpandEl = document.getElementById("sidebar-expand");
   var sidebarResizeEl = document.getElementById("sidebar-resize");
-  var newPaneMenuEl = document.getElementById("new-pane-menu");
-  var newPaneMenuHeadEl = document.getElementById("new-pane-menu-head");
+  var projectSelectEl = document.getElementById("project-select");
+  var projectMenuEl = document.getElementById("project-menu");
   var statusAlertEl = document.getElementById("status-alert");
   var toastEl = document.getElementById("toast");
   var helpOverlayEl = document.getElementById("help-overlay");
-  var agentPickerOverlayEl = document.getElementById("agent-picker-overlay");
-  var agentPickerListEl = document.getElementById("agent-picker-list");
-  var agentPickerIndex = 0;
-  var agentPickerPreviousFocus = null;
-  var agentLaunchInFlight = false;
   var helpGridEl = document.getElementById("help-grid");
+  var projectsLocationPathEl = document.getElementById("projects-location-path");
+  var projectsLocationChooseEl = document.getElementById("projects-location-choose");
+  var projectsLocationClearEl = document.getElementById("projects-location-clear");
   var daemonStatusEl = document.getElementById("daemon-status");
   var daemonLabelEl = document.getElementById("daemon-label");
   var composerSendEl = document.getElementById("composer-send");
@@ -3197,6 +3344,310 @@
     });
   }
 
+  // ---- What each session is running ----
+  // Starting or leaving an agent always draws something, so sessions are looked
+  // up shortly after one prints, and quiet ones cost nothing.
+  var SESSION_ACTIVITY_DELAY_MS = 500;
+  var SESSION_ACTIVITY_SOON_MS = 250;
+  var SESSION_ACTIVITY_INTERVAL_MS = 2500;
+  var sessionActivityTimer = 0;
+  var sessionActivityAt = 0;
+  function scheduleSessionActivity(soon) {
+    if (soon && sessionActivityTimer) {
+      clearTimeout(sessionActivityTimer);
+      sessionActivityTimer = 0;
+    }
+    if (sessionActivityTimer || document.hidden) return;
+    // A command just started or ended: the prompt waits on the answer.
+    var wait = soon === true ? -Infinity : sessionActivityAt + SESSION_ACTIVITY_INTERVAL_MS - Date.now();
+    sessionActivityTimer = setTimeout(function () {
+      sessionActivityTimer = 0;
+      refreshSessionActivity().catch(function () {});
+    }, Math.max(soon === true ? SESSION_ACTIVITY_SOON_MS : SESSION_ACTIVITY_DELAY_MS, wait));
+  }
+  async function refreshSessionActivity() {
+    sessionActivityAt = Date.now();
+    // Enter or the tmux prefix after this poll began makes its answer stale.
+    var asked = new Map(state.threads.map(function (thread) {
+      return [thread.id, thread.promptTurn || 0];
+    }));
+    var sessions = await invoke("native_session_activity");
+    if (!Array.isArray(sessions)) return false;
+    var changed = false;
+    sessions.forEach(function (session) {
+      var thread = session && findThread(session.id);
+      if (!thread) return;
+      var current = asked.get(thread.id) === (thread.promptTurn || 0);
+      thread.atPrompt = current && session.atPrompt === true;
+      thread.promptCwd = typeof session.cwd === "string" ? session.cwd : "";
+      if (thread.atPrompt) scheduleShellSuggestion(thread);
+      var mark = PsycheSessions.agentMark(session.agent);
+      var agent = mark ? mark.id : null;
+      if ((thread.agent || null) === agent) return;
+      thread.agent = agent;
+      changed = true;
+      syncThreadPaneMetadata(thread);
+    });
+    if (changed) renderSessionList();
+    return changed;
+  }
+  document.addEventListener("visibilitychange", function () { scheduleSessionActivity(); });
+
+  // ---- Suggestions at the shell prompt ----
+  // Faint text after the cursor, as fish shows it: the rest of a line run here
+  // before, a file or folder in the project, a package script or a subcommand.
+  // Right arrow, End or Ctrl+E takes it all, Option+Right a word, and Tab takes
+  // it when only one file fits. It shows only while the shell itself waits at
+  // its prompt and the typed text is on screen, so nothing that isn't echoed,
+  // a password say, is ever read.
+  var shellHistories = new Map();
+  var shellListings = new Map();
+  var SHELL_LISTING_TTL_MS = 4000;
+  function shellHistoryFor(projectId) {
+    if (!shellHistories.has(projectId)) {
+      shellHistories.set(projectId, PsycheTerminalInput.createShellHistory());
+    }
+    return shellHistories.get(projectId);
+  }
+  function shellSuggestionState(thread) {
+    if (!thread.shellSuggestion) {
+      thread.shellSuggestion = {
+        anchor: null, awaiting: true, unechoed: false, ghost: null, frame: 0, request: 0,
+        remainder: "", count: 0, source: "",
+      };
+    }
+    return thread.shellSuggestion;
+  }
+  function isShellThread(thread) {
+    return Boolean(thread) && (thread.kind || "shell") === "shell";
+  }
+  function shellCursor(term) {
+    var buffer = term && term.buffer && term.buffer.active;
+    if (!buffer || typeof buffer.getLine !== "function") return null;
+    if (typeof buffer.viewportY === "number" && buffer.viewportY !== buffer.baseY) return null;
+    return { x: buffer.cursorX, y: buffer.baseY + buffer.cursorY, row: buffer.cursorY, buffer: buffer };
+  }
+  // The folder a path is completed in must be inside the session's worktree or
+  // project: files elsewhere are not listed.
+  function shellCompletionRoot(thread, directory) {
+    var project = findProject(thread.projectId);
+    var roots = [thread.worktreePath, project && project.root].filter(Boolean);
+    return roots.find(function (root) {
+      return directory === root || directory.indexOf(root.replace(/\/$/, "") + "/") === 0;
+    }) || null;
+  }
+  async function shellListing(root, directory) {
+    var key = root + "\u0000" + directory;
+    var cached = shellListings.get(key);
+    if (cached && Date.now() - cached.at < SHELL_LISTING_TTL_MS) return cached.entries;
+    var entries = [];
+    try {
+      var listed = await invoke("fs_list_dir", { root: root, path: directory });
+      entries = (Array.isArray(listed) ? listed : []).slice(0, 4000).map(function (entry) {
+        return { name: String(entry.name || ""), isDir: entry.is_dir === true };
+      });
+    } catch (_) { /* gone, or outside the project */ }
+    if (shellListings.size > 64) shellListings.clear();
+    shellListings.set(key, { at: Date.now(), entries: entries });
+    return entries;
+  }
+  async function shellScripts(root, directory) {
+    var key = "scripts\u0000" + directory;
+    var cached = shellListings.get(key);
+    if (cached && Date.now() - cached.at < SHELL_LISTING_TTL_MS) return cached.entries;
+    var scripts = [];
+    try {
+      var file = await invoke("fs_read_text", { root: root, path: directory + "/package.json" });
+      scripts = file && !file.binary ? PsycheTerminalInput.packageScripts(file.text) : [];
+    } catch (_) { /* no package.json here */ }
+    shellListings.set(key, { at: Date.now(), entries: scripts });
+    return scripts;
+  }
+  async function shellCompletion(thread, typed) {
+    var cwd = thread.promptCwd || "";
+    var request = PsycheTerminalInput.completionRequest(typed, cwd);
+    if (!request) return null;
+    if (request.kind === "command") {
+      return Object.assign({ source: "command" },
+        PsycheTerminalInput.completeFromWords(PsycheTerminalInput.COMMANDS, request.prefix));
+    }
+    if (request.kind === "subcommand") {
+      return Object.assign({ source: "command" }, PsycheTerminalInput.completeFromWords(
+        PsycheTerminalInput.SUBCOMMANDS[request.command] || [], request.prefix
+      ));
+    }
+    var directory = request.kind === "script" ? cwd : request.directory;
+    var root = directory && shellCompletionRoot(thread, directory);
+    if (!root) return null;
+    if (request.kind === "script") {
+      var words = (await shellScripts(root, cwd)).concat(
+        request.scriptsOnly ? [] : PsycheTerminalInput.SUBCOMMANDS[request.command] || []
+      );
+      return Object.assign({ source: "command" },
+        PsycheTerminalInput.completeFromWords(words, request.prefix));
+    }
+    return Object.assign({ source: "path" }, PsycheTerminalInput.completeFromEntries(
+      await shellListing(root, directory), request
+    ));
+  }
+  function scheduleShellSuggestion(thread) {
+    var suggestion = thread && thread.shellSuggestion;
+    if (!suggestion || suggestion.frame) return;
+    suggestion.frame = requestAnimationFrame(function () {
+      suggestion.frame = 0;
+      updateShellSuggestion(thread).catch(function () { hideShellSuggestion(thread); });
+    });
+  }
+  function hideShellSuggestion(thread) {
+    var suggestion = thread && thread.shellSuggestion;
+    if (!suggestion) return;
+    suggestion.remainder = "";
+    suggestion.count = 0;
+    if (suggestion.ghost) suggestion.ghost.hidden = true;
+  }
+  async function updateShellSuggestion(thread) {
+    var suggestion = shellSuggestionState(thread);
+    var term = thread.term;
+    var cursor = shellCursor(term);
+    var request = ++suggestion.request;
+    var focused = thread.host && thread.host.contains(document.activeElement);
+    if (settings.shellSuggestions === false || !focused || thread.atPrompt !== true ||
+        suggestion.awaiting || !cursor || isDormantThread(thread)) {
+      return hideShellSuggestion(thread);
+    }
+    var typed = shellTypedNow(thread);
+    if (!typed || !typed.trim()) return hideShellSuggestion(thread);
+    var line = cursor.buffer.getLine(cursor.y);
+    var history = PsycheTerminalInput.historySuggestion(
+      shellHistoryFor(thread.projectId).entries, typed, thread.promptCwd || ""
+    );
+    var found = history
+      ? { text: history, count: 1, source: "history" }
+      : await shellCompletion(thread, typed);
+    if (request !== suggestion.request) return false;
+    if (!found || !found.text || !PsycheTerminalInput.isPlainText(found.text)) {
+      return hideShellSuggestion(thread);
+    }
+    var room = PsycheTerminalInput.roomAfterCursor(line, cursor.x, term.cols);
+    suggestion.remainder = found.text;
+    suggestion.count = found.count;
+    suggestion.source = found.source;
+    drawShellSuggestion(thread, cursor, found.text.slice(0, room));
+    return true;
+  }
+  function drawShellSuggestion(thread, cursor, text) {
+    var suggestion = thread.shellSuggestion;
+    var screen = thread.host && thread.host.querySelector(".xterm-screen");
+    var term = thread.term;
+    if (!screen || !text || !term.cols || !term.rows) return hideShellSuggestion(thread);
+    var cellWidth = screen.clientWidth / term.cols;
+    var cellHeight = screen.clientHeight / term.rows;
+    if (!suggestion.ghost || suggestion.ghost.parentNode !== screen) {
+      suggestion.ghost = document.createElement("span");
+      suggestion.ghost.className = "shell-ghost";
+      suggestion.ghost.setAttribute("aria-hidden", "true");
+      screen.appendChild(suggestion.ghost);
+    }
+    var ghost = suggestion.ghost;
+    var options = term.options || {};
+    ghost.style.font = (options.fontSize || 13) + "px " + (options.fontFamily || "monospace");
+    ghost.style.lineHeight = cellHeight + "px";
+    ghost.style.letterSpacing = (cellWidth - shellCharWidth(ghost.style.font)) + "px";
+    ghost.style.transform = "translate(" + cursor.x * cellWidth + "px, " + cursor.row * cellHeight + "px)";
+    ghost.textContent = text;
+    ghost.hidden = false;
+  }
+  var shellCharWidths = new Map();
+  function shellCharWidth(font) {
+    if (!shellCharWidths.has(font)) {
+      var context = document.createElement("canvas").getContext("2d");
+      context.font = font;
+      shellCharWidths.set(font, context.measureText("W").width);
+    }
+    return shellCharWidths.get(font);
+  }
+  // What is typed at the prompt, once the screen shows every key sent.
+  function shellTypedNow(thread) {
+    var suggestion = thread.shellSuggestion;
+    var cursor = shellCursor(thread.term);
+    if (!suggestion || suggestion.unechoed || !cursor) return null;
+    return PsycheTerminalInput.typedAtPrompt({
+      anchor: suggestion.anchor, cursorX: cursor.x, cursorY: cursor.y,
+      line: cursor.buffer.getLine(cursor.y), cols: thread.term.cols,
+    });
+  }
+  // Typing at the prompt. Enter, Ctrl+C and Ctrl+D end the line, and the next
+  // prompt is waited for; the first key after it marks where typing begins.
+  // What the terminal sends by itself, mouse clicks and focus changes, is not
+  // typing.
+  function noteShellInput(thread, data) {
+    if (!isShellThread(thread) || !thread.term || PsycheTerminalInput.isTerminalReport(data)) return;
+    var suggestion = shellSuggestionState(thread);
+    // Ctrl+B is tmux's prefix: the keys after it, copy mode's say, go to tmux,
+    // not the shell, until the next look at the pane says otherwise.
+    if (/[\r\x03\x04\x02]/.test(data)) {
+      // Only a lone Enter: keys sent with it, as in a paste, aren't on screen yet.
+      var typed = data === "\r" && thread.atPrompt === true && settings.shellSuggestions !== false
+        ? shellTypedNow(thread)
+        : null;
+      if (typed) shellHistoryFor(thread.projectId).add(typed, thread.promptCwd || "");
+      thread.promptTurn = (thread.promptTurn || 0) + 1;
+      suggestion.awaiting = true;
+      suggestion.anchor = null;
+      thread.atPrompt = false;
+      hideShellSuggestion(thread);
+      scheduleSessionActivity(true);
+      return;
+    }
+    if (suggestion.awaiting) {
+      var cursor = shellCursor(thread.term);
+      suggestion.awaiting = false;
+      // Typed ahead while a command still ran: where the prompt ends is unknown.
+      suggestion.anchor = cursor && thread.atPrompt === true ? { x: cursor.x, y: cursor.y } : null;
+    }
+    suggestion.unechoed = true;
+    scheduleShellSuggestion(thread);
+  }
+  function acceptShellSuggestion(thread, event) {
+    var suggestion = thread.shellSuggestion;
+    if (event.type !== "keydown" || !suggestion || !suggestion.remainder ||
+        !suggestion.ghost || suggestion.ghost.hidden || event.metaKey || event.shiftKey) return false;
+    var text = "";
+    if ((event.key === "ArrowRight" || event.key === "End") && !event.ctrlKey && !event.altKey) {
+      text = suggestion.remainder;
+    } else if (event.key === "e" && event.ctrlKey && !event.altKey) {
+      text = suggestion.remainder;
+    } else if (event.key === "ArrowRight" && event.altKey && !event.ctrlKey) {
+      text = PsycheTerminalInput.nextWord(suggestion.remainder);
+    } else if (event.key === "Tab" && !event.ctrlKey && !event.altKey &&
+        suggestion.source === "path" && suggestion.count === 1) {
+      text = suggestion.remainder;
+    }
+    if (!text || !PsycheTerminalInput.isPlainText(text)) return false;
+    event.preventDefault();
+    hideShellSuggestion(thread);
+    routeTerminalData(thread, text);
+    return true;
+  }
+  function attachShellSuggestions(thread, term) {
+    if (!isShellThread(thread) || !term || typeof term.onWriteParsed !== "function") return;
+    var suggestion = shellSuggestionState(thread);
+    term.onWriteParsed(function () {
+      suggestion.unechoed = false;
+      scheduleShellSuggestion(thread);
+    });
+    if (typeof term.onScroll === "function") {
+      term.onScroll(function () { scheduleShellSuggestion(thread); });
+    }
+    if (typeof term.attachCustomKeyEventHandler === "function") {
+      term.attachCustomKeyEventHandler(function (event) {
+        return !acceptShellSuggestion(thread, event);
+      });
+    }
+    thread.host.addEventListener("focusin", function () { scheduleShellSuggestion(thread); });
+    thread.host.addEventListener("focusout", function () { hideShellSuggestion(thread); });
+  }
+
   function createThreadPtyIoQueue() {
     return {
       closed: false,
@@ -3208,20 +3659,22 @@
 
   listen("pty:data-batch", function (event) {
     var payload = event.payload || {};
-    if (!payload.threadId || !payload.bytes) return;
+    if (!payload.threadId) return;
     var thread = findThread(payload.threadId);
     if (!isLiveThread(thread)) return;
     if (!thread.terminalController || !thread.terminalController.receive(payload)) return;
-    var bytes = new Uint8Array(payload.bytes);
     thread.lastOutputAt = Date.now();
-    if (typeof noteStatusPtyData === "function") noteStatusPtyData(payload.threadId, bytes);
+    // The client decoded this batch when it accepted it; this reuses those bytes.
+    var bytes = ptyRuntime.decodePtyBatchBytes(payload);
+    if (bytes && typeof noteStatusPtyData === "function") noteStatusPtyData(payload.threadId, bytes);
+    scheduleSessionActivity();
     schedulePaneMetricsRefresh(thread, 1200);
   }).catch(function () {});
 
   async function handlePtyExit(payload) {
     payload = payload || {};
     var thread = findThread(payload.thread_id);
-    if (!thread || thread.closing || thread.closeStarted) return false;
+    if (!thread) return false;
     var hasNativeGeneration = payload.generation !== undefined;
     var knownNativeGeneration = Number.isSafeInteger(thread.ptyGeneration) &&
       thread.ptyGeneration > 0 ? thread.ptyGeneration : null;
@@ -3236,6 +3689,22 @@
     if (hasNativeGeneration && Number.isSafeInteger(payload.generation) &&
         payload.generation > 0 && knownNativeGeneration !== null &&
         payload.generation !== knownNativeGeneration) return false;
+    // A stopped client can exit after rollback or a refused close, even
+    // before its own attach reply. Wait for the replacement's generation.
+    if (thread.pendingAttach && (thread.closing || thread.closeStarted || thread.replacingClient) &&
+        Number.isSafeInteger(payload.generation) && payload.generation > 0) {
+      var early = thread.pendingAttach.exit;
+      if (!early || payload.generation > early.generation) thread.pendingAttach.exit = payload;
+      return false;
+    }
+    if (thread.closing || thread.closeStarted) {
+      // If Stop fails we still owe the retained pane its session lookup,
+      // including an attach acknowledged while close was in progress.
+      if (knownNativeGeneration !== null &&
+          payload.generation === knownNativeGeneration) thread.exitDuringClose = payload;
+      return false;
+    }
+    if (thread.replacingClient && knownNativeGeneration === null) return false;
     var stoppedByUser = thread.stopRequested;
     var exitAccepted = true;
     if (thread.terminalController &&
@@ -3268,10 +3737,11 @@
       try {
         var liveSessionIds = await invoke("native_session_list");
         if (thread.ptyLifecycleToken !== exitLifecycleToken) return false;
-        persistentLive = Array.isArray(liveSessionIds) && liveSessionIds.indexOf(thread.id) !== -1;
+        persistentLive = liveSessionIds.indexOf(thread.id) !== -1;
       } catch (error) {
         if (thread.ptyLifecycleToken !== exitLifecycleToken) return false;
         console.warn("[native_session_list] failed after client exit: " + String(error));
+        thread.sessionDiscoveryPending = true;
         persistentLive = true;
       }
     }
@@ -3746,9 +4216,13 @@
       );
     }
     try {
-      return await invoke("native_session_create", {
+      var result = await invoke("native_session_create", {
         request: nativeSessionRequest(thread),
       });
+      // The durable session exists before its first disposable client.
+      // A refused attach must retry that session, not create a second one.
+      thread.persistentLive = true;
+      return result;
     } finally {
       if (projectId) {
         var remaining = projectNativeSessionCreateCount(projectId) - 1;
@@ -3773,6 +4247,10 @@
   }
 
   async function createThread(opts) {
+    if (state.workspaceRestorePending || state.workspaceReplacement) {
+      setStatus("Wait for workspace recovery before opening a new pane.", "warn");
+      return null;
+    }
     var project = opts.project || activeProject();
     if (project && project.closing) {
       setStatus(project.name + " is closing; no new pane can be created", "warn");
@@ -3896,6 +4374,10 @@
   }
 
   async function reserveCovenLaunchThread(opts) {
+    // Discovery can replace the thread list even after project access is ready.
+    if (isRestoringWorkspace) {
+      throw new Error("Restore the workspace before starting an agent.");
+    }
     var thread = await createThread({
       project: opts.project,
       worktreePath: opts.worktreePath,
@@ -4151,6 +4633,10 @@
   }
 
   async function createBrowserPane(project) {
+    if (state.workspaceRestorePending) {
+      setStatus("Wait for workspace restoration before opening a browser", "warn");
+      return null;
+    }
     var options = arguments[1] || {};
     project = project || activeProject();
     if (!project || project.closing) return null;
@@ -4178,7 +4664,7 @@
       return !isCurrent() || browserPaneIsClosing(existing) ? null : existing;
     }
     var id = makeThreadId();
-    var placement = preparePanePlacement(id, project.id, worktreePath);
+    var placement = prepareBrowserPanePlacement(id, project.id, worktreePath);
     if (!placement) {
       setStatus("Not enough space for another pane", "warn");
       return null;
@@ -4265,6 +4751,29 @@
     if (terminalController && typeof terminalController.prepareForPtyStart === "function") {
       ptyStartAttempt = terminalController.prepareForPtyStart();
     }
+    // A failed start must restore the controller that prepared this attempt,
+    // even if the thread was closed or remounted while native work ran.
+    function restoreStartAttempt() {
+      if (terminalController &&
+          typeof terminalController.restoreAfterFailedPtyStart === "function") {
+        terminalController.restoreAfterFailedPtyStart(ptyStartAttempt);
+      }
+    }
+
+    // The exit event wins whether the start request fulfills or rejects.
+    function finishEarlyExit() {
+      thread.exitDuringStart = false;
+      thread.ptyGeneration = null;
+      thread.ptyStarted = false;
+      thread.spawning = false;
+      thread.isWorking = false;
+      restoreStartAttempt();
+      syncThreadPaneMetadata(thread);
+      refreshSidebar();
+      refreshTabs();
+      return false;
+    }
+
     thread.lastOutputAt = 0;
     thread.isWorking = false;
     thread.sidebarStatusKey = "busy";
@@ -4310,27 +4819,10 @@
         ? ptyStartResult.generation
         : null;
       if (!isLiveThread(thread)) {
-        if (terminalController &&
-            typeof terminalController.restoreAfterFailedPtyStart === "function") {
-          terminalController.restoreAfterFailedPtyStart(ptyStartAttempt);
-        }
+        restoreStartAttempt();
         return stopThreadPty(thread).then(function () { return false; });
       }
-      if (thread.exitDuringStart) {
-        thread.exitDuringStart = false;
-        thread.ptyGeneration = null;
-        thread.ptyStarted = false;
-        thread.spawning = false;
-        thread.isWorking = false;
-        if (terminalController &&
-            typeof terminalController.restoreAfterFailedPtyStart === "function") {
-          terminalController.restoreAfterFailedPtyStart(ptyStartAttempt);
-        }
-        syncThreadPaneMetadata(thread);
-        refreshSidebar();
-        refreshTabs();
-        return false;
-      }
+      if (thread.exitDuringStart) return finishEarlyExit();
       thread.ptyStarted = true;
       thread.status = "running";
       thread.spawning = false;
@@ -4356,37 +4848,17 @@
       thread.ptyGeneration = null;
       var msg = String(err);
       if (!isLiveThread(thread)) {
-        if (terminalController &&
-            typeof terminalController.restoreAfterFailedPtyStart === "function") {
-          terminalController.restoreAfterFailedPtyStart(ptyStartAttempt);
-        }
+        restoreStartAttempt();
         if (msg.indexOf("already running") !== -1) {
           thread.ptyStarted = true;
           return stopThreadPty(thread).then(function () { return false; });
         }
         return false;
       }
-      if (thread.exitDuringStart) {
-        thread.exitDuringStart = false;
-        thread.ptyGeneration = null;
-        thread.ptyStarted = false;
-        thread.spawning = false;
-        thread.isWorking = false;
-        if (terminalController &&
-            typeof terminalController.restoreAfterFailedPtyStart === "function") {
-          terminalController.restoreAfterFailedPtyStart(ptyStartAttempt);
-        }
-        syncThreadPaneMetadata(thread);
-        refreshSidebar();
-        refreshTabs();
-        return false;
-      }
+      if (thread.exitDuringStart) return finishEarlyExit();
       thread.spawning = false;
       if (msg.indexOf("cleanup in progress") !== -1) {
-        if (terminalController &&
-            typeof terminalController.restoreAfterFailedPtyStart === "function") {
-          terminalController.restoreAfterFailedPtyStart(ptyStartAttempt);
-        }
+        restoreStartAttempt();
         thread.ptyStarted = false;
         if (thread.terminalController) thread.terminalController.stopPtyDelivery();
 
@@ -4405,10 +4877,7 @@
           thread_id: thread.id,
         }).then(function (generation) {
           if (thread.ptyLifecycleToken !== ptyLifecycleToken || !isLiveThread(thread)) {
-            if (terminalController &&
-                typeof terminalController.restoreAfterFailedPtyStart === "function") {
-              terminalController.restoreAfterFailedPtyStart(ptyStartAttempt);
-            }
+            restoreStartAttempt();
             return false;
           }
           var nativeGeneration = Number.isSafeInteger(generation) && generation > 0
@@ -4428,10 +4897,7 @@
           }
           return true;
         }).catch(function (adoptionError) {
-          if (terminalController &&
-              typeof terminalController.restoreAfterFailedPtyStart === "function") {
-            terminalController.restoreAfterFailedPtyStart(ptyStartAttempt);
-          }
+          restoreStartAttempt();
           thread.ptyGeneration = null;
           thread.ptyStarted = false;
           thread.status = "failed";
@@ -4457,10 +4923,7 @@
         refreshTabs();
         return adoptionPromise;
       } else {
-        if (terminalController &&
-            typeof terminalController.restoreAfterFailedPtyStart === "function") {
-          terminalController.restoreAfterFailedPtyStart(ptyStartAttempt);
-        }
+        restoreStartAttempt();
         thread.ptyStarted = false;
         thread.status = "failed";
         thread.isWorking = false;
@@ -4478,6 +4941,33 @@
       refreshTabs();
       return thread.status === "running";
     });
+  }
+
+  // After a reload the native side releases the previous document's tmux
+  // attach clients, but that teardown can still be finishing when this page
+  // restores its panes. Retry only those two transient refusals, briefly and a
+  // bounded number of times; any other error is reported at once.
+  var PTY_ATTACH_RETRY_DELAYS_MS = [120, 240, 480, 800, 1200];
+  function attachPtyAfterReload(request, canRetry) {
+    var attempt = 0;
+    function tryAttach() {
+      return invoke("pty_attach", request).catch(function (error) {
+        // Match the lifecycle refusals returned by PendingPtyStart::reserve
+        // for this pane only. Other errors can contain the same words.
+        var message = error instanceof Error ? error.message : String(error);
+        var prefix = "thread '" + request.options.threadId + "' ";
+        var transient = message === prefix + "cleanup in progress" ||
+          message === prefix + "already running";
+        if (!transient || attempt >= PTY_ATTACH_RETRY_DELAYS_MS.length) throw error;
+        var delay = PTY_ATTACH_RETRY_DELAYS_MS[attempt];
+        attempt += 1;
+        return new Promise(function (resolve) { setTimeout(resolve, delay); }).then(function () {
+          if (!canRetry()) throw error;
+          return tryAttach();
+        });
+      });
+    }
+    return tryAttach();
   }
 
   function attachThreadClient(thread) {
@@ -4511,20 +5001,38 @@
     syncThreadPaneMetadata(thread);
     refreshSidebar();
     refreshTabs();
-    return invoke("pty_attach", {
+    var attachment = {};
+    thread.pendingAttach = attachment;
+    return attachPtyAfterReload({
       options: {
         threadId: thread.id,
         sessionId: thread.id,
         cols: thread.term ? thread.term.cols : 120,
         rows: thread.term ? thread.term.rows : 40,
+        document: (state.env || {}).main_document,
       },
+    }, function () {
+      return isLiveThread(thread) && !thread.closeStarted && thread.ptyLifecycleToken === ptyLifecycleToken;
     }).then(function (ptyStartResult) {
+      var generation = ptyStartResult && Number.isSafeInteger(ptyStartResult.generation) &&
+        ptyStartResult.generation > 0 ? ptyStartResult.generation : null;
+      if (thread.pendingAttach !== attachment) {
+        // Project rollback may already have restored this object with a new client.
+        if (generation === null) return false;
+        return stopThreadPty({ id: thread.id, ptyGeneration: generation }).then(function () { return false; });
+      }
+      thread.pendingAttach = null;
       thread.startInFlight = false;
-      thread.ptyGeneration = ptyStartResult && Number.isSafeInteger(ptyStartResult.generation) &&
-        ptyStartResult.generation > 0
-        ? ptyStartResult.generation
-        : null;
-      if (!isLiveThread(thread)) return stopThreadPty(thread).then(function () { return false; });
+      thread.ptyGeneration = generation;
+      var earlyExit = attachment.exit && attachment.exit.generation === generation
+        ? attachment.exit : null;
+      if (!isLiveThread(thread)) {
+        thread.replacingClient = true;
+        thread.exitDuringClose = earlyExit;
+        return stopThreadPty(thread).then(function () { return false; });
+      }
+      thread.replacingClient = false;
+      if (earlyExit) return handlePtyExit(earlyExit).then(function () { return false; });
       if (thread.exitDuringStart) {
         thread.exitDuringStart = false;
         thread.ptyGeneration = null;
@@ -4549,11 +5057,20 @@
       if (state.activeThreadId === thread.id) setProjectStatus(findProject(thread.projectId), "ok");
       return true;
     }).catch(function (error) {
+      if (thread.pendingAttach !== attachment) return false;
+      thread.pendingAttach = null;
+      thread.exitDuringClose = null;
       thread.startInFlight = false;
       thread.ptyGeneration = null;
       if (terminalController &&
           typeof terminalController.restoreAfterFailedPtyStart === "function") {
         terminalController.restoreAfterFailedPtyStart(ptyStartAttempt);
+      }
+      // An accepted exit during backoff owns the status and exit code.
+      // The earlier attach refusal must not overwrite that observation.
+      if (thread.exitDuringStart) {
+        thread.exitDuringStart = false;
+        return false;
       }
       if (!isLiveThread(thread)) return false;
       thread.ptyStarted = false;
@@ -4634,6 +5151,22 @@
       }
       if (typeof noteStatusActivity === "function") noteStatusActivity();
       if (!isPersistentThread(thread)) return await spawnPty(thread);
+      if (thread.sessionDiscoveryPending) {
+        var sessionIds;
+        try {
+          sessionIds = await invoke("native_session_list");
+        } catch (error) {
+          if (isLiveThread(thread) && !thread.closeStarted) {
+            setStatus("Could not check terminal sessions. Choose Retry to check again.", "error");
+          }
+          return false;
+        }
+        if (thread.cancelDiscoveryRetry || !isLiveThread(thread) || thread.closeStarted) return false;
+        var owner = findProject(thread.projectId);
+        if (!owner || owner.closing) return false;
+        thread.persistentLive = sessionIds.indexOf(thread.id) !== -1;
+        thread.sessionDiscoveryPending = false;
+      }
       if (thread.persistentLive) return await attachThreadClientAndResolveRecovery(thread);
       try {
         await createNativeSessionForThread(thread);
@@ -4655,7 +5188,10 @@
       }
       return await attachThreadClientAndResolveRecovery(thread);
     } finally {
-      if (thread.retryInFlight === retryInFlight) thread.retryInFlight = null;
+      if (thread.retryInFlight === retryInFlight) {
+        thread.retryInFlight = null;
+        thread.cancelDiscoveryRetry = false;
+      }
       finishRetry();
     }
   }
@@ -5078,6 +5614,10 @@
    * Open Git as a pane, or focus the existing pane for this scope.
    */
   async function openOrFocusGitPane() {
+    if (state.workspaceRestorePending) {
+      setStatus("Wait for workspace restoration before opening Git", "warn");
+      return null;
+    }
     var project = activeProject();
     if (!project) { setStatus("No project open", "warn"); return null; }
     if (!(await showTerminalView())) return null;
@@ -5281,6 +5821,7 @@
 
   function routeTerminalData(thread, data) {
     if (consumeTerminalDataSuppression(thread, data)) return false;
+    noteShellInput(thread, data);
     sendToThread(thread, data);
     return true;
   }
@@ -5295,8 +5836,8 @@
     var glyph = document.createElement("span");
     glyph.className = "terminal-pane-glyph " +
       ((thread.kind || "shell") === "shell" ? "is-term" : "is-agent");
-    glyph.textContent = paneGlyphFor(thread.kind);
-    glyph.setAttribute("aria-hidden", "true");
+    thread.paneGlyph = glyph;
+    setSessionGlyph(glyph, PsycheSessions.agentMark(thread.agent), thread.kind);
     // Title and meta share one grid track so they ellipsize against each other
     // instead of against the buttons.
     var label = document.createElement("span");
@@ -5426,6 +5967,7 @@
     thread.terminalController = controller;
     // Temporary compatibility alias for legacy link/tail inspection callers.
     thread.term = controller.compatibilityTerminal();
+    attachShellSuggestions(thread, thread.term);
     container.addEventListener("pointerdown", function () {
       if (state.activeThreadId !== thread.id) {
         focusThread(thread.id);
@@ -5546,6 +6088,7 @@
     if (nextRoot === layout.root) return false;
     layout.root = nextRoot;
     layout.focusedLeafId = source.id;
+    rememberBrowserMove(findThread(sourceThreadId), nextRoot, targetThreadId, position);
     renderPaneWorkspace();
     scheduleTerminalPaneFits();
     saveWorkspaceSoon();
@@ -5834,52 +6377,13 @@
   // along the other axis, which is what SPAN_ORIENTATION translates.
   var SPAN_ORIENTATION = { column: "row", row: "column" };
 
-  function spanSignature(layout, base) {
+  function spanSignature(layout) {
     return layout.spanMode + "|" + layout.focusedLeafId + "|" +
-      PsychePanes.leafIds(base).join(",");
+      PsychePanes.leafIds(layout.root).join(",");
   }
 
-  /**
-   * The tiled tree narrowed to the set scoping this canvas, or the tiled tree
-   * itself. A set whose panes have all gone stops scoping rather than leaving
-   * an empty canvas behind.
-   */
-  function scopedPaneRoot(layout) {
-    if (!layout.activeSetId) return layout.root;
-    var set = findFocusSet(layout.activeSetId);
-    if (!set || !set.threadIds.length) {
-      layout.activeSetId = null;
-      return layout.root;
-    }
-    var scopedSessions = PsychePanes.retainThreads(layout.root, set.threadIds);
-    if (!scopedSessions) {
-      layout.activeSetId = null;
-      return layout.root;
-    }
-    var projectedSurfaceIds = set.threadIds.slice();
-    if (typeof canvasSurfaceById === "function") {
-      PsychePanes.leafIds(layout.root).forEach(function (leafId) {
-        var leaf = PsychePanes.findLeafById(layout.root, leafId);
-        var surface = leaf && canvasSurfaceById(leaf.threadId);
-        if (surface && surface.kind === "files" &&
-            projectedSurfaceIds.indexOf(surface.id) === -1) {
-          projectedSurfaceIds.push(surface.id);
-        }
-      });
-    }
-    var scoped = PsychePanes.retainThreads(layout.root, projectedSurfaceIds);
-    return scoped;
-  }
-
-  function paneFocusEligible(layout, threadId) {
-    if (!layout || !layout.root || !layout.activeSetId) return true;
-    var root = scopedPaneRoot(layout);
-    if (!layout.activeSetId) return true;
-    return Boolean(root && PsychePanes.findLeafByThreadId(root, threadId));
-  }
-
-  function paneSurfaceFocusEligible(layout, surface) {
-    if (!surface || surface.hidden || !paneFocusEligible(layout, surface.id)) return false;
+  function paneSurfaceFocusEligible(surface) {
+    if (!surface || surface.hidden) return false;
     if (surface.kind === "files") return true;
     return surface.kind === "web"
       ? !browserPaneIsClosing(surface)
@@ -5887,8 +6391,7 @@
   }
 
   function resolvePaneFocusSuccessor(layout, preferredId, threadsOnly) {
-    if (!layout || !layout.root) return null;
-    var root = scopedPaneRoot(layout);
+    var root = layout && layout.root;
     if (!root) return null;
     var leafIds = PsychePanes.leafIds(root);
     var preferredLeaf = preferredId &&
@@ -5904,7 +6407,7 @@
         ? canvasSurfaceById(leaf.threadId)
         : typeof findThread === "function" ? findThread(leaf.threadId) : leaf);
       if (threadsOnly && surface && surface.kind === "files") continue;
-      if (paneSurfaceFocusEligible(layout, surface)) return surface.id;
+      if (paneSurfaceFocusEligible(surface)) return surface.id;
     }
     return null;
   }
@@ -5924,14 +6427,11 @@
       if (maximized) return maximized;
       layout.maximizedLeafId = null;
     }
-    // Scope first, then span: spanning re-tiles whatever the canvas is showing,
-    // which inside a set is the set.
-    var base = scopedPaneRoot(layout);
-    if (!layout.spanMode) return base;
-    var signature = spanSignature(layout, base);
+    if (!layout.spanMode) return layout.root;
+    var signature = spanSignature(layout);
     if (!layout.spanRoot || layout.spanSignature !== signature) {
       layout.spanRoot = PsychePanes.spanLayout(
-        base,
+        layout.root,
         layout.focusedLeafId,
         SPAN_ORIENTATION[layout.spanMode],
         "span"
@@ -5953,173 +6453,9 @@
     var layout = paneLayoutForThread(thread);
     var leaf = layout && layout.root && PsychePanes.findLeafByThreadId(layout.root, thread.id);
     if (!layout || !leaf) return false;
-    var changed = false;
-    if (layout.activeSetId) {
-      var set = findFocusSet(layout.activeSetId);
-      if (!set || set.threadIds.indexOf(thread.id) === -1) {
-        layout.activeSetId = null;
-        layout.spanRoot = null;
-        layout.spanSignature = null;
-        changed = true;
-      }
-    }
-    if (layout.maximizedLeafId && layout.maximizedLeafId !== leaf.id) {
-      layout.maximizedLeafId = null;
-      changed = true;
-    }
-    return changed;
-  }
-
-  // -------- Focus-set interactions --------
-
-  /** Enter multi-select. The set is only created when the user confirms. */
-  function beginSetPicking() {
-    var key = activePaneLayoutKey();
-    var layout = activePaneLayout();
-    if (!key || !layout || !layout.root) {
-      toast("Open some panes first — a focus set is a subset of them");
-      return false;
-    }
-    setPicking = { key: key, picked: [] };
-    refreshSidebar();
-    return true;
-  }
-
-  function cancelSetPicking() {
-    if (!setPicking) return false;
-    setPicking = null;
-    refreshSidebar();
-    return true;
-  }
-
-  function isPicked(threadId) {
-    return Boolean(setPicking) && setPicking.picked.indexOf(threadId) !== -1;
-  }
-
-  function toggleSetPick(threadId) {
-    if (!setPicking) return;
-    var at = setPicking.picked.indexOf(threadId);
-    if (at === -1) setPicking.picked.push(threadId);
-    else setPicking.picked.splice(at, 1);
-    refreshSidebar();
-  }
-
-  function createFocusSet() {
-    if (!setPicking || !setPicking.picked.length) return null;
-    var key = setPicking.key;
-    // Colours cycle through the four set swatches; a fifth set on one canvas
-    // reuses the first colour rather than inventing an unnamed one.
-    var index = (setsForKey(key).length % SET_COLOR_COUNT) + 1;
-    var set = {
-      id: nextPaneId("set"),
-      index: index,
-      name: "Set " + (setsForKey(key).length + 1),
-      key: key,
-      threadIds: setPicking.picked.slice(),
-    };
-    focusSets.push(set);
-    setPicking = null;
-    activateFocusSet(set.id);
-    toast(set.name + " — " + set.threadIds.length + " panes");
-    return set;
-  }
-
-  function activateFocusSet(setId) {
-    var layout = activePaneLayout();
-    if (!layout) return false;
-    var set = findFocusSet(setId);
-    if (!set || !set.threadIds.length) return false;
-    layout.activeSetId = setId;
-    // A set is a different canvas; the modes that framed the old one do not
-    // carry over.
+    if (!layout.maximizedLeafId || layout.maximizedLeafId === leaf.id) return false;
     layout.maximizedLeafId = null;
-    layout.spanRoot = null;
-    layout.spanSignature = null;
-    refreshSidebar();
     return true;
-  }
-
-  function clearFocusSet() {
-    var layout = activePaneLayout();
-    if (!layout || !layout.activeSetId) return false;
-    layout.activeSetId = null;
-    layout.spanRoot = null;
-    layout.spanSignature = null;
-    refreshSidebar();
-    return true;
-  }
-
-  /**
-   * Board 8's rule: clicking a member scopes the canvas to its set, and
-   * clicking anything that is not in a set returns to all panes. Selection
-   * flows through the rows themselves rather than a standing chip bar.
-   */
-  function applySetScopeForThread(thread) {
-    thread = thread && findThread(thread.id);
-    if (!thread) return false;
-    var sets = setsForThread(thread);
-    if (!sets.length) return clearFocusSet();
-    var layout = paneLayoutForThread(thread);
-    if (layout && layout.activeSetId === sets[0].id) return false;
-    return activateFocusSet(sets[0].id);
-  }
-
-  function snapshotSetScopePresentation(thread) {
-    var layout = paneLayoutForThread(thread);
-    if (!layout) return null;
-    return {
-      projectId: thread.projectId,
-      worktreePath: thread.worktreePath,
-      layout: layout,
-      root: layout.root,
-      activeSetId: layout.activeSetId,
-      maximizedLeafId: layout.maximizedLeafId,
-      spanRoot: layout.spanRoot,
-      spanSignature: layout.spanSignature,
-    };
-  }
-
-  function restoreSetScopePresentation(snapshot, applied) {
-    if (!snapshot || !applied || snapshot.layout !== applied.layout) return false;
-    var layout = paneLayoutFor(snapshot.projectId, snapshot.worktreePath);
-    if (layout !== snapshot.layout ||
-        layout.root !== applied.root ||
-        layout.activeSetId !== applied.activeSetId ||
-        layout.maximizedLeafId !== applied.maximizedLeafId ||
-        layout.spanRoot !== applied.spanRoot ||
-        layout.spanSignature !== applied.spanSignature) return false;
-    layout.activeSetId = snapshot.activeSetId;
-    layout.maximizedLeafId = snapshot.maximizedLeafId;
-    layout.spanRoot = snapshot.spanRoot;
-    layout.spanSignature = snapshot.spanSignature;
-    renderPaneWorkspace();
-    refreshSidebar();
-    return true;
-  }
-
-  function removeFromFocusSet(setId, threadId) {
-    var set = findFocusSet(setId);
-    if (!set) return false;
-    var at = set.threadIds.indexOf(threadId);
-    if (at === -1) return false;
-    set.threadIds.splice(at, 1);
-    var layout = activePaneLayout();
-    if (!set.threadIds.length && layout && layout.activeSetId === setId) {
-      layout.activeSetId = null;
-      toast(set.name + " is empty — showing all panes");
-    }
-    if (layout) { layout.spanRoot = null; layout.spanSignature = null; }
-    refreshSidebar();
-    return true;
-  }
-
-  /** Drop a closed pane out of every set, so no set points at a dead thread. */
-  function forgetThreadInSets(threadId) {
-    focusSets.forEach(function (set) {
-      var at = set.threadIds.indexOf(threadId);
-      if (at !== -1) set.threadIds.splice(at, 1);
-    });
-    focusSets = focusSets.filter(function (set) { return set.threadIds.length > 0; });
   }
 
   function cyclePaneSpan(surface) {
@@ -6156,7 +6492,7 @@
       : surface) || surface;
     var layout = paneLayoutForThread(surface);
     if (!layout || !layout.root) return;
-    if (!paneSurfaceFocusEligible(layout, surface)) return;
+    if (!paneSurfaceFocusEligible(surface)) return;
     var leaf = PsychePanes.findLeafByThreadId(layout.root, surface.id);
     if (!leaf) return;
     layout.maximizedLeafId = layout.maximizedLeafId === leaf.id ? null : leaf.id;
@@ -6331,12 +6667,8 @@
         surface.pane.setAttribute("aria-current", focused ? "true" : "false");
         syncPaneMaxControl(surface, layout, leaf);
         var thread = findThread(surface.id);
-        if (thread) {
-          syncPanePicking(thread);
-          syncThreadPaneMetadata(thread);
-        }
+        if (thread) syncThreadPaneMetadata(thread);
       });
-      renderSetPickBar();
       renderPaneMinimap(
         layout,
         filesPaneHasCanvasFocus() ? findOpenFile(state.activeFileId) : null
@@ -6348,91 +6680,6 @@
       if (preserveTerminalFocus) restoreRenderedTerminalFocus(focusedThread);
     }
 
-  }
-
-  /**
-   * While picking, a tile is a checkbox. The overlay takes the click so the
-   * gesture never reaches the terminal underneath — a stray keystroke into a
-   * live shell is not an acceptable cost for selecting a pane.
-   */
-  function syncPanePicking(thread) {
-    var pane = thread.pane;
-    var picking = Boolean(setPicking);
-    pane.classList.toggle("is-picking", picking);
-    pane.classList.toggle("is-picked", picking && isPicked(thread.id));
-    var overlay = pane.querySelector(".pane-pick-overlay");
-    if (!picking) {
-      if (overlay) overlay.remove();
-      return;
-    }
-    if (!overlay) {
-      overlay = document.createElement("button");
-      overlay.type = "button";
-      overlay.className = "pane-pick-overlay";
-      overlay.addEventListener("click", function (event) {
-        event.stopPropagation();
-        toggleSetPick(thread.id);
-      });
-      pane.appendChild(overlay);
-    }
-    var picked = isPicked(thread.id);
-    overlay.textContent = picked ? "✓" : "";
-    overlay.title = (picked ? "Remove " : "Include ") + thread.name + " in the set";
-    overlay.setAttribute("aria-label", overlay.title);
-    overlay.setAttribute("aria-pressed", picked ? "true" : "false");
-  }
-
-  /**
-   * The pick bar is the only chrome a focus set ever gets, and it only exists
-   * while you are picking — Board 10's "zero standing chrome". Built here
-   * rather than in index.html for the same reason.
-   */
-  function renderSetPickBar() {
-    if (!terminalArea) return;
-    var bar = terminalArea.querySelector(".set-pick-bar");
-    if (!setPicking) {
-      if (bar) bar.remove();
-      return;
-    }
-    if (!bar) {
-      bar = document.createElement("div");
-      bar.className = "set-pick-bar";
-      bar.setAttribute("role", "toolbar");
-      bar.setAttribute("aria-label", "Focus set selection");
-      terminalArea.insertBefore(bar, terminalHost);
-    }
-    var count = setPicking.picked.length;
-    bar.replaceChildren();
-
-    var hint = document.createElement("span");
-    hint.className = "set-pick-hint";
-    hint.title = "Click tiles or sidebar rows to include them — the set shows only what you pick";
-    var dot = document.createElement("span");
-    dot.className = "set-pick-dot";
-    hint.appendChild(dot);
-    hint.appendChild(document.createTextNode("Pick panes"));
-
-    var create = document.createElement("button");
-    create.type = "button";
-    create.className = "set-pick-create";
-    create.textContent = "Create · " + count;
-    create.disabled = count === 0;
-    create.title = count
-      ? "Create the set — the canvas will show only these panes"
-      : "Pick at least one pane";
-    create.addEventListener("click", function () { createFocusSet(); });
-
-    var cancel = document.createElement("button");
-    cancel.type = "button";
-    cancel.className = "set-pick-cancel";
-    cancel.textContent = "×";
-    cancel.title = "Cancel (esc)";
-    cancel.setAttribute("aria-label", "Cancel picking");
-    cancel.addEventListener("click", function () { cancelSetPicking(); });
-
-    bar.appendChild(hint);
-    bar.appendChild(create);
-    bar.appendChild(cancel);
   }
 
   /**
@@ -6453,7 +6700,7 @@
     }
     if (!layout || !layout.root) return items;
 
-    PsychePanes.leafIds(scopedPaneRoot(layout)).forEach(function (leafId) {
+    PsychePanes.leafIds(layout.root).forEach(function (leafId) {
       var leaf = PsychePanes.findLeafById(layout.root, leafId);
       var surface = leaf && canvasSurfaceById(leaf.threadId);
       if (!surface) return;
@@ -6520,7 +6767,8 @@
       head.className = "minimap-head";
       var glyph = document.createElement("span");
       glyph.className = "minimap-glyph";
-      glyph.textContent = item.kind === "file" ? "F" : paneGlyphFor(item.thread.kind);
+      if (item.kind === "file") glyph.textContent = "F";
+      else setSessionGlyph(glyph, PsycheSessions.agentMark(item.thread.agent), item.thread.kind);
       var dot = document.createElement("span");
       dot.className = item.kind === "file"
         ? "minimap-dot file"
@@ -6604,8 +6852,7 @@
     function resolveFocusableThread() {
       if (!operationIsCurrent()) return null;
       var candidate = findThread(id);
-      var candidateLayout = paneLayoutForThread(candidate);
-      return paneSurfaceFocusEligible(candidateLayout, candidate) ? candidate : null;
+      return paneSurfaceFocusEligible(candidate) ? candidate : null;
     }
     var thread = resolveFocusableThread();
     if (!thread) return false;
@@ -6692,7 +6939,6 @@
   async function focusThreadFromSidebar(thread) {
     var layout = paneLayoutForThread(thread);
     var maximizedLeafId = layout && layout.maximizedLeafId;
-    applySetScopeForThread(thread);
     if (maximizedLeafId) {
       return focusThread(thread.id, { preserveFullscreenLeafId: maximizedLeafId });
     }
@@ -6726,8 +6972,10 @@
   function syncThreadPaneMetadata(thread) {
     if (!thread) return;
     if (thread.paneTitle) thread.paneTitle.textContent = thread.name;
+    var agent = PsycheSessions.agentMark(thread.agent);
+    if (thread.paneGlyph) setSessionGlyph(thread.paneGlyph, agent, thread.kind);
     if (thread.paneMeta) {
-      thread.paneMeta.textContent = (thread.kind || "shell") + " · " +
+      thread.paneMeta.textContent = (agent ? agent.label : thread.kind || "shell") + " · " +
         threadLaneLabel(thread);
     }
     if (thread.pane) {
@@ -6790,7 +7038,12 @@
     if (!layout || !layout.root) return null;
     var leaf = PsychePanes.findLeafByThreadId(layout.root, surface.id);
     if (!leaf) return null;
+    if (surface.kind === "web") rememberBrowserWidth(key, layout.root, leaf.id);
     var removed = PsychePanes.removeLeaf(layout.root, leaf.id);
+    // Panes that were stacked to make room for the browser go back as they were.
+    var unstacked = layout.unstacked;
+    layout.unstacked = null;
+    if (unstacked && removed.root === unstacked.from) removed.root = unstacked.to;
     if (!removed.root) {
       paneLayouts.delete(key);
       if (!options || options.persist !== false) saveWorkspaceSoon();
@@ -7109,7 +7362,30 @@
     return true;
   }
 
+  // An attach that settles while its pane is closing leaves the pane's status
+  // alone, because the pane is expected to go. When the close fails the pane
+  // stays, so give it the state that offers Retry.
+  function settlePaneAfterFailedClose(thread) {
+    if (thread.startInFlight || thread.ptyStarted) return;
+    // A restored pane reads "running" until its first attach begins.
+    if (thread.status !== "starting" && thread.status !== "running") return;
+    thread.status = "failed";
+    thread.spawning = false;
+    thread.stopRequested = false;
+    thread.finishedAt = Date.now();
+    // The session was not confirmed stopped, so Retry must attach to it rather
+    // than create a second one. A missing session is found out on that attach.
+    if (isPersistentThread(thread)) thread.persistentLive = true;
+    syncThreadPaneMetadata(thread);
+    refreshSidebar();
+    refreshTabs();
+  }
+
   async function closeThread(id, options) {
+    if (state.workspaceRestorePending || state.workspaceReplacement) {
+      setStatus("Wait for workspace recovery before closing a pane.", "warn");
+      return false;
+    }
     var thread = findThread(id);
     if (!thread || thread.closeStarted) return false;
     var protectCovenRecovery = !options || options.protectCovenRecovery !== false;
@@ -7124,10 +7400,13 @@
       if (!thread || thread.closeStarted) return false;
     }
     if (protectCovenRecovery && thread.retryInFlight) {
+      // Stop wins over a discovery reply. Still drain any creation already sent.
+      if (thread.sessionDiscoveryPending) thread.cancelDiscoveryRetry = true;
       await thread.retryInFlight;
       thread = findThread(id);
       if (!thread || thread.closeStarted) return false;
     }
+    if (state.workspaceReplacement) return false;
     var wasActive = state.activeThreadId === id;
     if (thread.kind === "git") {
       suspendGitRequests();
@@ -7160,6 +7439,12 @@
       } catch (error) {
         thread.closeStarted = false;
         thread.closing = false;
+        if (thread.exitDuringClose) {
+          var pendingExit = thread.exitDuringClose;
+          thread.exitDuringClose = null;
+          await handlePtyExit(pendingExit);
+        }
+        settlePaneAfterFailedClose(thread);
         setStatus("failed to stop " + thread.name + ": " + String(error), "error");
         return false;
       }
@@ -7172,10 +7457,22 @@
         thread.closeStarted = false;
         thread.closing = false;
         if (!thread.startInFlight) thread.stopRequested = false;
+        if (thread.exitDuringClose) {
+          var pendingExit = thread.exitDuringClose;
+          thread.exitDuringClose = null;
+          await handlePtyExit(pendingExit);
+        }
+        settlePaneAfterFailedClose(thread);
         setStatus("failed to confirm terminal shutdown for " + thread.name, "error");
         return false;
       }
     }
+    // Close is committed. A failed project save may restore the same object,
+    // but no client or discovery operation from before Stop belongs to it.
+    thread.ptyLifecycleToken = (thread.ptyLifecycleToken || 0) + 1;
+    thread.pendingAttach = null;
+    thread.exitDuringClose = null;
+    thread.sessionDiscoveryPending = false;
     if (thread.ptyIoQueue) {
       thread.ptyIoQueue.closed = true;
     }
@@ -7188,9 +7485,6 @@
     if (thread.terminalController && thread.terminalController.dispose) {
       try { thread.terminalController.dispose(); } catch (_) {}
     }
-    // A set must never point at a thread that no longer exists, or scoping the
-    // canvas to it would silently show fewer panes than it claims.
-    forgetThreadInSets(id);
     var nextThreadId = detachThreadPane(thread, {
       persist: !options || options.persist !== false,
     });
@@ -7210,7 +7504,7 @@
         var focusedSurface = focusedLeaf && (typeof canvasSurfaceById === "function"
           ? canvasSurfaceById(focusedLeaf.threadId)
           : findThread(focusedLeaf.threadId));
-        if (!paneSurfaceFocusEligible(closingLayout, focusedSurface)) {
+        if (!paneSurfaceFocusEligible(focusedSurface)) {
           var successorLeaf = nextThreadId &&
             PsychePanes.findLeafByThreadId(closingLayout.root, nextThreadId);
           closingLayout.focusedLeafId = successorLeaf ? successorLeaf.id : null;
@@ -7240,7 +7534,8 @@
     }
     refreshSidebar();
     refreshTabs();
-    if (!options || options.persist !== false) await saveWorkspaceNow();
+    // With the stored workspace not restored, the pane was never recorded there.
+    if ((!options || options.persist !== false) && !state.workspaceNotRestored) await saveWorkspaceNow();
     return true;
   }
 
@@ -7337,7 +7632,8 @@
     var project = findProject(thread.projectId);
     if (state.activeProjectId !== thread.projectId || !project || project.closing ||
         activeWorkspaceRoot(project) !== thread.worktreePath) return false;
-    var placement = preparePanePlacement(thread.id, thread.projectId, thread.worktreePath);
+    var prepare = thread.kind === "web" ? prepareBrowserPanePlacement : preparePanePlacement;
+    var placement = prepare(thread.id, thread.projectId, thread.worktreePath);
     if (!placement) {
       setStatus("Not enough space to reopen this terminal pane", "warn");
       return false;
@@ -7366,12 +7662,81 @@
     var reopened = 0;
     for (var i = 0; i < state.threads.length; i++) {
       var thread = state.threads[i];
-      if (thread.projectId === projectId && thread.worktreePath === worktreePath && thread.hidden) {
+      if (thread.projectId === projectId && thread.worktreePath === worktreePath &&
+          thread.hidden && !thread.closing) {
         if (!reopenThread(thread.id)) break;
         reopened += 1;
       }
     }
     return reopened;
+  }
+
+  // Panes live on one branch's canvas at a time, so the project row speaks for
+  // the branch the project shows. Its Show indicator covers the terminal, Git
+  // and Files panes hidden there. The browser is left out: the toggle beside
+  // the indicator already says whether it is open. The count and the press read
+  // this one list, so the number matches what a press brings back.
+  function hiddenProjectPanes(project) {
+    var worktreePath = activeWorkspaceRoot(project);
+    var panes = state.threads.filter(function (thread) {
+      return thread.projectId === project.id && thread.worktreePath === worktreePath &&
+        thread.kind !== "web" && thread.hidden && !thread.closing;
+    });
+    var filesPane = filesPanes.get(filesPaneKey(project.id, worktreePath));
+    if (filesPane && filesPane.hidden) panes.push(filesPane);
+    return panes;
+  }
+
+  function projectBrowserIsOpen(project) {
+    var pane = findBrowserPane(project.id, activeWorkspaceRoot(project));
+    return !!pane && !pane.hidden && !browserPaneIsClosing(pane);
+  }
+
+  // Runs one project-row action at a time. It brings the project forward first:
+  // changing panes on a project you can't see would show nothing. Activation can
+  // also refresh the worktrees and fall back to another branch; then the press
+  // no longer means what the row said, so do nothing.
+  async function runProjectPaneAction(project, action) {
+    if (paneTogglesInFlight.has(project.id)) return false;
+    paneTogglesInFlight.add(project.id);
+    try {
+      var worktreePath = activeWorkspaceRoot(project);
+      if (!(await activateProjectWorktree(project, worktreePath))) return false;
+      if (activeWorkspaceRoot(project) !== worktreePath) return false;
+      return await action(worktreePath);
+    } finally {
+      paneTogglesInFlight.delete(project.id);
+    }
+  }
+
+  async function showHiddenProjectPanes(project) {
+    return runProjectPaneAction(project, async function () {
+      var reopened = 0;
+      hiddenProjectPanes(project).every(function (pane) {
+        var shown = pane.kind === "files" ? reopenFilesPane(pane) : reopenThread(pane.id);
+        if (shown) reopened += 1;
+        return shown;
+      });
+      if (reopened && state.activeThreadId) await focusThread(state.activeThreadId);
+      return reopened > 0;
+    });
+  }
+
+  // Turning the browser off hides its pane, so its tabs and pages are still
+  // there when it comes back. Closing it for good stays on the pane itself.
+  async function toggleProjectBrowser(project) {
+    var wasOpen = projectBrowserIsOpen(project);
+    return runProjectPaneAction(project, async function (worktreePath) {
+      var pane = findBrowserPane(project.id, worktreePath);
+      if (browserPaneIsClosing(pane)) return false;
+      if (wasOpen) return !!pane && hideThread(pane.id);
+      if (!pane) return !!(await openBlankBrowserTab());
+      if (pane.hidden && !reopenThread(pane.id)) return false;
+      await focusThread(pane.id);
+      var tab = browserStartTab(project, worktreePath);
+      if (tab && !tab.created) await restoreDormantBrowserTab(project, tab);
+      return true;
+    });
   }
 
   async function reopenThreadsForWorkspace(project, worktreePath) {
@@ -7415,22 +7780,12 @@
   }
 
   /** Context actions are capability-based: tool panes never receive PTY actions. */
-  function localSessionContextActions(thread, memberships, callbacks) {
+  function localSessionContextActions(thread, callbacks) {
     var isTool = threadIsToolPane(thread);
     var resolvesCovenRecovery = thread && thread.launch &&
       (thread.launch.launchKind === "coven-recovery" ||
         thread.launch.recoveryRequired === true);
     var actions = [{ label: "Focus", run: callbacks.focus }];
-    if (!isTool && memberships.length) {
-      actions.push({
-        label: "Show only " + memberships[0].name,
-        run: callbacks.showSet,
-      });
-      actions.push({
-        label: "Remove from " + memberships[0].name,
-        run: callbacks.removeSet,
-      });
-    }
     if (!isTool) {
       actions.push({ label: "Rename…", run: callbacks.rename });
       if (thread.status !== "exited" && !resolvesCovenRecovery) {
@@ -7447,6 +7802,23 @@
       run: callbacks.close,
     });
     return actions;
+  }
+
+  // A row stands for its branch too, so bringing back the branch's hidden
+  // sessions sits in the row's menu, ahead of the closing action.
+  function withBranchContextActions(actions, project, worktree) {
+    if (!worktree || worktree.virtual || worktree.missing) return actions;
+    var hiddenCount = state.threads.filter(function (thread) {
+      return thread.projectId === project.id && thread.worktreePath === worktree.path &&
+        thread.hidden;
+    }).length;
+    if (!hiddenCount) return actions;
+    return actions.slice(0, -1).concat({
+      label: "Show " + hiddenCount + " hidden session" + (hiddenCount === 1 ? "" : "s"),
+      run: async function () {
+        await reopenThreadsForWorkspace(project, worktree.path);
+      },
+    }, actions.slice(-1));
   }
 
   function projectAppearanceContextActions(project, anchor) {
@@ -7700,9 +8072,8 @@
   }
 
   // ============================================================
-  // 7. Sidebar render — sidebar removed; this stays as a no-op alias for
-  //    refreshTabs so existing callsites (PTY events, rename flows, etc.)
-  //    continue to update the surviving project tab strip.
+  // 7. Sidebar and workspace presentation. refreshSidebar updates both
+  //    the session tree and the surrounding tabs, canvas and status chrome.
   // ============================================================
 
   // The fade means "there is more below", so it has to answer whether the list
@@ -7736,18 +8107,15 @@
       return sessionListEl ? sessionListEl.scrollTop : 0;
     }
     var listTop = sessionListEl.getBoundingClientRect().top;
-    var categories = sessionListEl.querySelectorAll("[data-virtual-row-start]");
-    for (var index = 0; index < categories.length; index++) {
-      var category = categories[index];
-      if (typeof category.getBoundingClientRect !== "function") continue;
-      var rect = category.getBoundingClientRect();
+    var groups = sessionListEl.querySelectorAll("[data-virtual-row-start]");
+    for (var index = 0; index < groups.length; index++) {
+      var group = groups[index];
+      if (typeof group.getBoundingClientRect !== "function") continue;
+      var rect = group.getBoundingClientRect();
       if (rect.bottom <= listTop) continue;
-      var start = Number(category.dataset.virtualRowStart) || 0;
-      var count = Number(category.dataset.virtualRowCount) || 0;
-      var labelHeight = category.firstElementChild
-        ? category.firstElementChild.offsetHeight || 0
-        : 0;
-      var withinRows = Math.max(0, listTop - rect.top - labelHeight);
+      var start = Number(group.dataset.virtualRowStart) || 0;
+      var count = Number(group.dataset.virtualRowCount) || 0;
+      var withinRows = Math.max(0, listTop - rect.top);
       return start * rowHeight + Math.min(count * rowHeight, withinRows);
     }
     return sessionListEl.scrollTop;
@@ -7758,19 +8126,16 @@
       return rowIndex * rowHeight;
     }
     var listTop = sessionListEl.getBoundingClientRect().top;
-    var categories = sessionListEl.querySelectorAll("[data-virtual-row-start]");
-    for (var index = 0; index < categories.length; index++) {
-      var category = categories[index];
-      var start = Number(category.dataset.virtualRowStart) || 0;
-      var count = Number(category.dataset.virtualRowCount) || 0;
+    var groups = sessionListEl.querySelectorAll("[data-virtual-row-start]");
+    for (var index = 0; index < groups.length; index++) {
+      var group = groups[index];
+      var start = Number(group.dataset.virtualRowStart) || 0;
+      var count = Number(group.dataset.virtualRowCount) || 0;
       if (rowIndex < start || rowIndex >= start + count ||
-          typeof category.getBoundingClientRect !== "function") continue;
-      var categoryTop = sessionListEl.scrollTop +
-        category.getBoundingClientRect().top - listTop;
-      var labelHeight = category.firstElementChild
-        ? category.firstElementChild.offsetHeight || 0
-        : 0;
-      return Math.max(0, categoryTop + labelHeight + (rowIndex - start) * rowHeight);
+          typeof group.getBoundingClientRect !== "function") continue;
+      var groupTop = sessionListEl.scrollTop +
+        group.getBoundingClientRect().top - listTop;
+      return Math.max(0, groupTop + (rowIndex - start) * rowHeight);
     }
     return rowIndex * rowHeight;
   }
@@ -7778,10 +8143,48 @@
   function refreshSidebar() {
     refreshTabs();
     renderSessionList();
+    renderWorkspaceTitle();
     renderPaneWorkspace();
     syncComposerChrome();
     syncDaemonStatus();
     syncSessionListScroll();
+  }
+
+  // The title bar names what the canvas is showing. Beside an open sidebar the
+  // selector says which projects are listed under it, and the workspace header
+  // has the active project and branch. With the sidebar collapsed the selector
+  // shows those two instead, so it stands in as the title.
+  function renderWorkspaceTitle() {
+    var project = activeProject();
+    var worktree = project ? selectedWorktree(project) : null;
+    var branch = worktree && worktree.branch ? String(worktree.branch).replace(/^refs\/heads\//, "") : "";
+    var titleProject = document.getElementById("titlebar-title-project");
+    titleProject.textContent = project ? project.name : "Workspace";
+    var titleHint = project ? PsycheSessions.projectFolderHint(state.projects, project) : "";
+    if (titleHint) {
+      var hintEl = document.createElement("span");
+      hintEl.className = "titlebar-title-hint";
+      hintEl.textContent = titleHint;
+      titleProject.appendChild(hintEl);
+    }
+    document.getElementById("project-select-name").textContent = project ? project.name : "Add project";
+    var listed = PsycheSessions.describeProjectFilter(state.projects, settings.projectFilter);
+    document.getElementById("project-select-filter").textContent = listed.name;
+    var more = document.getElementById("project-select-more");
+    more.textContent = listed.more ? "+" + listed.more : "";
+    more.hidden = !listed.more;
+    ["titlebar-title-branch", "project-select-branch"].forEach(function (id) {
+      var branchEl = document.getElementById(id);
+      branchEl.textContent = branch;
+      branchEl.hidden = !branch;
+    });
+    var select = document.getElementById("project-select");
+    select.title = project
+      ? "Showing " + PsycheSessions.filterProjects(state.projects, settings.projectFilter)
+        .map(function (shown) { return shown.name; }).join(", ")
+      : "Add a project from GitHub or a folder (⌘O)";
+    if (project) select.setAttribute("aria-haspopup", "menu");
+    else select.removeAttribute("aria-haspopup");
   }
 
   // ============================================================
@@ -7791,10 +8194,6 @@
   // Local rows remain backed by state.threads, the same source used by the tab
   // strip and terminal host.
 
-  var themeSelectEl = document.getElementById("theme-select");
-  var solidBgEl = document.getElementById("solid-bg");
-  var bgOpacityInput = document.getElementById("bg-opacity");
-  var bgOpacityValueEl = document.getElementById("bg-opacity-value");
   var sidebarSessionControlsEl = document.getElementById("sidebar-session-controls");
   var sessionListEl = document.getElementById("session-list");
   var sidebarFilesEl = document.getElementById("sidebar-files");
@@ -7811,40 +8210,35 @@
       var sessionScrollFocusKey = focusedSessionControl
         ? focusedSessionControl.treeKey || ""
         : "";
-      var sessionScrollProjectFilesId = focusedSessionControl
-        ? focusedSessionControl.projectFiles || ""
+      var sessionScrollProjectControl = focusedSessionControl
+        ? focusedSessionControl.projectControl || ""
         : "";
       terminalFrameScheduler.schedule("collection:sessions", function () {
         renderSessionList({
           preserveFocus: false,
           restoreFocusKey: sessionScrollFocusKey,
-          restoreProjectFilesId: sessionScrollProjectFilesId,
+          restoreProjectControl: sessionScrollProjectControl,
         });
       });
     });
   }
   var sidebarView = "sessions";
-  var sidebarFilesReturnProjectId = null;
 
   // The file tree renders lazily: switching to it is the only thing that has to
   // ask the filesystem, and the sessions rail should not pay for that.
-  function setSidebarView(name) {
+  function setSidebarView(name, options) {
+    var moveFocus = !options || options.focus !== false;
     var enteringFiles = sidebarView !== "files" && name === "files";
     sidebarView = name === "files" ? "files" : "sessions";
     var showingFiles = sidebarView === "files";
     if (sidebarSessionControlsEl) sidebarSessionControlsEl.hidden = showingFiles;
     if (sessionListEl) sessionListEl.hidden = showingFiles;
     if (sidebarFilesEl) sidebarFilesEl.hidden = !showingFiles;
+    if (typeof syncSidebarSwitch === "function") syncSidebarSwitch(sidebarView);
     if (showingFiles) {
-      closeNewPaneMenu();
       if (enteringFiles) {
         var focusFilesControl = function () {
           if (sidebarFilesEl && sidebarFilesEl.hidden) return false;
-          var back = document.getElementById("files-back");
-          if (back && !back.hidden && typeof back.focus === "function") {
-            back.focus();
-            if (document.activeElement === back) return true;
-          }
           var refresh = document.getElementById("files-refresh");
           if (refresh && !refresh.hidden && typeof refresh.focus === "function") {
             refresh.focus();
@@ -7852,7 +8246,7 @@
           }
           return false;
         };
-        if (!focusFilesControl() && typeof requestAnimationFrame === "function") {
+        if (moveFocus && !focusFilesControl() && typeof requestAnimationFrame === "function") {
           requestAnimationFrame(function () {
             focusFilesControl();
           });
@@ -7863,7 +8257,30 @@
     return sidebarView;
   }
 
-  async function showProjectFiles(projectId) {
+  // The title bar's switch: the sessions you talk to, or the active project's
+  // files. Anything that changes the view goes through setSidebarView, so the
+  // switch stays in step however the view changes.
+  function syncSidebarSwitch(view) {
+    Array.prototype.forEach.call(
+      document.querySelectorAll("[data-sidebar-view]"),
+      function (button) {
+        button.setAttribute("aria-pressed", button.dataset.sidebarView === view ? "true" : "false");
+      }
+    );
+  }
+  async function switchSidebarView(view, button) {
+    if (view === sidebarView) return;
+    var project = activeProject();
+    // Both views otherwise move focus into themselves. Here the switch was
+    // pressed, so it keeps focus and can be pressed straight back.
+    var keepFocus = { focus: false };
+    if (view !== "files") showSessionsSidebar(keepFocus);
+    else if (project) await showProjectFiles(project.id, keepFocus);
+    else setSidebarView("files", keepFocus);
+    if (button && document.activeElement !== button) button.focus();
+  }
+
+  async function showProjectFiles(projectId, options) {
     var project = findProject(projectId);
     if (!project) return false;
     var refreshingCurrentScope = sidebarView === "files" &&
@@ -7871,25 +8288,18 @@
     if (!(await setActiveProject(projectId))) return false;
     project = findProject(projectId);
     if (!project || state.activeProjectId !== project.id) return false;
-    sidebarFilesReturnProjectId = project.id;
-    setSidebarView("files");
+    setSidebarView("files", options);
     if (refreshingCurrentScope) syncFilesPanelScope();
     return true;
   }
 
-  function showSessionsSidebar() {
+  function showSessionsSidebar(options) {
     invalidateFilesPanelRender();
-    var restoreProjectId = sidebarFilesReturnProjectId;
-    sidebarFilesReturnProjectId = null;
     setSidebarView("sessions");
     renderSessionList({ preserveFocus: false });
+    if (options && options.focus === false) return true;
     requestAnimationFrame(function () {
-      var buttons = sessionListEl ? sessionListEl.querySelectorAll("[data-project-files]") : [];
-      var target = Array.prototype.find.call(buttons, function (button) {
-        return button.dataset.projectFiles === restoreProjectId;
-      });
-      if (target) target.focus();
-      else if (!restoreSessionTreeFocus("")) {
+      if (!restoreSessionTreeFocus("")) {
         var trigger = document.getElementById("rail-new-tab");
         if (trigger && typeof trigger.focus === "function") trigger.focus();
       }
@@ -8132,6 +8542,23 @@
     if (kind === "shell") return "❯_";
     if (kind === "web") return "◍";
     return "✳";
+  }
+
+  /** A session's icon: the agent CLI running in it, or what kind of pane it is. */
+  function setSessionGlyph(element, agent, kind) {
+    var mark = agent && PsycheSessions.createAgentMark(document, agent.id);
+    element.classList.toggle("has-mark", Boolean(mark));
+    if (mark) {
+      element.replaceChildren(mark);
+      element.setAttribute("role", "img");
+      element.setAttribute("aria-label", agent.label);
+      element.removeAttribute("aria-hidden");
+    } else {
+      element.textContent = paneGlyphFor(kind);
+      element.setAttribute("aria-hidden", "true");
+      element.removeAttribute("role");
+      element.removeAttribute("aria-label");
+    }
   }
 
   /** Meta line's second half: the branch if there is one, else the path. */
@@ -8616,21 +9043,6 @@
   }
   document.addEventListener("pointerdown", handlePaneFooterPopoverPointerDown, true);
 
-  /**
-   * Focus-set membership swatches. Squares, in the set's colour, so they can't
-   * be read as a status light. A pane in no set renders nothing.
-   */
-  function sessionSetSwatches(thread) {
-    var sets = setsForThread(thread);
-    if (!sets.length) return "";
-    return '<span class="session-sets">' + sets.map(function (set) {
-      var index = Math.min(4, Math.max(1, Number(set.index) || 1));
-      var name = "In " + (set.name || "a focus set");
-      return '<span class="session-set-swatch" data-set="' + index +
-        '" title="' + escapeHtml(name) + '" aria-label="' + escapeHtml(name) + '"></span>';
-    }).join("") + "</span>";
-  }
-
   var SESSION_CLOSE_SECONDS = 3;
   /** The armed row's teardown, so a second row disarms the first. */
   var armedSessionClose = null;
@@ -8987,294 +9399,167 @@
     return indicator;
   }
 
-  function createCategoryLabel(category) {
-    var label = document.createElement("div");
-    label.className = "session-category-label session-subsection-label";
-    label.setAttribute("role", "presentation");
-    var icon = document.createElement("span");
-    icon.className = "session-category-icon";
-    icon.setAttribute("aria-hidden", "true");
-    icon.textContent = category.icon;
-    var name = document.createElement("span");
-    name.className = "session-category-name";
-    appendHighlightedText(name, category.label, category.labelMatches);
-    var count = document.createElement("span");
-    count.className = "session-category-count";
-    count.textContent = String(category.count);
-    count.setAttribute(
-      "aria-label",
-      category.count + " " + category.label.toLowerCase() + " session" +
-        (category.count === 1 ? "" : "s")
-    );
-    label.appendChild(icon);
-    label.appendChild(name);
-    label.appendChild(count);
-    return label;
-  }
-
-  function createSessionRow(rowModel, options) {
-    var wrapper = document.createElement("div");
-    wrapper.className = "session-row-wrap";
-    wrapper.setAttribute("role", "none");
-    var legacyStatus = rowModel.status.key === "active"
-      ? " running"
-      : rowModel.status.key === "busy"
-        ? " starting"
-        : rowModel.status.key === "exited" ? " exited" : "";
-    var row = document.createElement("div");
-    row.className = "session-row kind-" + rowModel.type.slice(0, -1)
-      + " status-" + rowModel.status.key
-      + legacyStatus
-      + (options.selected ? " is-selected active" : "")
-      + (rowModel.needsAttention ? " needs-attention" : "");
-    row.dataset.treeItem = "session";
-    row.dataset.treeKey = rowModel.key;
-    row.dataset.selectionKey = rowModel.selectionKey;
-    row.setAttribute("role", "treeitem");
-    row.setAttribute("aria-level", "3");
-    row.setAttribute("aria-selected", options.selected ? "true" : "false");
-    row.setAttribute("tabindex", options.tabindex);
-    if (options.selected) row.setAttribute("aria-current", "true");
-    attachTooltip(row, options.tooltip);
-
-    var icon = document.createElement("span");
-    icon.className = "session-type-icon session-glyph";
-    icon.setAttribute("aria-hidden", "true");
-    icon.textContent = rowModel.source === "coven"
-      ? "✳"
-      : paneGlyphFor(rowModel.kind);
-
-    var text = document.createElement("span");
-    text.className = "session-text";
-    var titleLine = document.createElement("span");
-    titleLine.className = "session-title-line session-title-row";
-    var title = document.createElement("span");
-    title.className = "session-title";
-    appendHighlightedText(title, rowModel.title, rowModel.titleMatches);
-    titleLine.appendChild(title);
-    if (options.onCanvas) {
-      var onCanvas = document.createElement("span");
-      onCanvas.className = "session-oncanvas";
-      onCanvas.textContent = "▣";
-      onCanvas.setAttribute("aria-label", "On the canvas");
-      attachTooltip(onCanvas, "On the canvas");
-      titleLine.appendChild(onCanvas);
+  function wireCovenRow(project, rowModel, row) {
+    var attached = covenRowAttached(state, project.id, rowModel.id);
+    row.dataset.sessionId = rowModel.id;
+    row.setAttribute("aria-keyshortcuts", "Delete");
+    row.title = (attached ? "Focus attachment — " : "Attach — ") + row.title;
+    function activateCovenRow() {
+      settings.selectedSessionKey = rowModel.selectionKey;
+      saveSettings();
+      openCovenSession(project, rowModel.value);
     }
-    if (options.sets && options.sets.length) {
-      var swatches = document.createElement("span");
-      swatches.className = "session-sets";
-      options.sets.forEach(function (set) {
-        var swatch = document.createElement("span");
-        swatch.className = "session-set-swatch";
-        swatch.dataset.set = String(Math.min(4, Math.max(1, Number(set.index) || 1)));
-        swatch.setAttribute("aria-label", "In " + (set.name || "a focus set"));
-        attachTooltip(swatch, "In " + (set.name || "a focus set"));
-        swatches.appendChild(swatch);
+    row.addEventListener("click", activateCovenRow);
+    var covenClose = document.createElement("button");
+    covenClose.type = "button";
+    covenClose.className = "session-close";
+    covenClose.title = "Stop and close " + rowModel.title;
+    covenClose.setAttribute("aria-label", covenClose.title);
+    covenClose.setAttribute("tabindex", "-1");
+    covenClose.textContent = "×";
+    function armCovenClose() {
+      armSessionClose(row, covenClose, rowModel.title, function () {
+        return closeCovenSession(rowModel.value);
       });
-      titleLine.appendChild(swatches);
     }
-    var meta = document.createElement("span");
-    meta.className = "session-meta session-sub";
-    if (rowModel.source === "coven" &&
-        String(rowModel.meta || "").toLowerCase().indexOf("coven") === -1) {
-      var source = document.createElement("span");
-      source.className = "session-source";
-      appendHighlightedText(
-        source,
-        "Coven · ",
-        PsycheSessions.matchTextRanges("Coven · ", options.query)
-      );
-      meta.appendChild(source);
-    }
-    appendHighlightedText(meta, rowModel.meta, rowModel.metaMatches);
-    text.appendChild(titleLine);
-    text.appendChild(meta);
-
-    row.appendChild(icon);
-    row.appendChild(text);
-    row.appendChild(createStatusIndicator(rowModel.status, rowModel.statusMatches));
-    wrapper.appendChild(row);
-    return { wrapper: wrapper, row: row, title: title };
+    covenClose.addEventListener("click", function (event) {
+      event.stopPropagation();
+      armCovenClose();
+    });
+    row.addEventListener("keydown", function (event) {
+      if (event.target !== row || document.activeElement !== row) return;
+      if (event.key !== "Delete") return;
+      event.preventDefault();
+      armCovenClose();
+    });
+    row.addEventListener("contextmenu", function (event) {
+      openSessionContextMenu(event, withBranchContextActions([
+        { label: attached ? "Focus attachment" : "Attach", run: activateCovenRow },
+        { label: "Stop and close", danger: true, run: armCovenClose },
+      ], project, rowModel.branch.worktree));
+    });
+    row.appendChild(covenClose);
   }
 
-  function createBranchGroup(branchModel, options) {
-    var unavailableState = branchModel.worktree.virtual
-      ? "sessions with no available worktree"
-      : branchModel.worktree.missing ? "worktree is missing" : "";
-    var tooltip = branchModel.worktree.virtual
-      ? "Sessions with no available worktree"
-      : (branchModel.worktree.path || branchModel.title) +
-        (branchModel.worktree.missing ? " — worktree is missing" : "") +
-        (branchModel.autoExpanded
-          ? " — temporarily expanded for search; clear search to restore saved collapse state"
-          : "");
-    var group = document.createElement("div");
-    group.className = "session-branch session-worktree-group"
-      + (options.active ? " is-active selected" : "")
-      + (branchModel.worktree.missing ? " is-missing missing" : "");
-    group.dataset.treeItem = "branch";
-    group.dataset.treeKey = branchModel.key;
-    group.setAttribute("role", "treeitem");
-    group.setAttribute("aria-level", "2");
-    group.setAttribute("tabindex", options.tabindex);
-    group.setAttribute("aria-expanded", branchModel.expanded ? "true" : "false");
+  function wireLocalRow(project, rowModel, rowParts) {
+    var row = rowParts.row;
+    var wrapper = rowParts.wrapper;
+    var thread = rowModel.value;
+    row.dataset.threadId = thread.id;
+    row.setAttribute("aria-keyshortcuts", "Delete");
+    async function activateLocalRow() {
+      var liveThread = findFocusableThread(thread.id);
+      if (!liveThread) return;
+      var liveProject = findProject(liveThread.projectId);
+      if (!liveProject) return;
+      var worktreePath = liveThread.worktreePath || liveProject.root;
+      if ((liveProject.id !== state.activeProjectId ||
+          activeWorkspaceRoot(liveProject) !== worktreePath) &&
+          !(await activateProjectWorktree(
+            liveProject,
+            worktreePath,
+            { refreshStatus: false }
+          ))) return;
+      liveThread = findFocusableThread(thread.id);
+      liveProject = liveThread && findProject(liveThread.projectId);
+      worktreePath = liveThread && liveProject &&
+        (liveThread.worktreePath || liveProject.root);
+      if (!liveThread || !liveProject ||
+          liveProject.id !== state.activeProjectId ||
+          activeWorkspaceRoot(liveProject) !== worktreePath) return;
+      settings.selectedSessionKey = rowModel.selectionKey;
+      saveSettings();
+      await focusThreadFromSidebar(liveThread);
+    }
+    row.addEventListener("click", activateLocalRow);
+    row.addEventListener("keydown", function (event) {
+      if (event.target !== row || document.activeElement !== row) return;
+      if (event.key !== "Delete") return;
+      event.preventDefault();
+      armLocalClose();
+    });
+    function beginSessionRename(event) {
+      event.stopPropagation();
+      editLabelInline(rowParts.title, "sidebar", {
+        initial: thread.name,
+        host: wrapper,
+        hide: row,
+        ariaLabel: "Session name",
+        onCommit: function (value) {
+          if (renameThread(rowModel.id, value) &&
+              state.activeThreadId === rowModel.id) {
+            settings.selectedSessionKey =
+              PsycheSessions.localSidebarSelectionKey(project, thread);
+            saveSettings();
+          }
+        },
+        done: function () {
+          renderSessionList();
+          var replacementRows = sessionListEl.querySelectorAll(".session-row");
+          for (var i = 0; i < replacementRows.length; i++) {
+            if (replacementRows[i].dataset.threadId === thread.id) {
+              replacementRows[i].focus();
+              break;
+            }
+          }
+        },
+      });
+    }
+    row.addEventListener("dblclick", beginSessionRename);
+    row.addEventListener("keydown", function (event) {
+      if (event.key !== "F2") return;
+      event.preventDefault();
+      beginSessionRename(event);
+    });
+    row.addEventListener("contextmenu", function (event) {
+      openSessionContextMenu(event, withBranchContextActions(localSessionContextActions(
+        thread,
+        {
+          focus: activateLocalRow,
+          rename: function () {
+            beginSessionRename({ stopPropagation: function () {} });
+          },
+          duplicate: function () { duplicateThread(thread); },
+          interrupt: function () { sendToThread(thread, "\x03"); },
+          hide: function () { hideThread(thread.id); },
+          close: armLocalClose,
+        }
+      ), project, rowModel.branch.worktree));
+    });
 
-    var head = document.createElement("div");
-    head.className = "session-branch-head session-worktree-head";
-    var disclosure = createDisclosure(
-      branchModel.title,
-      branchModel.expanded,
-      branchModel.autoExpanded
-    );
-    if (unavailableState) {
-      disclosure.disabled = true;
-      disclosure.setAttribute("aria-disabled", "true");
-      disclosure.setAttribute(
-        "aria-label",
-        branchModel.title + " unavailable — " + tooltip
+    var close = document.createElement("button");
+    close.type = "button";
+    close.className = "session-close";
+    close.title = sessionCloseLabel(thread);
+    close.setAttribute("aria-label", close.title);
+    close.setAttribute("tabindex", "-1");
+    close.textContent = "×";
+    function armLocalClose() {
+      var resolvesCovenRecovery = thread.launch &&
+        (thread.launch.launchKind === "coven-recovery" ||
+          thread.launch.recoveryRequired === true);
+      armSessionClose(
+        row,
+        close,
+        resolvesCovenRecovery
+          ? "inspected Coven recovery for " + thread.name
+          : thread.name,
+        function () {
+          if (thread.launch &&
+              (thread.launch.launchKind === "coven-recovery" ||
+                thread.launch.recoveryRequired === true)) {
+            return resolveCovenLaunchRecovery(thread);
+          }
+          return requestThreadClose(thread);
+        },
+        resolvesCovenRecovery ? "Resolve" : "Close"
       );
-      disclosure.title = tooltip;
-      attachTooltip(disclosure, tooltip);
     }
-    var title = document.createElement("span");
-    title.className = "session-branch-name worktree-name";
-    appendHighlightedText(title, branchModel.title, branchModel.titleMatches);
-    var count = document.createElement("span");
-    count.className = "session-branch-count";
-    count.textContent = String(branchModel.count);
-    if (branchModel.worktree.dirty) count.textContent += " ±";
-    count.setAttribute(
-      "aria-label",
-      branchModel.count + " session" + (branchModel.count === 1 ? "" : "s") +
-        (branchModel.attentionCount > 0
-          ? ", " + branchModel.attentionCount + " need attention"
-          : "")
-    );
-    if (branchModel.attentionCount > 0) {
-      var attention = document.createElement("span");
-      attention.className = "session-attention-count session-attention-badge";
-      attention.textContent = "!" + branchModel.attentionCount;
-      count.appendChild(attention);
-    }
-    head.appendChild(disclosure);
-    head.appendChild(title);
-    head.appendChild(count);
-    attachTooltip(head, tooltip);
-    group.setAttribute(
-      "aria-label",
-      branchModel.title + ", " + branchModel.count + " session" +
-        (branchModel.count === 1 ? "" : "s") +
-        (branchModel.attentionCount > 0
-          ? ", " + branchModel.attentionCount + " need attention"
-          : "") +
-        (unavailableState ? ", " + unavailableState : "") +
-        (branchModel.autoExpanded ? ", temporarily expanded for search" : "")
-    );
-    group.title = tooltip;
-
-    var children = document.createElement("div");
-    children.className = "session-branch-children";
-    children.setAttribute("role", "group");
-    group.appendChild(head);
-    return {
-      group: group,
-      head: head,
-      disclosure: disclosure,
-      children: children,
-    };
-  }
-
-  function createProjectGroup(projectModel, options) {
-    var appearance = options.appearance ||
-      PsycheSessions.resolveProjectAppearance(projectModel.project, projectAppearances);
-    var group = document.createElement("section");
-    group.className = "session-project session-group"
-      + (options.current ? " is-current" : "");
-    group.dataset.treeItem = "project";
-    group.dataset.treeKey = projectModel.key;
-    group.dataset.projectId = projectModel.project.id;
-    group.dataset.projectAccent = appearance.accent.id;
-    group.dataset.projectAppearance = appearance.customized ? "custom" : "automatic";
-    group.setAttribute("role", "treeitem");
-    group.setAttribute("aria-level", "1");
-    group.setAttribute("tabindex", options.tabindex);
-    group.setAttribute("aria-expanded", projectModel.expanded ? "true" : "false");
-
-    var head = document.createElement("div");
-    head.className = "session-project-head session-group-head";
-    head.style.setProperty("--project-accent-rgb", appearance.accent.rgb);
-    var disclosure = createDisclosure(
-      projectModel.title,
-      projectModel.expanded,
-      projectModel.autoExpanded
-    );
-    if (appearance.glyph) {
-      var glyph = document.createElement("span");
-      glyph.className = "session-project-glyph";
-      glyph.textContent = appearance.glyph.value;
-      glyph.setAttribute("aria-hidden", "true");
-      head.appendChild(disclosure);
-      head.appendChild(glyph);
-    } else {
-      head.appendChild(disclosure);
-    }
-    var title = document.createElement("span");
-    title.className = "session-project-name";
-    appendHighlightedText(title, projectModel.title, projectModel.titleMatches);
-    var count = document.createElement("span");
-    count.className = "session-project-count";
-    count.textContent = String(projectModel.count);
-    count.setAttribute(
-      "aria-label",
-      projectModel.count + " session" + (projectModel.count === 1 ? "" : "s") +
-        (projectModel.attentionCount > 0
-          ? ", " + projectModel.attentionCount + " need attention"
-          : "")
-    );
-    if (projectModel.attentionCount > 0) {
-      var attention = document.createElement("span");
-      attention.className = "session-attention-count session-attention-badge";
-      attention.textContent = "!" + projectModel.attentionCount;
-      count.appendChild(attention);
-    }
-    var files = document.createElement("button");
-    files.type = "button";
-    files.className = "session-project-files";
-    files.dataset.projectFiles = projectModel.project.id;
-    files.textContent = "Files";
-    files.setAttribute("aria-label", "Browse files in " + projectModel.title);
-    head.appendChild(title);
-    head.appendChild(count);
-    head.appendChild(files);
-    attachTooltip(
-      head,
-      (projectModel.project.root || projectModel.title) +
-        (projectModel.autoExpanded
-          ? " — temporarily expanded for search; clear search to restore saved collapse state"
-          : "")
-    );
-    group.setAttribute(
-      "aria-label",
-      projectModel.title + ", " + projectModel.count + " session" +
-        (projectModel.count === 1 ? "" : "s") +
-        (projectModel.attentionCount > 0
-          ? ", " + projectModel.attentionCount + " need attention"
-          : "") +
-        (projectModel.autoExpanded ? ", temporarily expanded for search" : "")
-    );
-    group.title = projectModel.project.root || projectModel.title;
-
-    var children = document.createElement("div");
-    children.className = "session-project-children";
-    children.setAttribute("role", "group");
-    group.appendChild(head);
-    return {
-      group: group,
-      head: head,
-      disclosure: disclosure,
-      files: files,
-      children: children,
-    };
+    close.addEventListener("click", function (event) {
+      event.stopPropagation();
+      armLocalClose();
+    });
+    row.appendChild(close);
   }
 
   function covenToneClass(phase) {
@@ -9330,7 +9615,6 @@
   function parentSessionTreeItem(item) {
     var parent = item && item.parentElement;
     while (parent && parent !== sessionListEl) {
-      if (parent.matches(".session-branch")) return parent;
       if (parent.matches(".session-project")) return parent;
       parent = parent.parentElement;
     }
@@ -9338,14 +9622,9 @@
   }
 
   function firstChildSessionTreeItem(item) {
-    if (!item) return null;
-    if (item.dataset.treeItem === "project") {
-      return item.querySelector(".session-branch");
-    }
-    if (item.dataset.treeItem === "branch") {
-      return item.querySelector(".session-row");
-    }
-    return null;
+    return item && item.dataset.treeItem === "project"
+      ? item.querySelector(".session-row")
+      : null;
   }
 
   function toggleSessionTreeDisclosure(item) {
@@ -9361,11 +9640,7 @@
       item.click();
       return true;
     }
-    var head = item.querySelector(
-      item.dataset.treeItem === "project"
-        ? ".session-project-head"
-        : ".session-branch-head"
-    );
+    var head = item.querySelector(".session-project-head");
     if (!head) return false;
     head.click();
     return true;
@@ -9421,7 +9696,7 @@
     }
 
     if (event.key === "ArrowLeft") {
-      if ((item.dataset.treeItem === "project" || item.dataset.treeItem === "branch") &&
+      if (item.dataset.treeItem === "project" &&
           item.getAttribute("aria-expanded") === "true") {
         event.preventDefault();
         toggleSessionTreeDisclosure(item);
@@ -9436,7 +9711,7 @@
     }
 
     if (event.key === "ArrowRight") {
-      if ((item.dataset.treeItem === "project" || item.dataset.treeItem === "branch") &&
+      if (item.dataset.treeItem === "project" &&
           item.getAttribute("aria-expanded") === "false") {
         event.preventDefault();
         toggleSessionTreeDisclosure(item);
@@ -9477,6 +9752,172 @@
     return focusSessionTreeItem(target);
   }
 
+  // Branched tree motion. The session list is rebuilt from scratch on every
+  // render, so motion is keyed to what changed since the previous render and
+  // never replays: a group folds or unfolds only when it alone changed, the
+  // accent reach draws only when the active row changes, and the rail marker
+  // glides only when the current project changes.
+  var TREE_FOLD_MS = 300;
+  var TREE_DRAW_MS = 400;
+  var renderedSessionReachKey = "";
+  var renderedCurrentProjectKey = "";
+
+  function treeMotionAllowed() {
+    return !(typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+  }
+
+  function captureSessionTreeMotion() {
+    var groups = new Map();
+    var expandable = sessionListEl.querySelectorAll("[data-tree-key][aria-expanded]");
+    for (var i = 0; i < expandable.length; i++) {
+      var group = expandable[i];
+      var children = null;
+      for (var child = group.firstElementChild; child; child = child.nextElementSibling) {
+        if (child.getAttribute("role") === "group") children = child;
+      }
+      groups.set(group.dataset.treeKey, {
+        expanded: group.getAttribute("aria-expanded") === "true",
+        children: children,
+      });
+    }
+    var markerTop = null;
+    var currentKey = state.activeProjectId || "";
+    if (renderedCurrentProjectKey && currentKey !== renderedCurrentProjectKey) {
+      var marked = sessionListEl.querySelector(".session-project.is-current");
+      if (marked) markerTop = marked.getBoundingClientRect().top;
+    }
+    return { groups: groups, markerTop: markerTop };
+  }
+
+  // A folding group keeps its old children on screen while they close. They
+  // are stripped of every tree, selection, and virtual-list hook first, so
+  // keyboard navigation and the virtual window never see them.
+  function inertTreeGhost(ghost) {
+    var nodes = [ghost].concat(Array.prototype.slice.call(ghost.querySelectorAll("*")));
+    nodes.forEach(function (node) {
+      Array.prototype.slice.call(node.attributes).forEach(function (attribute) {
+        var name = attribute.name;
+        if (name === "id" || name === "role" || name === "tabindex" ||
+            name.indexOf("data-") === 0 || name.indexOf("aria-") === 0) {
+          node.removeAttribute(name);
+        }
+      });
+    });
+    ghost.classList.add("tree-ghost");
+    ghost.setAttribute("aria-hidden", "true");
+    ghost.inert = true;
+  }
+
+  // Everything after a group in the list: its later siblings, and the later
+  // siblings of each group it sits in.
+  function treeFollowers(group) {
+    var followers = [];
+    for (var node = group; node && node !== sessionListEl; node = node.parentNode) {
+      for (var sibling = node.nextElementSibling; sibling; sibling = sibling.nextElementSibling) {
+        followers.push(sibling);
+      }
+    }
+    return followers;
+  }
+
+  // Compositor-only fold: the children fade in or out where they stand while
+  // everything below glides from where it was to where it now lies.
+  function playTreeFold(group, className, ghost) {
+    var children = ghost || group.lastElementChild;
+    if (ghost) {
+      inertTreeGhost(ghost);
+      var head = group.firstElementChild;
+      ghost.style.setProperty("--tree-ghost-top", (head ? head.offsetHeight : 0) + "px");
+      group.appendChild(ghost);
+    }
+    var shift = children ? children.offsetHeight : 0;
+    var followers = shift ? treeFollowers(group) : [];
+    followers.forEach(function (follower) {
+      follower.style.setProperty("--tree-shift", (ghost ? shift : -shift) + "px");
+      follower.classList.add("is-tree-shifting");
+    });
+    var settled = false;
+    function settle() {
+      if (settled) return;
+      settled = true;
+      group.classList.remove(className);
+      followers.forEach(function (follower) {
+        follower.classList.remove("is-tree-shifting");
+      });
+      if (ghost && ghost.parentNode) ghost.parentNode.removeChild(ghost);
+    }
+    group.classList.add(className);
+    group.addEventListener("animationend", function (event) {
+      if (/^tree-children-(in|out)$/.test(event.animationName)) settle();
+    });
+    setTimeout(settle, TREE_FOLD_MS + 120);
+  }
+
+  function drawSessionTreeReach(motion) {
+    var activeRow = sessionListEl.querySelector(".session-project-children .session-row.active");
+    var key = "";
+    if (activeRow) {
+      var trunk = activeRow.closest(".session-project-children");
+      var wrap = activeRow.closest(".session-row-wrap") || activeRow;
+      var reach = wrap.getBoundingClientRect().top - trunk.getBoundingClientRect().top +
+        wrap.offsetHeight / 2;
+      trunk.style.setProperty("--tree-reach", Math.max(0, reach) + "px");
+      trunk.classList.add("has-reach");
+      wrap.classList.add("is-reach-end");
+      key = activeRow.dataset.treeKey || "";
+      if (motion && key !== renderedSessionReachKey) trunk.classList.add("is-drawing");
+    }
+    renderedSessionReachKey = key;
+  }
+
+  function glideSessionRailMarker(fromTop, motion) {
+    var marked = sessionListEl.querySelector(".session-project.is-current");
+    renderedCurrentProjectKey = state.activeProjectId || "";
+    if (!motion || fromTop === null || !marked) return;
+    var offset = fromTop - marked.getBoundingClientRect().top;
+    if (!offset) return;
+    marked.style.setProperty("--tree-marker-from", offset + "px");
+    marked.classList.add("is-marker-gliding");
+  }
+
+  function settleSessionTreeMotion(prior) {
+    var motion = treeMotionAllowed();
+    drawSessionTreeReach(motion);
+    glideSessionRailMarker(prior.markerTop, motion);
+    var changes = [];
+    var expandable = sessionListEl.querySelectorAll("[data-tree-key][aria-expanded]");
+    for (var i = 0; i < expandable.length; i++) {
+      var before = prior.groups.get(expandable[i].dataset.treeKey);
+      if (!before) continue;
+      var expanded = expandable[i].getAttribute("aria-expanded") === "true";
+      if (before.expanded !== expanded) {
+        changes.push({ group: expandable[i], expanded: expanded, before: before });
+      }
+    }
+    // Search expands many groups at once; only a single toggle animates.
+    if (!motion || changes.length !== 1) return;
+    var change = changes[0];
+    if (change.expanded) playTreeFold(change.group, "is-unfolding", null);
+    else if (change.before.children) {
+      playTreeFold(change.group, "is-folding", change.before.children);
+    }
+  }
+
+  // The project on the canvas is always listed, and a closed one is forgotten.
+  function syncSidebarProjectFilter() {
+    // Projects come back one at a time while a restore runs.
+    if (state.workspaceRestorePending) return;
+    var project = activeProject();
+    var filter = PsycheSessions.syncProjectFilter(
+      state.projects, settings.projectFilter, project && project.root,
+      { keepClosed: state.workspaceNotRestored === true }
+    );
+    if (filter === settings.projectFilter) return;
+    settings.projectFilter = filter;
+    saveSettings();
+  }
+
   function renderSessionList(options) {
     if (!sessionListEl) return;
     if (editingContext && editingContext.surface === "sidebar") return;
@@ -9510,11 +9951,11 @@
     sessionListEl.__psycheVirtualState = virtualState;
     var preserveFocus = !options || options.preserveFocus !== false;
     var requestedRestoreKey = options && options.restoreFocusKey;
-    var requestedProjectFilesId = options && options.restoreProjectFilesId;
-    var activeProjectFilesId = requestedProjectFilesId ||
+    var requestedProjectControl = options && options.restoreProjectControl;
+    var activeProjectControl = requestedProjectControl ||
       (preserveFocus &&
       document.activeElement && document.activeElement.dataset
-      ? document.activeElement.dataset.projectFiles || ""
+      ? document.activeElement.dataset.projectControl || ""
       : "");
     var activeTreeKey = virtualState.focusKey || (preserveFocus &&
       document.activeElement && document.activeElement.dataset
@@ -9525,12 +9966,7 @@
     if (activeTreeKey) sessionTreeFocusKey = activeTreeKey;
     var focusedKey = requestedRestoreKey || sessionTreeFocusKey;
     sessionListEl.setAttribute("role", "tree");
-    sessionListEl.setAttribute(
-      "aria-label",
-      "Sessions by project, branch, and category"
-    );
-    if (setPicking) sessionListEl.setAttribute("aria-multiselectable", "true");
-    else sessionListEl.removeAttribute("aria-multiselectable");
+    sessionListEl.setAttribute("aria-label", "Sessions by project");
     var virtualRuntime = sessionListEl.__psycheVirtualRuntime;
     var sessionRowHeight = virtualRuntime
       ? collectionRowHeight(sessionListEl, "--session-row-h", 44)
@@ -9538,6 +9974,7 @@
     var measuredSessionScrollTop = virtualRuntime
       ? sessionVirtualScrollTop(sessionRowHeight)
       : sessionListEl.scrollTop || 0;
+    var priorTreeMotion = captureSessionTreeMotion();
     sessionListEl.replaceChildren();
 
     var currentSearchQuery = "";
@@ -9580,7 +10017,8 @@
       : settings.selectedSessionKey;
 
     var projectModels = [];
-    state.projects.forEach(function (project) {
+    syncSidebarProjectFilter();
+    PsycheSessions.filterProjects(state.projects, settings.projectFilter).forEach(function (project) {
       var projectThreads = state.threads.filter(function (thread) {
         return thread.projectId === project.id && !isDormantThread(thread);
       });
@@ -9621,25 +10059,13 @@
     projectModels.forEach(function (entry) {
       virtualState.logicalKeys.push(entry.model.key);
       if (!entry.model.expanded) return;
-      if (entry.model.branches.length) {
-        virtualState.childKeys.set(entry.model.key, entry.model.branches[0].key);
+      if (entry.model.rows.length) {
+        virtualState.childKeys.set(entry.model.key, entry.model.rows[0].key);
       }
-      entry.model.branches.forEach(function (branch) {
-        virtualState.logicalKeys.push(branch.key);
-        if (!branch.expanded) return;
-        var firstCategoryWithRows = branch.categories.find(function (category) {
-          return category.rows.length > 0;
-        });
-        if (firstCategoryWithRows) {
-          virtualState.childKeys.set(branch.key, firstCategoryWithRows.rows[0].key);
-        }
-        branch.categories.forEach(function (category) {
-          category.rows.forEach(function (row) {
-            virtualState.rowIndexes.set(row.key, sessionRows.length);
-            sessionRows.push(row);
-            virtualState.logicalKeys.push(row.key);
-          });
-        });
+      entry.model.rows.forEach(function (row) {
+        virtualState.rowIndexes.set(row.key, sessionRows.length);
+        sessionRows.push(row);
+        virtualState.logicalKeys.push(row.key);
       });
     });
     var sessionActiveIndex = sessionRows.findIndex(function (item) {
@@ -9686,16 +10112,21 @@
       sessionListEl.appendChild(summary);
     }
 
+    var groupView = { document, createDisclosure, appendHighlightedText, attachTooltip };
     var sessionRenderRowIndex = 0;
     projectModels.forEach(function (entry) {
       var project = entry.project;
       var projectModel = entry.model;
       var appearance = entry.appearance;
-      var projectParts = createProjectGroup(projectModel, {
+      var projectParts = PsycheSessions.createProjectGroup(projectModel, {
         appearance: appearance,
+        hint: PsycheSessions.projectFolderHint(state.projects, project),
+        appearances: projectAppearances,
         current: project.id === state.activeProjectId,
         tabindex: "-1",
-      });
+        hiddenPaneCount: hiddenProjectPanes(project).length,
+        browserOpen: projectBrowserIsOpen(project),
+      }, groupView);
       function setProjectExpanded(expanded) {
         if (projectModel.autoExpanded || Boolean(project.collapsed) === !expanded) return false;
         project.collapsed = !expanded;
@@ -9708,18 +10139,23 @@
         event.stopPropagation();
         setProjectExpanded(!projectModel.expanded);
       });
-      projectParts.files.addEventListener("pointerdown", function (event) {
-        event.stopPropagation();
-      });
-      projectParts.files.addEventListener("click", function (event) {
-        event.preventDefault();
-        event.stopPropagation();
-        showProjectFiles(project.id);
+      [
+        [projectParts.panes, showHiddenProjectPanes],
+        [projectParts.browser, toggleProjectBrowser],
+      ].forEach(function (control) {
+        if (!control[0]) return;
+        control[0].addEventListener("pointerdown", function (event) {
+          event.stopPropagation();
+        });
+        control[0].addEventListener("click", function (event) {
+          event.preventDefault();
+          event.stopPropagation();
+          control[1](project);
+        });
       });
       projectParts.group.addEventListener("click", function (event) {
         if (!targetWithin(event, projectParts.head) ||
             targetWithin(event, projectParts.disclosure)) return;
-        clearFocusSet();
         setActiveProject(project.id);
       });
       projectParts.head.addEventListener("contextmenu", function (event) {
@@ -9732,302 +10168,45 @@
         );
       });
       if (projectModel.expanded) {
-        projectModel.branches.forEach(function (branchModel) {
-        var worktree = branchModel.worktree;
-        var branchParts = createBranchGroup(branchModel, {
-          active: !worktree.virtual && project.selectedWorktreePath === worktree.path,
-          tabindex: "-1",
-        });
-        function setBranchExpanded(expanded) {
-          if (worktree.virtual || worktree.missing || branchModel.autoExpanded ||
-              Boolean(worktree.collapsed) === !expanded) return false;
-          worktree.collapsed = !expanded;
-          refreshSidebar();
-          saveWorkspaceSoon();
-          return true;
+        var rowGroup = projectParts.children;
+        var rowStart = sessionRenderRowIndex;
+        sessionRenderRowIndex += projectModel.rows.length;
+        rowGroup.dataset.virtualRowStart = String(rowStart);
+        rowGroup.dataset.virtualRowCount = String(projectModel.rows.length);
+        var rowWindow = sessionVirtualWindow
+          ? virtualRuntime.computeVirtualGroup(
+              rowStart,
+              projectModel.rows.length,
+              sessionVirtualWindow
+            )
+          : null;
+        if (rowWindow && rowWindow.beforeCount) {
+          rowGroup.appendChild(createVirtualListSpacer(
+            "before",
+            rowWindow.beforeCount * sessionRowHeight
+          ));
         }
-        branchParts.disclosure.addEventListener("click", function (event) {
-          event.preventDefault();
-          event.stopPropagation();
-          setBranchExpanded(!branchModel.expanded);
-        });
-        branchParts.group.addEventListener("click", async function (event) {
-          if (!targetWithin(event, branchParts.head) ||
-              targetWithin(event, branchParts.disclosure)) return;
-          if (worktree.virtual || worktree.missing) return;
-          await activateProjectWorktree(project, worktree.path);
-        });
-        branchParts.group.addEventListener("dblclick", function (event) {
-          if (!targetWithin(event, branchParts.head) ||
-              targetWithin(event, branchParts.disclosure)) return;
-          if (worktree.virtual || worktree.missing) return;
-          event.preventDefault();
-          setBranchExpanded(!branchModel.expanded);
-        });
-        var hiddenThreads = state.threads.filter(function (thread) {
-          return thread.projectId === project.id && thread.worktreePath === worktree.path &&
-            thread.hidden;
-        });
-        if (!worktree.virtual && !worktree.missing) {
-          branchParts.head.addEventListener("contextmenu", function (event) {
-            var actions = [{
-              label: "Open Coven CLI",
-              run: async function () {
-                if (!(await activateProjectWorktree(project, worktree.path))) return;
-                await ensureProjectCoven(project);
-              },
-            }];
-            if (hiddenThreads.length > 0) {
-              actions.push({
-                label: "Show " + hiddenThreads.length + " hidden session" +
-                  (hiddenThreads.length === 1 ? "" : "s"),
-                run: async function () {
-                  await reopenThreadsForWorkspace(project, worktree.path);
-                },
-              });
-            }
-            openSessionContextMenu(event, actions);
+        projectModel.rows.forEach(function (rowModel) {
+          if (sessionVisibleKeys && !sessionVisibleKeys.has(rowModel.key)) return;
+          var presentation = PsycheSessions.sessionRowOptions(rowModel, {
+            selectedKey, query: currentSearchQuery, onCanvasIds,
           });
-        }
-
-        if (branchModel.expanded) {
-          branchModel.categories.forEach(function (category) {
-            var categoryGroup = document.createElement("div");
-            categoryGroup.className = "session-category";
-            categoryGroup.setAttribute("role", "none");
-            categoryGroup.appendChild(createCategoryLabel(category));
-
-            var categoryStart = sessionRenderRowIndex;
-            var categoryEnd = categoryStart + category.rows.length;
-            sessionRenderRowIndex = categoryEnd;
-            categoryGroup.dataset.virtualRowStart = String(categoryStart);
-            categoryGroup.dataset.virtualRowCount = String(category.rows.length);
-            var categoryWindow = sessionVirtualWindow
-              ? virtualRuntime.computeVirtualGroup(
-                  categoryStart,
-                  category.rows.length,
-                  sessionVirtualWindow
-                )
-              : null;
-            if (sessionVirtualWindow) {
-              var categoryBeforeCount = categoryWindow.beforeCount;
-              if (categoryBeforeCount) {
-                categoryGroup.appendChild(createVirtualListSpacer(
-                  "before",
-                  categoryBeforeCount * sessionRowHeight
-                ));
-              }
-            }
-
-            category.rows.forEach(function (rowModel) {
-              if (sessionVisibleKeys && !sessionVisibleKeys.has(rowModel.key)) return;
-              var selected = rowModel.selectionKey === selectedKey;
-              var rowParts = createSessionRow(rowModel, {
-                selected: selected,
-                tabindex: "-1",
-                tooltip: rowModel.title + " — " + rowModel.meta +
-                  " — " + rowModel.status.tooltip,
-                query: currentSearchQuery,
-                onCanvas: rowModel.source === "psyche" &&
-                  onCanvasIds.indexOf(rowModel.id) !== -1,
-                sets: rowModel.source === "psyche" ? setsForThread(rowModel.value) : [],
-              });
-              var row = rowParts.row;
-              row.dataset.virtualKey = rowModel.key;
-              var wrapper = rowParts.wrapper;
-              if (rowModel.source === "coven") {
-                var attached = covenRowAttached(state, project.id, rowModel.id);
-                row.dataset.sessionId = rowModel.id;
-                row.setAttribute("aria-keyshortcuts", "Delete");
-                row.title = (attached ? "Focus attachment — " : "Attach — ") + row.title;
-                function activateCovenRow() {
-                  settings.selectedSessionKey = rowModel.selectionKey;
-                  saveSettings();
-                  openCovenSession(project, rowModel.value);
-                }
-                row.addEventListener("click", activateCovenRow);
-                var covenClose = document.createElement("button");
-                covenClose.type = "button";
-                covenClose.className = "session-close";
-                covenClose.title = "Stop and close " + rowModel.title;
-                covenClose.setAttribute("aria-label", covenClose.title);
-                covenClose.setAttribute("tabindex", "-1");
-                covenClose.textContent = "×";
-                function armCovenClose() {
-                  armSessionClose(row, covenClose, rowModel.title, function () {
-                    return closeCovenSession(rowModel.value);
-                  });
-                }
-                covenClose.addEventListener("click", function (event) {
-                  event.stopPropagation();
-                  armCovenClose();
-                });
-                row.addEventListener("keydown", function (event) {
-                  if (event.target !== row || document.activeElement !== row) return;
-                  if (event.key !== "Delete") return;
-                  event.preventDefault();
-                  armCovenClose();
-                });
-                row.addEventListener("contextmenu", function (event) {
-                  openSessionContextMenu(event, [
-                    { label: attached ? "Focus attachment" : "Attach", run: activateCovenRow },
-                    { label: "Stop and close", danger: true, run: armCovenClose },
-                  ]);
-                });
-                row.appendChild(covenClose);
-                categoryGroup.appendChild(wrapper);
-                return;
-              }
-
-              var thread = rowModel.value;
-              var picking = Boolean(setPicking);
-              var picked = picking && isPicked(thread.id);
-              row.dataset.threadId = thread.id;
-              row.setAttribute("aria-keyshortcuts", "Delete");
-              if (picking) {
-                row.classList.add("is-picking");
-                if (picked) row.classList.add("is-picked");
-                row.setAttribute("aria-selected", picked ? "true" : "false");
-                row.title = (picked ? "Remove " : "Include ") + thread.name + " in the set";
-              }
-              async function activateLocalRow() {
-                if (setPicking) { toggleSetPick(thread.id); return; }
-                var liveThread = findFocusableThread(thread.id);
-                if (!liveThread) return;
-                var liveProject = findProject(liveThread.projectId);
-                if (!liveProject) return;
-                var worktreePath = liveThread.worktreePath || liveProject.root;
-                if ((liveProject.id !== state.activeProjectId ||
-                    activeWorkspaceRoot(liveProject) !== worktreePath) &&
-                    !(await activateProjectWorktree(
-                      liveProject,
-                      worktreePath,
-                      { refreshStatus: false }
-                    ))) return;
-                liveThread = findFocusableThread(thread.id);
-                liveProject = liveThread && findProject(liveThread.projectId);
-                worktreePath = liveThread && liveProject &&
-                  (liveThread.worktreePath || liveProject.root);
-                if (!liveThread || !liveProject ||
-                    liveProject.id !== state.activeProjectId ||
-                    activeWorkspaceRoot(liveProject) !== worktreePath) return;
-                settings.selectedSessionKey = rowModel.selectionKey;
-                saveSettings();
-                await focusThreadFromSidebar(liveThread);
-              }
-              row.addEventListener("click", activateLocalRow);
-              row.addEventListener("keydown", function (event) {
-                if (event.target !== row || document.activeElement !== row) return;
-                if (event.key !== "Delete") return;
-                event.preventDefault();
-                armLocalClose();
-              });
-              function beginSessionRename(event) {
-                event.stopPropagation();
-                editLabelInline(rowParts.title, "sidebar", {
-                  initial: thread.name,
-                  host: wrapper,
-                  hide: row,
-                  ariaLabel: "Session name",
-                  onCommit: function (value) {
-                    if (renameThread(rowModel.id, value) &&
-                        state.activeThreadId === rowModel.id) {
-                      settings.selectedSessionKey =
-                        PsycheSessions.localSidebarSelectionKey(project, thread);
-                      saveSettings();
-                    }
-                  },
-                  done: function () {
-                    renderSessionList();
-                    var replacementRows = sessionListEl.querySelectorAll(".session-row");
-                    for (var i = 0; i < replacementRows.length; i++) {
-                      if (replacementRows[i].dataset.threadId === thread.id) {
-                        replacementRows[i].focus();
-                        break;
-                      }
-                    }
-                  },
-                });
-              }
-              row.addEventListener("dblclick", beginSessionRename);
-              row.addEventListener("keydown", function (event) {
-                if (event.key !== "F2") return;
-                event.preventDefault();
-                beginSessionRename(event);
-              });
-              row.addEventListener("contextmenu", function (event) {
-                var memberships = setsForThread(thread);
-                openSessionContextMenu(event, localSessionContextActions(
-                  thread,
-                  memberships,
-                  {
-                    focus: activateLocalRow,
-                    showSet: function () { activateFocusSet(memberships[0].id); },
-                    removeSet: function () {
-                      removeFromFocusSet(memberships[0].id, thread.id);
-                    },
-                    rename: function () {
-                      beginSessionRename({ stopPropagation: function () {} });
-                    },
-                    duplicate: function () { duplicateThread(thread); },
-                    interrupt: function () { sendToThread(thread, "\x03"); },
-                    hide: function () { hideThread(thread.id); },
-                    close: armLocalClose,
-                  }
-                ));
-              });
-
-              var close = document.createElement("button");
-              close.type = "button";
-              close.className = "session-close";
-              close.title = sessionCloseLabel(thread);
-              close.setAttribute("aria-label", close.title);
-              close.setAttribute("tabindex", "-1");
-              close.textContent = "×";
-              function armLocalClose() {
-                var resolvesCovenRecovery = thread.launch &&
-                  (thread.launch.launchKind === "coven-recovery" ||
-                    thread.launch.recoveryRequired === true);
-                armSessionClose(
-                  row,
-                  close,
-                  resolvesCovenRecovery
-                    ? "inspected Coven recovery for " + thread.name
-                    : thread.name,
-                  function () {
-                    if (thread.launch &&
-                        (thread.launch.launchKind === "coven-recovery" ||
-                          thread.launch.recoveryRequired === true)) {
-                      return resolveCovenLaunchRecovery(thread);
-                    }
-                    return requestThreadClose(thread);
-                  },
-                  resolvesCovenRecovery ? "Resolve" : "Close"
-                );
-              }
-              close.addEventListener("click", function (event) {
-                event.stopPropagation();
-                armLocalClose();
-              });
-              row.appendChild(close);
-              categoryGroup.appendChild(wrapper);
-            });
-            if (sessionVirtualWindow) {
-              var categoryAfterCount = categoryWindow.afterCount;
-              if (categoryAfterCount) {
-                categoryGroup.appendChild(createVirtualListSpacer(
-                  "after",
-                  categoryAfterCount * sessionRowHeight
-                ));
-              }
-            }
-            branchParts.children.appendChild(categoryGroup);
+          var rowParts = PsycheSessions.createSessionRow(rowModel, presentation, {
+            document, attachTooltip, setSessionGlyph, appendHighlightedText, createStatusIndicator,
           });
-          branchParts.group.appendChild(branchParts.children);
-        }
-        projectParts.children.appendChild(branchParts.group);
+          var row = rowParts.row;
+          row.dataset.virtualKey = rowModel.key;
+          if (rowModel.source === "coven") wireCovenRow(project, rowModel, row);
+          else wireLocalRow(project, rowModel, rowParts);
+          rowGroup.appendChild(rowParts.wrapper);
         });
-        projectParts.group.appendChild(projectParts.children);
+        if (rowWindow && rowWindow.afterCount) {
+          rowGroup.appendChild(createVirtualListSpacer(
+            "after",
+            rowWindow.afterCount * sessionRowHeight
+          ));
+        }
+        projectParts.group.appendChild(rowGroup);
       }
       sessionListEl.appendChild(projectParts.group);
     });
@@ -10045,19 +10224,21 @@
       empty.textContent = sessionTypeFilter !== "all"
         ? "No sessions match the " + sessionTypeFilter + " filter."
         : state.projects.length
-          ? "No sessions yet."
+          ? settings.projectFilter.length ? "No sessions in the projects shown." : "No sessions yet."
           : "No project open — ⌘O to add one.";
       sessionListEl.appendChild(empty);
     }
 
+    settleSessionTreeMotion(priorTreeMotion);
+
     var renderedItems = Array.prototype.slice.call(
       sessionListEl.querySelectorAll("[data-tree-item]")
     );
-    var replacementProjectFilesButton = !requestedRestoreKey && activeProjectFilesId
+    var replacementProjectControl = !requestedRestoreKey && activeProjectControl
       ? Array.prototype.find.call(
-          sessionListEl.querySelectorAll("[data-project-files]"),
+          sessionListEl.querySelectorAll("[data-project-control]"),
           function (button) {
-            return button.dataset.projectFiles === activeProjectFilesId;
+            return button.dataset.projectControl === activeProjectControl;
           }
         )
       : null;
@@ -10077,12 +10258,12 @@
     });
     if (preferred) {
       sessionTreeFocusKey = preferred.dataset.treeKey || "";
-      if (!replacementProjectFilesButton &&
+      if (!replacementProjectControl &&
           shouldRestoreTreeFocus && (!requestedRestoreKey || requestedFocusItem)) {
         preferred.focus();
       }
     }
-    if (replacementProjectFilesButton) replacementProjectFilesButton.focus();
+    if (replacementProjectControl) replacementProjectControl.focus();
     virtualState.focusKey = "";
   }
 
@@ -10283,24 +10464,7 @@
     return popover;
   }
 
-  if (bgOpacityInput) {
-    // `input` fires continuously while dragging so the window responds live;
-    // the write to localStorage is deferred to `change` (drag end) so a single
-    // drag does not thrash it.
-    bgOpacityInput.addEventListener("input", function () {
-      applyBgOpacity(bgOpacityInput.value, { persist: false });
-    });
-    bgOpacityInput.addEventListener("change", function () {
-      applyBgOpacity(bgOpacityInput.value);
-    });
-  }
-  if (themeSelectEl) {
-    themeSelectEl.addEventListener("change", function () { applyTheme(themeSelectEl.value); });
-  }
-  if (solidBgEl) {
-    solidBgEl.addEventListener("change", function () { applySolidBg(solidBgEl.checked); });
-  }
-  // Apply whatever was persisted before the first paint settles.
+  // One presentation, applied before the first paint settles.
   applyTheme(settings.theme, { persist: false });
   applySolidBg(settings.solidBg, { persist: false });
   applyBgOpacity(settings.bgOpacity, { persist: false });
@@ -10314,20 +10478,13 @@
     });
     sessionListEl.addEventListener("keydown", handleSessionTreeKeydown);
   }
-  Array.prototype.forEach.call(
-    document.querySelectorAll("[data-session-filter]"),
-    function (button) {
-      button.addEventListener("click", function () {
-        setSessionTypeFilter(button.dataset.sessionFilter);
-      });
-    }
-  );
   setSidebarView("sessions");
   setSessionTypeFilter(settings.sessionFilter, { persist: false });
 
   /**
    * The canvas' zero state. It is also the fastest route back into work, so
-   * it carries the same three launchers the new-pane menu offers.
+   * it starts a session or opens the browser, or opens a project first when
+   * there is none.
    */
   function renderTerminalEmptyState() {
     var existing = terminalHost.querySelector(".canvas-empty");
@@ -10341,27 +10498,20 @@
       '<div class="canvas-empty-mark">PSYCHE</div>' +
       '<div class="canvas-empty-title">' +
         (project ? "No panes open in " + escapeHtml(project.name) : "No project open") + "</div>" +
-      '<div class="canvas-empty-sub">' +
-        (project
-          ? "Launch a lane — Coven, a shell, or a browser, each in its own pane on the selected worktree."
-          : "Open a project folder (⌘O) to start a pane.") +
-      "</div>" +
       '<div class="canvas-empty-actions">' +
-        '<button type="button" class="canvas-empty-action" data-empty-action="term">' +
-          '<span class="glyph mono">❯_</span>Terminal<span class="key">⌘T</span></button>' +
-        '<button type="button" class="canvas-empty-action" data-empty-action="agent">' +
-          '<span class="glyph">✳</span>Agent<span class="key">⌘D</span></button>' +
-        '<button type="button" class="canvas-empty-action" data-empty-action="web">' +
-          '<span class="glyph">◍</span>Browser<span class="key">Web +</span></button>' +
+        (project
+          ? '<button type="button" class="canvas-empty-action" data-empty-action="term">' +
+              '<span class="glyph mono">❯_</span>New session<span class="key">⌘T</span></button>' +
+            '<button type="button" class="canvas-empty-action" data-empty-action="web">' +
+              '<span class="glyph">◍</span>Browser</button>'
+          : '<button type="button" class="canvas-empty-action" data-empty-action="project">' +
+              '<span class="glyph">▦</span>Add project<span class="key">⌘O</span></button>') +
       "</div>";
     empty.addEventListener("click", function (event) {
       var button = event.target.closest("[data-empty-action]");
       if (!button) return;
-      if (!activeProject()) { openProjectPicker(); return; }
-      var action = button.dataset.emptyAction;
-      if (action === "term") createTerminalPane();
-      else if (action === "agent") openAgentPicker();
-      else openBlankBrowserTab();
+      if (button.dataset.emptyAction === "web" && activeProject()) openBlankBrowserTab();
+      else startNewSession();
     });
     terminalHost.appendChild(empty);
   }
@@ -10433,6 +10583,14 @@
   async function removeProject(id) {
     var project = findProject(id);
     if (!project || project.closing) return false;
+    if (state.workspaceRestorePending || state.workspaceNotRestored) {
+      // Removal stops the project's sessions, then has to record that.
+      setStatus(
+        project.name + " cannot be closed until the saved workspace is replaced or restored",
+        "error"
+      );
+      return false;
+    }
     function hasUnresolvedCovenLaunch() {
       return state.threads.some(function (thread) {
         return thread.projectId === id
@@ -10520,45 +10678,59 @@
     var openFileSnapshot = state.openFiles.map(function (file, index) {
       return file.projectId === id ? { file: file, index: index } : null;
     }).filter(Boolean);
-    var projectFilesPanes = [];
-    if (typeof filesPanes !== "undefined") {
-      filesPanes.forEach(function (filesPane, key) {
-        if (filesPane.projectId === id) {
-          projectFilesPanes.push({
-            key: key,
-            pane: filesPane,
-            activeFileId: filesPane.activeFileId,
-            previousFocusedSessionId: filesPane.previousFocusedSessionId,
-            hidden: filesPane.hidden,
-          });
-        }
-      });
+    // Snapshot only this project's panes. Other projects
+    // can continue changing while close and persistence are in flight.
+    function capturePaneState() {
+      var projectFilesPanes = [];
+      if (typeof filesPanes !== "undefined") {
+        filesPanes.forEach(function (filesPane, key) {
+          if (filesPane.projectId === id) {
+            projectFilesPanes.push({
+              key: key,
+              pane: filesPane,
+              activeFileId: filesPane.activeFileId,
+              previousFocusedSessionId: filesPane.previousFocusedSessionId,
+              hidden: filesPane.hidden,
+            });
+          }
+        });
+      }
+      var paneLayoutSnapshot = [];
+      if (typeof paneLayouts !== "undefined") {
+        paneLayouts.forEach(function (layout, key) {
+          if (key.indexOf(id + "\u0000") === 0) {
+            paneLayoutSnapshot.push([
+              key,
+              JSON.parse(JSON.stringify(layout)),
+            ]);
+          }
+        });
+      }
+      return { projectFilesPanes, paneLayoutSnapshot };
     }
-    var paneLayoutSnapshot = [];
-    if (typeof paneLayouts !== "undefined") {
-      paneLayouts.forEach(function (layout, key) {
-        if (key.indexOf(id + "\u0000") === 0) {
-          paneLayoutSnapshot.push([
-            key,
-            JSON.parse(JSON.stringify(layout)),
-          ]);
-        }
-      });
-    }
-    var focusSetSnapshot = [];
-    if (typeof focusSets !== "undefined") {
-      focusSets.forEach(function (set, index) {
-        if (set.threadIds.some(function (threadId) {
-          return originalThreadIds.has(threadId);
-        })) {
-          focusSetSnapshot.push({
-            index: index,
-            set: Object.assign({}, set, { threadIds: set.threadIds.slice() }),
-          });
-        }
-      });
-    }
+    var { projectFilesPanes, paneLayoutSnapshot } = capturePaneState();
     var transactionSelection = null;
+
+    function restorePaneState() {
+      if (typeof filesPanes !== "undefined") {
+        projectFilesPanes.forEach(function (entry) {
+          entry.pane.activeFileId = entry.activeFileId;
+          entry.pane.previousFocusedSessionId = entry.previousFocusedSessionId;
+          entry.pane.hidden = entry.hidden;
+          entry.pane.pane = null;
+          entry.pane.host = null;
+          filesPanes.set(entry.key, entry.pane);
+        });
+      }
+      if (typeof paneLayouts !== "undefined") {
+        Array.from(paneLayouts.keys()).forEach(function (key) {
+          if (key.indexOf(id + "\u0000") === 0) paneLayouts.delete(key);
+        });
+        paneLayoutSnapshot.forEach(function (entry) {
+          paneLayouts.set(entry[0], JSON.parse(JSON.stringify(entry[1])));
+        });
+      }
+    }
 
     function restoreProjectState() {
       if (state.projects.indexOf(project) === -1) {
@@ -10569,6 +10741,7 @@
         );
       }
       var restoredThreads = state.threads.slice();
+      var terminalsToRemount = [];
       threadSnapshot.forEach(function (entry) {
         if (restoredThreads.some(function (thread) {
           return thread.id === entry.thread.id;
@@ -10578,6 +10751,12 @@
         var thread = entry.thread;
         thread.closeStarted = false;
         thread.closing = false;
+        thread.startInFlight = false;
+        thread.exitDuringStart = false;
+        thread.stopRequested = false;
+        thread.replacingClient = true;
+        // An exit that arrived while Stop was waiting belongs to the stopped client.
+        thread.exitDuringClose = null;
         thread.persistentLive = false;
         thread.spawning = false;
         thread.status = thread.launch &&
@@ -10587,6 +10766,9 @@
           : "exited";
         thread.sidebarStatusKey = thread.status === "failed" ? "error" : "done";
         thread.finishedAt = Date.now();
+        if (thread.pane && thread.kind !== "web" && thread.kind !== "git") {
+          terminalsToRemount.push(thread);
+        }
         thread.term = null;
         thread.host = null;
         thread.pane = null;
@@ -10613,39 +10795,8 @@
         );
       });
       state.openFiles = restoredFiles;
-      if (typeof filesPanes !== "undefined") {
-        projectFilesPanes.forEach(function (entry) {
-          entry.pane.activeFileId = entry.activeFileId;
-          entry.pane.previousFocusedSessionId = entry.previousFocusedSessionId;
-          entry.pane.hidden = entry.hidden;
-          entry.pane.pane = null;
-          entry.pane.host = null;
-          filesPanes.set(entry.key, entry.pane);
-        });
-      }
-      if (typeof paneLayouts !== "undefined") {
-        Array.from(paneLayouts.keys()).forEach(function (key) {
-          if (key.indexOf(id + "\u0000") === 0) paneLayouts.delete(key);
-        });
-        paneLayoutSnapshot.forEach(function (entry) {
-          paneLayouts.set(entry[0], JSON.parse(JSON.stringify(entry[1])));
-        });
-      }
-      if (typeof focusSets !== "undefined") {
-        var restoredSetIds = new Set(focusSetSnapshot.map(function (entry) {
-          return entry.set.id;
-        }));
-        for (var setIndex = focusSets.length - 1; setIndex >= 0; setIndex -= 1) {
-          if (restoredSetIds.has(focusSets[setIndex].id)) focusSets.splice(setIndex, 1);
-        }
-        focusSetSnapshot.forEach(function (entry) {
-          focusSets.splice(
-            Math.max(0, Math.min(entry.index, focusSets.length)),
-            0,
-            entry.set
-          );
-        });
-      }
+      restorePaneState();
+      // Preserve a new selection made elsewhere during a failed removal.
       var selectionStillOwnedByRemoval = state.activeProjectId === id ||
         (transactionSelection &&
           state.activeProjectId === transactionSelection.projectId &&
@@ -10664,6 +10815,16 @@
       project.lastActiveThreadId = lastActiveThreadIdSnapshot;
       project.closing = false;
       if (project.root) closingNativeProjectRoots.delete(project.root);
+      // Exited sessions have no sidebar row. Restore their pane and Retry
+      // menu after the layout, without starting a new client or shell. A pane
+      // that cannot be mounted must not keep the save section from finishing.
+      terminalsToRemount.forEach(function (thread) {
+        try {
+          mountTerminal(thread);
+        } catch (mountError) {
+          console.warn("[project rollback] could not restore a terminal pane: " + String(mountError));
+        }
+      });
       renderPaneWorkspace({ preserveTerminalFocus: false });
       var restoredActiveFile = state.activeProjectId === id
         ? state.openFiles.find(function (file) {
@@ -11107,7 +11268,7 @@
     var project = activeProject();
     var layout = activePaneLayout();
     if (!project || !layout || !layout.root) return null;
-    var root = scopedPaneRoot(layout);
+    var root = layout.root;
     var workspaceRoot = activeWorkspaceRoot(project);
     var preferred = preferredId ? findThread(preferredId) : null;
     if (fileFocusThreadIsAvailable(
@@ -11178,16 +11339,6 @@
     }
     layout = layout || activePaneLayout();
     if (!layout || !layout.root) return;
-    if (layout.activeSetId) {
-      var activeSet = findFocusSet(layout.activeSetId);
-      var hasPassiveThread = activeSet && activeSet.threadIds.some(function (threadId) {
-        var thread = findThread(threadId);
-        return thread && !thread.hidden &&
-          thread.kind !== "coven-code" && thread.kind !== "coven-attach" &&
-          !!PsychePanes.findLeafByThreadId(layout.root, threadId);
-      });
-      if (!hasPassiveThread) layout.activeSetId = null;
-    }
     ["focusedLeafId", "maximizedLeafId"].forEach(function (key) {
       var leaf = layout[key] ? PsychePanes.findLeafById(layout.root, layout[key]) : null;
       var thread = leaf ? findThread(leaf.threadId) : null;
@@ -11306,6 +11457,7 @@
     markActiveSurface("terminal");
     refreshTabs();
     renderFileView();
+    syncFileTreeSelection();
     return true;
   }
 
@@ -11676,13 +11828,14 @@
   async function handleWindowCloseRequested(event) {
     if (destroyingWindow) return;
     event.preventDefault();
-    if (closeRequestInFlight || fileDecisionInFlight || fileNavigationInFlight) return;
+    if (state.workspaceReplacement || closeRequestInFlight || fileDecisionInFlight || fileNavigationInFlight) return;
     closeRequestInFlight = true;
     fileNavigationInFlight = true;
     try {
       if (!(await guardDirtyFiles(state.openFiles.slice()))) return;
+      if (state.workspaceReplacement) return;
       destroyingWindow = true;
-      await saveWorkspaceNow();
+      if (!state.workspaceNotRestored) await saveWorkspaceNow();
       await currentWindow.destroy();
     } catch (error) {
       destroyingWindow = false;
@@ -11837,38 +11990,32 @@
   function commandGroupFor(head) {
     if (head === "/preview" || head === "/browser" || head === "/browser-tab") return "Browser";
     if (head === "/open-project" || head === "/rename-project" || head === "/settings") return "Project";
-    if (head === "/skills" || head === "/reload-skills") return "Agent";
+    if (head === "/skills" || head === "/reload-skills" || head === "/agent-control") return "Agent";
     return "Psyche";
-  }
-
-  async function runNewThreadCommand() {
-    return ensureProjectCoven(activeProject());
   }
 
   async function runNewShellCommand() {
     return createTerminalPane();
   }
 
-  async function runNewPsycheCommand() {
-    if (!(await prepareDefaultThreadCreation())) return null;
-    return spawnPsycheThread();
+  // Running a command hands focus back to the composer, so a dialog opens just
+  // after that, or it would lose its focus straight away.
+  function runAgentControlCommand() {
+    setTimeout(function () {
+      var toggle = document.getElementById("agent-control-toggle");
+      if (toggle) toggle.click();
+    }, 0);
+  }
+
+  function runGpuDiagnosticsCommand() {
+    setTimeout(function () { setGpuDiagnosticsOpen(true); }, 0);
   }
 
   var commands = [
     {
-      cmd: "/new-thread",
-      desc: "Spawn a new Coven CLI thread",
-      run: runNewThreadCommand,
-    },
-    {
       cmd: "/new-shell",
-      desc: "Spawn a plain login shell",
+      desc: "Start a shell in the current project",
       run: runNewShellCommand,
-    },
-    {
-      cmd: "/new-psyche",
-      desc: "Spawn a thread running the psyche TUI",
-      run: runNewPsycheCommand,
     },
     {
       cmd: "/close",
@@ -11892,15 +12039,12 @@
     },
     {
       cmd: "/settings",
-      desc: "Show or set: projects 8, browser-tabs 6, bg-opacity 70, theme claude-orange, solid on",
+      desc: "Show or set: projects 8, browser-tabs 6",
       run: function (rest) {
         var parts = rest.split(/\s+/).filter(Boolean);
         function summary() {
           return "projects " + settings.maxProjects + "/" + HARD_MAX_PROJECTS +
-            ", browser-tabs " + settings.maxBrowserTabsPerProject + "/" + HARD_MAX_BROWSER_TABS_PER_PROJECT +
-            ", bg-opacity " + Math.round(settings.bgOpacity * 100) + "%" +
-            ", theme " + settings.theme +
-            ", solid " + (settings.solidBg ? "on" : "off");
+            ", browser-tabs " + settings.maxBrowserTabsPerProject + "/" + HARD_MAX_BROWSER_TABS_PER_PROJECT;
         }
         if (parts.length === 0) {
           writeToActive("\r\n\x1b[36m[settings]\x1b[0m " + summary() + "\r\n");
@@ -11910,21 +12054,8 @@
           settings.maxProjects = clampInt(parts[1], settings.maxProjects, 1, HARD_MAX_PROJECTS);
         } else if (parts.length >= 2 && parts[0] === "browser-tabs") {
           settings.maxBrowserTabsPerProject = clampInt(parts[1], settings.maxBrowserTabsPerProject, 1, HARD_MAX_BROWSER_TABS_PER_PROJECT);
-        } else if (parts.length >= 2 && parts[0] === "bg-opacity") {
-          // Accept both 0-1 and a 0-100 percentage, since both read naturally.
-          var raw = parseFloat(parts[1]);
-          if (Number.isFinite(raw) && raw > 1) raw = raw / 100;
-          applyBgOpacity(raw);
-        } else if (parts.length >= 2 && parts[0] === "theme") {
-          if (THEMES.indexOf(parts[1]) === -1) {
-            writeToActive("\r\n\x1b[33m[/settings]\x1b[0m themes: " + THEMES.join(", ") + "\r\n");
-            return;
-          }
-          applyTheme(parts[1]);
-        } else if (parts.length >= 2 && parts[0] === "solid") {
-          applySolidBg(parts[1] === "on" || parts[1] === "true" || parts[1] === "1");
         } else {
-          writeToActive("\r\n\x1b[33m[/settings]\x1b[0m try /settings projects 8, browser-tabs 6, bg-opacity 70, theme claude-orange, or solid on\r\n");
+          writeToActive("\r\n\x1b[33m[/settings]\x1b[0m try /settings projects 8 or browser-tabs 6\r\n");
           return;
         }
         saveSettings();
@@ -11954,8 +12085,8 @@
     },
     {
       cmd: "/open-project",
-      desc: "Open a project folder via the native picker",
-      run: function () { openProjectPicker(); },
+      desc: "Add a project from GitHub or a folder: /open-project org/repo",
+      run: function (rest) { openAddProject(rest); },
     },
     {
       cmd: "/rename",
@@ -11988,6 +12119,17 @@
           refreshSidebar();
         }
       },
+    },
+    {
+      cmd: "/agent-control",
+      desc: "Review agent requests, approvals and active leases",
+      run: runAgentControlCommand,
+    },
+    {
+      cmd: "/gpu-diagnostics",
+      desc: "Show GPU and rendering diagnostics (development builds)",
+      available: function () { return !!gpuDiagnosticsReport && gpuDiagnosticsReport.debugBuild === true; },
+      run: runGpuDiagnosticsCommand,
     },
     {
       cmd: "/skills",
@@ -12033,20 +12175,26 @@
     if (state.env && state.env.acceptance_profile) return;
     var project = activeProject();
     var workspaceRoot = activeWorkspaceRoot(project);
+    var request = ++agentSkillsRequest;
     invoke("agent_skills", {
       harness: "claude",
       projectRoot: workspaceRoot || null,
       project_root: workspaceRoot || null,
     }).then(function (skills) {
-      state.agentSkills = Array.isArray(skills) ? skills : [];
+      var found = Array.isArray(skills) ? skills : [];
+      // A reply that a newer scan overtook still answers its reload request,
+      // but does not replace the newer project's suggestions.
+      var current = request === agentSkillsRequest;
+      if (current) state.agentSkills = found;
       if (verbose) {
         writeToActive(
           "\r\n\x1b[36m[reload-skills]\x1b[0m discovered " +
-          state.agentSkills.length + " entries.\r\n"
+          found.length + " entries" + (current ? "" : " in " + (workspaceRoot || "your home folder")) +
+          ".\r\n"
         );
       }
       // Re-render the palette in place if it's currently open.
-      if (paletteVisible) openPalette();
+      if (current && paletteVisible) openPalette();
     }).catch(function (err) {
       if (verbose) {
         writeToActive("\r\n\x1b[31m[reload-skills]\x1b[0m " + err + "\r\n");
@@ -12113,7 +12261,9 @@
     var space = trimmed.indexOf(" ");
     var head = space === -1 ? trimmed : trimmed.slice(0, space);
     var rest = space === -1 ? "" : trimmed.slice(space + 1).trim();
-    var match = commands.find(function (c) { return c.cmd === head; });
+    var match = commands.find(function (c) {
+      return c.cmd === head && (!c.available || c.available());
+    });
     if (match) {
       try {
         var commandResult = match.run(rest);
@@ -12176,7 +12326,7 @@
     }
   }
 
-  // The composer row stays collapsed until it is summoned with ⌘K (or any
+  // The composer row stays collapsed until it is summoned with ⌘⇧K (or any
   // path that focuses the input, such as ⌘F or the "/" palette). Collapsing
   // keeps the input in layout at zero height rather than display:none, so a
   // programmatic focus() still lands and the focusin below reveals the row.
@@ -12336,7 +12486,9 @@
   var sessionSearchActivationGeneration = 0;
 
   function builtinPaletteEntries() {
-    return commands.map(function (c) {
+    return commands.filter(function (c) {
+      return !c.available || c.available();
+    }).map(function (c) {
       return { cmd: c.cmd, desc: c.desc, badge: "psyche", kind: "builtin", group: commandGroupFor(c.cmd), hint: "Tab" };
     });
   }
@@ -12513,25 +12665,10 @@
       if (!project) return false;
       thread = resolveLocalThread();
       if (!thread) return false;
-      var previousPresentation = snapshotSetScopePresentation(thread);
-      var scopeChanged = applySetScopeForThread(thread);
-      var appliedPresentation = scopeChanged
-        ? snapshotSetScopePresentation(thread)
-        : null;
-      function restorePreviousPresentation() {
-        if (!scopeChanged) return;
-        restoreSetScopePresentation(previousPresentation, appliedPresentation);
-      }
       var focused = await focusThread(thread.id, { focusTerminal: false });
-      if (!focused) {
-        restorePreviousPresentation();
-        return false;
-      }
+      if (!focused) return false;
       thread = resolveLocalThread();
-      if (!thread || state.activeThreadId !== thread.id) {
-        restorePreviousPresentation();
-        return false;
-      }
+      if (!thread || state.activeThreadId !== thread.id) return false;
       settings.selectedSessionKey = pick.selectionKey;
       saveSettings();
       return true;
@@ -12725,10 +12862,10 @@
     return projectId + "__" + tabId;
   }
   function browserTabLifecycle(tab) {
-    if (!tab) return { closing: false, generation: 0, invalidationGeneration: 0, navigationTail: null, operationGeneration: 0, pendingOperation: null, activationOperation: null, cleanupGeneration: 0, cleanupOperation: null, replacementOperation: null, authorityTransition: false, quarantinedControlGeneration: 0, confirmedAbsentControlGeneration: 0, automationTail: null, automationSource: null, nativeLabel: null, pendingGeneration: 0, pendingUrl: null, pendingNavigationToken: null, pendingTitle: null, pendingTitleUrl: null, pendingTitleGeneration: 0, pendingTitleNavigationToken: null, liveGeneration: 0, liveUrl: null, liveNavigationToken: null, eventUrl: null, viewLive: false, navigationSnapshot: null };
+    if (!tab) return { closing: false, generation: 0, invalidationGeneration: 0, navigationTail: null, operationGeneration: 0, pendingOperation: null, activationOperation: null, cleanupGeneration: 0, cleanupOperation: null, replacementOperation: null, authorityTransition: false, quarantinedControlGeneration: 0, confirmedAbsentControlGeneration: 0, automationTail: null, automationSource: null, nativeLabel: null, pendingGeneration: 0, pendingUrl: null, pendingNavigationToken: null, pendingTitle: null, pendingTitleUrl: null, pendingTitleGeneration: 0, pendingTitleNavigationToken: null, liveGeneration: 0, liveUrl: null, liveNavigationToken: null, eventUrl: null, viewLive: false, documentLoading: false, documentStartedAt: 0, navigationSnapshot: null };
     var lifecycle = browserTabLifecycleStates.get(tab);
     if (!lifecycle) {
-      lifecycle = { closing: false, generation: 0, invalidationGeneration: 0, navigationTail: null, operationGeneration: 0, pendingOperation: null, activationOperation: null, cleanupGeneration: 0, cleanupOperation: null, replacementOperation: null, authorityTransition: false, quarantinedControlGeneration: 0, confirmedAbsentControlGeneration: 0, automationTail: null, automationSource: null, nativeLabel: null, pendingGeneration: 0, pendingUrl: null, pendingNavigationToken: null, pendingTitle: null, pendingTitleUrl: null, pendingTitleGeneration: 0, pendingTitleNavigationToken: null, liveGeneration: 0, liveUrl: null, liveNavigationToken: null, eventUrl: null, viewLive: tab.created === true, navigationSnapshot: null };
+      lifecycle = { closing: false, generation: 0, invalidationGeneration: 0, navigationTail: null, operationGeneration: 0, pendingOperation: null, activationOperation: null, cleanupGeneration: 0, cleanupOperation: null, replacementOperation: null, authorityTransition: false, quarantinedControlGeneration: 0, confirmedAbsentControlGeneration: 0, automationTail: null, automationSource: null, nativeLabel: null, pendingGeneration: 0, pendingUrl: null, pendingNavigationToken: null, pendingTitle: null, pendingTitleUrl: null, pendingTitleGeneration: 0, pendingTitleNavigationToken: null, liveGeneration: 0, liveUrl: null, liveNavigationToken: null, eventUrl: null, viewLive: tab.created === true, documentLoading: false, documentStartedAt: 0, navigationSnapshot: null };
       browserTabLifecycleStates.set(tab, lifecycle);
     }
     return lifecycle;
@@ -13081,7 +13218,21 @@
         }
         return true;
       });
+    }, function (error) {
+      // The app never connected to this project's control service, so nothing
+      // about the tab was published there for an agent to hold.
+      if (lifecycle.controlGeneration || lifecycle.quarantinedControlGeneration) throw error;
+      lifecycle.confirmedAbsentControlGeneration = generation;
+      return true;
     });
+  }
+  function browserDocumentAuthorityLost(error) {
+    // The native side refuses a document whose authority it has retired: the page
+    // moved on, or its view has no document. Nothing in it can be automated then,
+    // so there is nothing left to invalidate.
+    return /^browser document authority (is unavailable|was replaced)/.test(
+      String(error && error.message || error || "")
+    );
   }
   function invalidateBrowserAutomation(pair) {
     if (!pair) return Promise.resolve(false);
@@ -13090,7 +13241,7 @@
     return invoke("browser_eval", {
       label: browserLabelForTab(pair.project, pair.tab),
       script: "window.__PSYCHE_AUTOMATION__ && window.__PSYCHE_AUTOMATION__.invalidate();",
-    }).then(function () { return true; }, function () { return false; });
+    }).then(function () { return true; }, function (error) { return browserDocumentAuthorityLost(error); });
   }
   async function quarantineBrowserAutomation(pair, destroyChild) {
     if (!pair) return false;
@@ -13628,81 +13779,12 @@
     }
     return null;
   }
-  function browserUrlsMatch(left, right) {
-    if (!left || !right) return left === right;
-    try { return new URL(String(left)).href === new URL(String(right)).href; }
-    catch (_) { return String(left) === String(right); }
-  }
-  function browserUrlsShareOrigin(left, right) {
-    if (!left || !right) return false;
-    try {
-      var leftUrl = new URL(String(left));
-      var rightUrl = new URL(String(right));
-      return leftUrl.origin !== "null" && leftUrl.origin === rightUrl.origin;
-    } catch (_) {
-      return false;
-    }
-  }
-  function recordBrowserHistoryUrl(tab, url, previousUrl) {
-    if (!tab || !url) return;
-    var history = Array.isArray(tab.history)
-      ? tab.history.filter(Boolean).map(function (entry) { return String(entry); })
-      : [];
-    var currentIndex = Number.isInteger(tab.historyIndex)
-      ? tab.historyIndex
-      : history.length - 1;
-    currentIndex = Math.max(-1, Math.min(currentIndex, history.length - 1));
-    var fallbackCurrentUrl = previousUrl ? String(previousUrl) : null;
-    if (fallbackCurrentUrl) {
-      var matchingIndex = -1;
-      var backwardStart = Math.min(currentIndex, history.length - 1);
-      for (var i = backwardStart; i >= 0; i--) {
-        if (browserUrlsMatch(history[i], fallbackCurrentUrl)) {
-          matchingIndex = i;
-          break;
-        }
-      }
-      if (matchingIndex === -1) {
-        for (var j = history.length - 1; j > backwardStart; j--) {
-          if (browserUrlsMatch(history[j], fallbackCurrentUrl)) {
-            matchingIndex = j;
-            break;
-          }
-        }
-      }
-      if (matchingIndex >= 0) currentIndex = matchingIndex;
-    }
-    history = history.slice(0, currentIndex + 1);
-    var currentUrl = currentIndex >= 0 ? history[currentIndex] : null;
-    if (fallbackCurrentUrl &&
-        (!currentUrl || !browserUrlsMatch(currentUrl, fallbackCurrentUrl))) {
-      history.push(fallbackCurrentUrl);
-      currentIndex = history.length - 1;
-      currentUrl = history[currentIndex];
-    }
-    if (currentUrl && browserUrlsMatch(currentUrl, url)) {
-      tab.history = history;
-      tab.historyIndex = currentIndex;
-      return;
-    }
-    history.push(String(url));
-    tab.history = history;
-    tab.historyIndex = history.length - 1;
-  }
-  function normaliseBrowserEventTitle(title) {
-    if (title == null) return "";
-    var trimmed = String(title).trim();
-    return trimmed ? trimmed.slice(0, 512) : "";
-  }
-  function browserNativeUrl(value) {
-    if (typeof value !== "string" || !value) return null;
-    try {
-      var parsed = new URL(value);
-      if (parsed.protocol === "http:" || parsed.protocol === "https:" ||
-          parsed.href === "about:blank") return parsed.href;
-    } catch (_) {}
-    return null;
-  }
+  var {
+    browserUrlsMatch, browserUrlsShareOrigin, recordBrowserHistoryUrl,
+    normaliseBrowserEventTitle, browserNativeUrl,
+    queueBrowserNavigation,
+  } = window.PsychePanes?.browserNavigation || {};
+
   function browserNativeEventContext(nativeLabel, url, navigationToken) {
     var pair = browserTabForNativeLabel(nativeLabel);
     if (!pair || findProject(pair.project.id) !== pair.project) return null;
@@ -13741,93 +13823,133 @@
         (lifecycle.eventUrl && browserUrlsMatch(nativeUrl, lifecycle.eventUrl))) return null;
     return { pair: pair, url: nativeUrl };
   }
+  // A page that sends the browser on within this long of arriving is a redirect,
+  // and Back skips it. A person has to read a page before following a link.
+  var BROWSER_REDIRECT_MS = 1000;
+  // A page that keeps moving, a redirect loop say, is claimed this many times
+  // in a row at most; the next load event claims it again.
+  var BROWSER_ADOPT_ATTEMPTS = 8;
+  // The page in a tab moved to another document by itself: a link was followed,
+  // a form sent, or the page redirected. The view already shows the new document
+  // and stays as it is. What changes is the authority held for it, in this order:
+  // agents lose what they had for the previous document, the new one gets its
+  // own, and only then is that published to them. If revoking can't be
+  // confirmed, the page still works for the person, and no agent gets it.
   async function rotateBrowserAuthorityForNativeReplacement(pair, reportedUrl) {
     if (!pair) return false;
     var lifecycle = browserTabLifecycle(pair.tab);
-    if (lifecycle.replacementOperation) return lifecycle.replacementOperation.promise;
+    if (lifecycle.replacementOperation) {
+      lifecycle.replacementOperation.again = true;
+      return lifecycle.replacementOperation.promise;
+    }
     var reportedNativeUrl = browserNativeUrl(reportedUrl);
     if (!reportedNativeUrl || !lifecycle.nativeLabel || !lifecycle.liveGeneration ||
         lifecycle.pendingGeneration || !lifecycle.liveUrl) return false;
-    var previousGeneration =
+    var previousGeneration = lifecycle.quarantinedControlGeneration ||
       lifecycle.controlGeneration || lifecycle.liveGeneration;
-    if (!previousGeneration) return false;
-    var operation = { url: reportedNativeUrl, promise: null };
+    var previousUrl = lifecycle.liveUrl;
+    var redirected = lifecycle.documentLoading &&
+      Date.now() - lifecycle.documentStartedAt < BROWSER_REDIRECT_MS;
+    var nativeLabel = lifecycle.nativeLabel;
+    var operation = { again: false, promise: null };
+    var isCurrent = function () {
+      return lifecycle.replacementOperation === operation &&
+        !lifecycle.pendingGeneration && lifecycle.nativeLabel === nativeLabel &&
+        !browserTabIsClosing(pair.tab) && pair.browser.tabs.indexOf(pair.tab) !== -1;
+    };
     lifecycle.replacementOperation = operation;
+    pair.tab.url = reportedNativeUrl;
+    pair.tab.loading = true;
+    renderBrowserTabs();
+    syncUrlInput();
     operation.promise = Promise.resolve().then(async function () {
-      var replacementUrl = null;
-      var quarantineError = null;
-      try {
-        replacementUrl = browserNativeUrl(await invoke("browser_current_url", {
-          label: browserLabelForTab(pair.project, pair.tab),
-        }));
-        if (!replacementUrl) {
-          quarantineError = new Error("native browser URL could not be confirmed");
-        }
-      } catch (error) {
-        quarantineError = error;
-      }
       browserAutomationSnapshotRefs.forEach(function (entry, id) {
-        if (entry && entry.tabId === pair.tab.id &&
-            entry.generation === previousGeneration) {
-          browserAutomationSnapshotRefs.delete(id);
-        }
+        if (entry && entry.tabId === pair.tab.id) browserAutomationSnapshotRefs.delete(id);
       });
-      var removalConfirmed = false;
+      var revoked = false;
+      var revokeError = null;
       try {
-        var removed = await removeBrowserControlResource(pair, previousGeneration);
-        removalConfirmed = removed === true;
-        if (!removed && !quarantineError) {
-          quarantineError = new Error("browser control resource removal was not confirmed");
-        }
+        revoked = await removeBrowserControlResource(pair, previousGeneration) === true;
       } catch (error) {
-        if (!quarantineError) quarantineError = error;
+        revokeError = error;
       }
-      try {
-        await invoke("browser_destroy", {
-          label: browserLabelForTab(pair.project, pair.tab),
-        });
-      } catch (error) {
-        if (!quarantineError) quarantineError = error;
-        try {
-          await invoke("browser_hide", {
-            label: browserLabelForTab(pair.project, pair.tab),
-          });
-        } catch (_) {}
-      }
-      invalidateBrowserNavigation(pair.tab);
+      if (!isCurrent()) return false;
       lifecycle.controlGeneration = 0;
-      lifecycle.quarantinedControlGeneration =
-        removalConfirmed ? 0 : previousGeneration;
-      lifecycle.liveGeneration = 0;
-      lifecycle.liveUrl = null;
-      lifecycle.liveNavigationToken = null;
-      lifecycle.nativeLabel = null;
-      lifecycle.automationSource = null;
-      lifecycle.eventUrl = null;
-      lifecycle.viewLive = false;
-      pair.tab.created = false;
-      pair.tab.loading = false;
-      pair.tab.url = replacementUrl || reportedNativeUrl;
-      pair.tab.title = tabTitle(pair.tab.url);
+      lifecycle.quarantinedControlGeneration = revoked ? 0 : previousGeneration;
+      // The page may move on again, or finish loading, while it is being claimed.
+      var generation = 0;
+      var navigationToken = null;
+      var adopted = null;
+      var attempts = 0;
+      do {
+        attempts += 1;
+        operation.again = false;
+        generation = beginBrowserNavigation(pair.tab);
+        navigationToken = generation + ":" + (globalThis.crypto && globalThis.crypto.randomUUID ? globalThis.crypto.randomUUID() : Date.now() + ":" + Math.random());
+        try {
+          adopted = await invoke("browser_adopt_document", {
+            label: browserLabelForTab(pair.project, pair.tab),
+            generation: generation,
+            navigationToken: navigationToken,
+          });
+        } catch (_) {
+          // Without an authority the native side refuses every agent action on
+          // the page, so it is shown but not published. It is claimed again
+          // when it finishes loading.
+          adopted = null;
+        }
+        if (!isCurrent()) return false;
+      } while (operation.again && attempts < BROWSER_ADOPT_ATTEMPTS);
+      var url = adopted && browserNativeUrl(adopted.url) || reportedNativeUrl;
+      lifecycle.liveGeneration = generation;
+      lifecycle.liveUrl = url;
+      lifecycle.liveNavigationToken = navigationToken;
+      lifecycle.eventUrl = url;
+      lifecycle.viewLive = true;
+      lifecycle.documentLoading = !!(adopted && adopted.loading);
+      lifecycle.documentStartedAt = Date.now();
+      pair.tab.created = true;
+      pair.tab.loading = lifecycle.documentLoading;
+      if (redirected && pair.tab.historyIndex >= 0) {
+        pair.tab.history = pair.tab.history.slice(0, pair.tab.historyIndex).concat(url);
+      } else {
+        recordBrowserHistoryUrl(pair.tab, url, previousUrl);
+      }
+      pair.tab.url = url;
+      if (!browserUrlsMatch(url, previousUrl)) pair.tab.title = tabTitle(url);
+      lifecycle.replacementOperation = null;
       renderBrowserTabs();
       syncUrlInput();
       saveWorkspaceSoon();
-      lifecycle.replacementOperation = null;
-      if (quarantineError) {
+      if (!revoked) {
         setStatus(
-          "browser document replacement quarantined: " +
-            boundedBrowserError(quarantineError),
-          "error"
+          "Agents can't use this page: " + boundedBrowserError(revokeError ||
+            new Error("browser control resource removal was not confirmed")),
+          "warn"
         );
-        return false;
+      } else if (adopted) {
+        var publish = lifecycle.documentLoading
+          ? publishBrowserControlResource
+          : installBrowserAutomationForPair;
+        Promise.resolve(publish(pair)).catch(function () {});
       }
-      return navigateBrowser(replacementUrl, { tabId: pair.tab.id });
+      return true;
     }).finally(function () {
       if (lifecycle.replacementOperation === operation) {
         lifecycle.replacementOperation = null;
       }
     });
     return operation.promise;
+  }
+  // A page can change again between finishing and being claimed, which leaves the
+  // document in the view without an authority. It is claimed afresh.
+  function reclaimBrowserDocument(pair, url, error) {
+    if (!browserDocumentAuthorityLost(error)) return;
+    rotateBrowserAuthorityForNativeReplacement(pair, url).catch(function () {});
+  }
+  function browserReplacementInProgress(nativeLabel) {
+    var pair = browserTabForNativeLabel(nativeLabel);
+    return pair ? browserTabLifecycle(pair.tab).replacementOperation : null;
   }
   function markBrowserTabLoaded(nativeLabel, url, title, navigationToken) {
     var pair = browserNativeEventContext(nativeLabel, url, navigationToken);
@@ -13848,9 +13970,11 @@
       pair.tab.created = true;
     }
     pair.tab.loading = false;
+    lifecycle.documentLoading = false;
+    var moved = !browserUrlsMatch(url || pair.tab.url, pair.tab.url);
     if (url) pair.tab.url = url;
     if (title && String(title).trim()) pair.tab.title = String(title).trim();
-    else pair.tab.title = tabTitle(pair.tab.url);
+    else if (moved || !pair.tab.title) pair.tab.title = tabTitle(pair.tab.url);
     if (pair.project.id === state.activeProjectId &&
         activeWorkspaceRoot(pair.project) === pair.worktreePath) {
       renderBrowserTabs(); syncUrlInput();
@@ -13860,6 +13984,11 @@
   }
   function handleBrowserPageLoad(event) {
     var payload = event.payload || {};
+    var replacing = browserReplacementInProgress(payload.label);
+    if (replacing) {
+      replacing.again = true;
+      return replacing.promise;
+    }
     var replacement = browserNativeDocumentReplacementContext(
       payload.label,
       payload.url,
@@ -13881,7 +14010,9 @@
     } else if (payload.phase === "finished") {
       var loaded = markBrowserTabLoaded(payload.label, payload.url, "", payload.navigationToken);
       if (loaded && typeof installBrowserAutomationForPair === "function") {
-        installBrowserAutomationForPair(pair).catch(function () {});
+        installBrowserAutomationForPair(pair).catch(function (error) {
+          reclaimBrowserDocument(pair, payload.url, error);
+        });
       }
       if (loaded && typeof publishBrowserControlResource === "function") {
         publishBrowserControlResource(pair).catch(function () {});
@@ -14082,6 +14213,80 @@
     }
     return adopted;
   }
+  // A link with target="_blank", or window.open. The page gets no window of its
+  // own: the address opens as a tab beside the page that asked. A page can open
+  // a few in a row, but can't fill the pane with them.
+  var BROWSER_NEW_WINDOW_LIMIT = 6;
+  var BROWSER_NEW_WINDOW_PERIOD_MS = 10000;
+  var browserNewWindowTimes = [];
+  function browserNewWindowAllowed(now) {
+    browserNewWindowTimes = browserNewWindowTimes.filter(function (time) {
+      return now - time < BROWSER_NEW_WINDOW_PERIOD_MS;
+    });
+    if (browserNewWindowTimes.length >= BROWSER_NEW_WINDOW_LIMIT) return false;
+    browserNewWindowTimes.push(now);
+    return true;
+  }
+  async function handleBrowserNewWindow(event) {
+    var payload = event && event.payload || {};
+    var url = browserNativeUrl(payload.url);
+    var pair = browserTabForNativeLabel(payload.label);
+    if (!url || url === "about:blank" || !pair || browserTabIsClosing(pair.tab)) return false;
+    var pane = findBrowserPane(pair.project.id, pair.worktreePath);
+    if (!pane || browserPaneIsClosing(pane)) return false;
+    if (!browserNewWindowAllowed(Date.now())) {
+      setStatus("This page is opening too many tabs", "warn");
+      return false;
+    }
+    // A page in the background opens its tab there, to load when it's chosen.
+    var onScreen = browserProjectContextIsCurrent(
+      pair.project, pair.project.id, pair.worktreePath
+    ) && pair.browser.activeTabId === pair.tab.id;
+    var tab = createBrowserTab(pair.project, url, onScreen, pair.worktreePath);
+    if (!tab) {
+      // Tabs are full: the page that asked opens it itself.
+      return onScreen && navigateBrowser(url, { tabId: pair.tab.id });
+    }
+    var tabs = pair.browser.tabs;
+    tabs.splice(tabs.indexOf(tab), 1);
+    tabs.splice(tabs.indexOf(pair.tab) + 1, 0, tab);
+    if (!onScreen) {
+      renderBrowserTabs();
+      return true;
+    }
+    return activateBrowserTab(pair.project, tab.id);
+  }
+  // The view started or stopped fetching a page. A followed link shows here
+  // before its page arrives, and a link that failed ends here.
+  function handleBrowserActivity(event) {
+    var payload = event && event.payload || {};
+    if (typeof payload.loading !== "boolean") return false;
+    var pair = browserTabForNativeLabel(payload.label);
+    if (!pair || browserTabIsClosing(pair.tab)) return false;
+    var lifecycle = browserTabLifecycle(pair.tab);
+    // A navigation the app is making, or a page it is claiming, reports its own.
+    if (!lifecycle.viewLive || lifecycle.pendingGeneration ||
+        lifecycle.replacementOperation) return false;
+    if (pair.tab.loading !== payload.loading) {
+      pair.tab.loading = payload.loading;
+      renderBrowserTabs();
+    }
+    return true;
+  }
+  function handleBrowserLoadFailed(event) {
+    var payload = event && event.payload || {};
+    var pair = browserTabForNativeLabel(payload.label);
+    if (!pair || typeof payload.message !== "string" || !payload.message) return false;
+    if (browserProjectContextIsCurrent(pair.project, pair.project.id, pair.worktreePath)) {
+      setStatus(boundedBrowserError(payload.message), "warn");
+    }
+    return true;
+  }
+  listen("browser:new-window", function (event) {
+    handleBrowserNewWindow(event).catch(function () {});
+  }).catch(function () {});
+  listen("browser:activity", handleBrowserActivity).catch(function () {});
+  listen("browser:load-failed", handleBrowserLoadFailed).catch(function () {});
   listen("browser:page-load", handleBrowserPageLoad).catch(function () {});
   listen("browser:route", handleBrowserRoute).catch(function () {});
   listen("browser:title", handleBrowserTitle).catch(function () {});
@@ -14096,6 +14301,7 @@
     return project.browsersByWorktree[root];
   }
   function makeBrowserTabId() { return "bt" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 7); }
+  var BROWSER_HOME_URL = "https://opencoven.ai/";
   var DICE_BROWSER_URL = "https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=RDdQw4w9WgXcQ&start_radio=1&pp=ygUJcmljayByb2xsoAcB0gcJCckLAYcqIYzv";
   function tabTitle(url) {
     if (!url || url === "about:blank") return "New tab";
@@ -14252,6 +14458,29 @@
       }
     }
   }
+  // The tab a browser opens on. One that hasn't been anywhere yet, with no tabs
+  // or only blank ones, starts on the home page; otherwise its own tab returns.
+  // The caller loads it with restoreDormantBrowserTab.
+  function browserStartTab(project, worktreePath) {
+    var browser = ensureBrowserModel(project, worktreePath);
+    if (!browser) return null;
+    if (!browser.tabs.length) {
+      return createBrowserTab(project, BROWSER_HOME_URL, true, worktreePath);
+    }
+    var tab = browser.tabs.find(function (t) { return t.id === browser.activeTabId; }) ||
+      browser.tabs[0];
+    var unused = browser.tabs.every(function (t) {
+      return !t.created && (!t.url || t.url === "about:blank") &&
+        !(t.history && t.history.length);
+    });
+    if (unused) {
+      tab.url = BROWSER_HOME_URL;
+      tab.title = tabTitle(BROWSER_HOME_URL);
+      tab.history = [BROWSER_HOME_URL];
+      tab.historyIndex = 0;
+    }
+    return tab;
+  }
   async function openBlankBrowserTab(options) {
     options = options || {};
     var project = activeProject();
@@ -14264,14 +14493,15 @@
     markActiveSurface("browser");
     var browser = ensureBrowserModel(project, worktreePath);
     var tab = null;
-    if (options.requireNew || existing || !browser.tabs.length) {
+    if (options.requireNew || (existing && browser.tabs.length)) {
       tab = createBrowserTab(project, "about:blank", true);
     } else {
+      tab = browserStartTab(project, worktreePath);
       renderBrowserTabs();
     }
     syncProjectBrowser();
-    if (!options.requireNew && !tab) {
-      var activeTab = currentBrowserTab(project);
+    if (!options.requireNew) {
+      var activeTab = tab || currentBrowserTab(project);
       if (activeTab && !activeTab.created) await restoreDormantBrowserTab(project, activeTab);
     }
     if (browserPaneIsClosing(pane)) return null;
@@ -14283,14 +14513,8 @@
     if (!tab) return;
     await navigateBrowser(DICE_BROWSER_URL, { tabId: tab.id });
   }
-  listen("browser:shortcut-new-tab", function () {
-    openBlankBrowserTab();
-  }).catch(function () {});
   listen("browser:shortcut-terminal-pane", function () {
     createTerminalPane();
-  }).catch(function () {});
-  listen("browser:shortcut-agent-pane", function () {
-    openAgentPicker();
   }).catch(function () {});
   listen("browser:shortcut-composer", function () {
     commandInput.focus();
@@ -14327,10 +14551,16 @@
     if (reload) { reload.disabled = !(tab && tab.created); reload.classList.toggle("loading", !!(tab && tab.loading)); }
     if (external) external.disabled = !(tab && tab.url && tab.url !== "about:blank");
   }
+  // The tab whose address is being typed. A page that finishes loading behind it
+  // must not replace the text; switching tabs still does.
+  var urlDraftTabId = null;
   function syncUrlInput() {
     var tab = currentBrowserTab();
-    if (urlInput) urlInput.value = tab && tab.url !== "about:blank" ? tab.url : "";
-    if (previewEmpty) previewEmpty.hidden = !!(tab && tab.created);
+    var typing = !!tab && tab.id === urlDraftTabId;
+    if (urlInput && !typing) {
+      urlInput.value = tab && tab.url !== "about:blank" ? tab.url : "";
+    }
+    if (previewEmpty) previewEmpty.hidden = !!(tab && (tab.created || tab.loading));
     if (preview) preview.classList.toggle("loading", !!(tab && tab.loading));
     updateBrowserControls();
   }
@@ -14338,18 +14568,29 @@
     if (helpOverlayEl && !helpOverlayEl.hidden) return null;
     var supportDialog = document.getElementById("support-bundle-dialog");
     if (supportDialog && !supportDialog.hidden) return null;
+    var addProjectDialog = document.getElementById("add-project-dialog");
+    if (addProjectDialog && addProjectDialog.open) return null;
     var project = activeProject();
     var pane = project && findBrowserPane(project.id, activeWorkspaceRoot(project));
     if (!pane || pane.hidden || !pane.pane || !pane.pane.isConnected ||
         !preview.isConnected || browserSurface.parentElement !== pane.browserBody) return null;
     var rect = preview.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return null;
+    if (projectMenuCovers(rect)) return null;
     return { x: rect.left, y: rect.top, w: rect.width, h: rect.height };
   }
   function syncProjectBrowser() { renderBrowserTabs(); scheduleBrowserBounds(); }
+  // A tab shows its view once a page is in it, and while its first page is on
+  // the way, so a slow page paints as it arrives.
+  function browserTabHasView(tab) {
+    if (!tab) return false;
+    if (tab.created) return true;
+    var lifecycle = browserTabLifecycle(tab);
+    return lifecycle.viewLive && lifecycle.pendingGeneration > 0;
+  }
   function syncBrowserBounds() {
     var project = activeProject(); var tab = currentBrowserTab(project); var label = browserLabelForTab(project, tab); var b = visibleBrowserBounds();
-    if (!b || !tab || !tab.created) { invoke("browser_hide_all_except", { label: null }).catch(function () {}); return; }
+    if (!b || !browserTabHasView(tab)) { invoke("browser_hide_all_except", { label: null }).catch(function () {}); return; }
     invoke("browser_hide_all_except", { label: label }).catch(function () {});
     invoke("browser_set_bounds", { label: label, x: b.x, y: b.y, w: b.w, h: b.h }).catch(function () {});
   }
@@ -14545,6 +14786,9 @@
     var lifecycle = browserTabLifecycle(tab);
     var invalidationGeneration = lifecycle.invalidationGeneration;
     var runNavigation = async function () {
+      // A page moving by itself hands over its authority before it is replaced.
+      var replacing = lifecycle.replacementOperation;
+      if (replacing) await Promise.resolve(replacing.promise).catch(function () {});
       if (lifecycle.invalidationGeneration !== invalidationGeneration ||
           !requestIsCurrent()) return false;
       var previousCreated = tab.created;
@@ -14567,7 +14811,7 @@
           setStatus("browser automation invalidation failed", "error");
           return false;
         }
-        removalGeneration =
+        removalGeneration = lifecycle.quarantinedControlGeneration ||
           lifecycle.controlGeneration || lifecycle.liveGeneration || lifecycle.pendingGeneration;
       }
       if (removalGeneration) {
@@ -14680,6 +14924,8 @@
         lifecycle.eventUrl = terminalUrl;
         lifecycle.navigationSnapshot = null;
         lifecycle.viewLive = true;
+        lifecycle.documentLoading = false;
+        lifecycle.documentStartedAt = Date.now();
         if (completedTitle) tab.title = completedTitle;
         else if (!browserUrlsMatch(terminalUrl, normalised)) tab.title = tabTitle(terminalUrl);
         if (context.fromHistory && typeof context.historyIndex === "number") {
@@ -14693,7 +14939,12 @@
         else scheduleBrowserBounds();
         var automationInstalled = await Promise.resolve(
           installBrowserAutomationForPair(navigationPair)
-        ).catch(function () { return false; });
+        ).catch(function (error) {
+          if (typeof reclaimBrowserDocument === "function") {
+            reclaimBrowserDocument(navigationPair, terminalUrl, error);
+          }
+          return false;
+        });
         if (!automationInstalled) {
           await Promise.resolve(publishBrowserControlResource(navigationPair)).catch(function () { return false; });
         }
@@ -14721,30 +14972,33 @@
         return false;
       }
     };
-    var operation = {
-      id: lifecycle.operationGeneration + 1,
-      promise: null,
-    };
-    lifecycle.operationGeneration = operation.id;
-    var navigation = lifecycle.navigationTail
-      ? lifecycle.navigationTail.then(runNavigation, runNavigation)
-      : runNavigation();
-    var navigationSettlement = navigation.then(function () {
-      if (lifecycle.pendingOperation === operation) lifecycle.pendingOperation = null;
-    }, function () {
-      if (lifecycle.pendingOperation === operation) lifecycle.pendingOperation = null;
-    });
-    operation.promise = navigationSettlement;
-    lifecycle.pendingOperation = operation;
-    lifecycle.navigationTail = navigationSettlement;
-    return navigation;
+    return queueBrowserNavigation(lifecycle, runNavigation);
   }
   function normaliseUrl(value) {
-    if (!value) return ""; var trimmed = String(value).trim(); if (!trimmed) return ""; if (trimmed === "about:blank") return trimmed;
-    if (trimmed.indexOf("://") === -1) { var local = /^(localhost|127\.0\.0\.1|0\.0\.0\.0|192\.168\.|10\.|::1)/i.test(trimmed); trimmed = (local ? "http://" : "https://") + trimmed; }
-    try { new URL(trimmed); return trimmed; } catch (_) { return ""; }
+    if (!value) return "";
+    var trimmed = String(value).trim();
+    if (!trimmed || trimmed === "about:blank") return trimmed;
+    if (trimmed.indexOf("://") === -1) {
+      var local = /^(localhost|127\.0\.0\.1|0\.0\.0\.0|192\.168\.|10\.|::1)/i.test(trimmed);
+      trimmed = (local ? "http://" : "https://") + trimmed;
+    }
+    try {
+      new URL(trimmed);
+      return trimmed;
+    } catch (_) {
+      return "";
+    }
   }
-  urlInput.addEventListener("keydown", function (e) { if (e.key === "Enter") navigateBrowser(urlInput.value); });
+  urlInput.addEventListener("input", function () {
+    var tab = currentBrowserTab();
+    urlDraftTabId = tab ? tab.id : null;
+  });
+  urlInput.addEventListener("blur", function () { urlDraftTabId = null; });
+  urlInput.addEventListener("keydown", function (e) {
+    if (e.key !== "Enter") return;
+    urlDraftTabId = null;
+    navigateBrowser(urlInput.value);
+  });
   document.getElementById("reload").addEventListener("click", function () {
     var project = activeProject(); var tab = currentBrowserTab(project); var pane = project && findBrowserPane(project.id, activeWorkspaceRoot(project));
     if (tab && tab.created && !browserTabIsClosing(tab) && !browserPaneIsClosing(pane)) {
@@ -14772,10 +15026,6 @@
   // 11. Keyboard shortcuts
   // ============================================================
 
-  async function prepareDefaultThreadCreation() {
-    return showTerminalView();
-  }
-
   async function createTerminalPane() {
     var project = activeProject();
     if (!project || !project.root) {
@@ -14799,16 +15049,37 @@
     return spawnShellThread(project);
   }
 
+  // New Session starts a shell in the project you're in. With nothing open there
+  // is nowhere to start it, so it asks for a project instead.
+  function startNewSession() {
+    return activeProject() ? createTerminalPane() : openAddProject();
+  }
+
+  // Nothing in the app works without a project, so a start with none opens
+  // Add a project. A workspace that did not restore is left as it is: its
+  // projects may still be on disk, and its notice says what to do.
+  function openAddProjectWhenEmpty() {
+    if (state.projects.length || state.workspaceNotRestored) return false;
+    openAddProject();
+    return true;
+  }
+
   function isTextEntryTarget(target) {
     var tag = String(target && target.tagName || "").toLowerCase();
     return tag === "input" || tag === "textarea" || tag === "select" ||
       Boolean(target && target.isContentEditable);
   }
 
+  // A terminal takes its typing through a hidden text area, but ⌘ combinations
+  // there are still the app's.
+  function isTerminalInput(target) {
+    return Boolean(target && target.classList &&
+      target.classList.contains("xterm-helper-textarea"));
+  }
+
   function gitPaneShortcutBlocked() {
     return Boolean(
       (dirtyFileDialogEl && dirtyFileDialogEl.open) ||
-      agentPickerOpen() ||
       (helpOverlayEl && !helpOverlayEl.hidden)
     );
   }
@@ -14816,7 +15087,8 @@
   function routeGitPaneShortcut(event) {
     if (!event.metaKey || event.ctrlKey || event.altKey || event.shiftKey ||
         String(event.key).toLowerCase() !== "g" ||
-        isTextEntryTarget(event.target) || gitPaneShortcutBlocked()) return false;
+        (isTextEntryTarget(event.target) && !isTerminalInput(event.target)) ||
+        gitPaneShortcutBlocked()) return false;
     event.preventDefault();
     openOrFocusGitPane().catch(function () {});
     return true;
@@ -14856,6 +15128,18 @@
     return false;
   }
 
+  // Clears the screen and scrollback of the terminal pane that holds focus.
+  // Returns false when focus is not inside a live terminal, so ⌘K stays inert
+  // everywhere else.
+  function clearFocusedTerminal() {
+    var thread = findThread(state.activeThreadId);
+    var active = document.activeElement;
+    if (!thread || !thread.term || typeof thread.term.clear !== "function") return false;
+    if (!thread.host || !active || !thread.host.contains(active)) return false;
+    thread.term.clear();
+    return true;
+  }
+
   async function routeGlobalShortcut(e) {
     if (e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
       if (e.code === "KeyT") {
@@ -14863,13 +15147,12 @@
         await runNewShellCommand();
         return;
       }
-      if (e.code === "KeyA") {
-        e.preventDefault();
-        await runNewThreadCommand();
-        return;
-      }
     }
-    if (routeAgentPickerModalKeydown(e)) return;
+    // In a terminal, a Control combination is the shell's: ⌃W deletes a word,
+    // ⌃B and ⌃F move the cursor, ⌃[ is Escape. Only ⌃T above and ⌃1–9 below
+    // are the app's there. ⌘ combinations stay the app's everywhere.
+    if (e.ctrlKey && !e.metaKey && isTerminalInput(e.target) &&
+        !/^[1-9]$/.test(String(e.key))) return;
     if (routeGitPaneShortcut(e)) return;
     var meta = e.metaKey || e.ctrlKey;
     if (!meta) return;
@@ -14880,23 +15163,32 @@
       await createTerminalPane();
       return;
     }
-    if (String(e.key).toLowerCase() === "d" && !e.altKey && !e.shiftKey) {
-      if (openAgentPicker()) e.preventDefault();
+    // ⌘O adds a project, from GitHub or a folder.
+    if (e.key === "o") { openAddProject(); e.preventDefault(); return; }
+    // ⌘, opens Settings, as in every Mac app. Unlike ?, it works while a
+    // terminal pane holds focus, because no shell reads Command-comma.
+    if (e.key === "," && e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+      e.preventDefault();
+      toggleHelp();
       return;
     }
-    // ⌘O opens a new project (folder picker → addProject → Coven).
-    if (e.key === "o") { openProjectPicker(); e.preventDefault(); return; }
-    // Outside Files, ⌘W keeps its workspace-level project behavior.
-    if (e.key === "w") {
+    // Outside Files, ⌘W keeps its workspace-level project behavior. Only ⌘:
+    // ⌃W deletes a word wherever text is typed, so it never closes a project.
+    if (e.key === "w" && e.metaKey) {
       e.preventDefault();
       if (state.activeProjectId) await removeProject(state.activeProjectId);
       return;
     }
-    // ⌘K summons (or dismisses) the composer. Meta only: ⌃K stays the
-    // terminal's kill-line.
-    if (e.metaKey && !e.ctrlKey && e.code === "KeyK" && !e.altKey && !e.shiftKey) {
-      e.preventDefault();
-      toggleComposer();
+    // ⌘⇧K summons (or dismisses) the composer. Plain ⌘K belongs to the
+    // focused terminal pane and clears it, as in Terminal.app and iTerm.
+    // Meta only: ⌃K stays the shell's kill-line.
+    if (e.metaKey && !e.ctrlKey && e.code === "KeyK" && !e.altKey) {
+      if (e.shiftKey) {
+        e.preventDefault();
+        toggleComposer();
+        return;
+      }
+      if (clearFocusedTerminal()) e.preventDefault();
       return;
     }
     if (String(e.key).toLowerCase() === "f" && !e.altKey && !e.shiftKey) {
@@ -14911,11 +15203,7 @@
     if (e.ctrlKey && !e.metaKey) {
       var paneIndex = parseInt(e.key, 10);
       if (Number.isInteger(paneIndex) && paneIndex >= 1) {
-        var shortcutLayout = activePaneLayout();
-        var shortcutPaneIds = canvasThreadIds().filter(function (candidateId) {
-          return paneFocusEligible(shortcutLayout, candidateId);
-        });
-        var paneId = shortcutPaneIds[paneIndex - 1];
+        var paneId = canvasThreadIds()[paneIndex - 1];
         if (paneId) { await focusThread(paneId); e.preventDefault(); }
         return;
       }
@@ -14931,6 +15219,8 @@
   }
 
   document.addEventListener("keydown", function (e) {
+    // The add-project dialog has the keyboard to itself while it is open.
+    if (addProjectController.isOpen()) return;
     routeGlobalShortcut(e);
   }, true);
   // ---- Side rails ----
@@ -14941,10 +15231,8 @@
     var el = document.getElementById(id);
     if (el) el.addEventListener("click", handler);
   }
-  onRailClick("rail-new-tab", function () { toggleNewPaneMenu(); });
-  onRailClick("rail-open-project", function () { openProjectPicker(); });
+  onRailClick("rail-new-tab", startNewSession);
   onRailClick("rail-palette", function () { commandInput.focus(); openPalette("/", true); });
-  onRailClick("gpu-diagnostics-toggle", function () { setGpuDiagnosticsOpen(!gpuDiagnosticsPanelEl || gpuDiagnosticsPanelEl.hidden); });
   onRailClick("gpu-diagnostics-close", function () { setGpuDiagnosticsOpen(false); });
   onRailClick("gpu-diagnostics-copy", function () { copyGpuDiagnosticsJson().catch(function (error) { showStatusError(String(error && error.message || error)); }); });
   onRailClick("gpu-diagnostics-run-stress", function () { runGpuDiagnosticsStress().catch(function (error) { showStatusError(String(error && error.message || error)); }); });
@@ -14957,7 +15245,7 @@
   });
 
   // ============================================================
-  // 11a. Shell chrome — sidebar, new-pane menu, help
+  // 11a. Shell chrome — sidebar, project selector, help
   // ============================================================
 
   var pendingSidebarOpen = null;
@@ -14970,20 +15258,43 @@
     var titlebarLabel = collapsed ? "Expand sidebar" : "Collapse sidebar";
     if (sidebarCollapseEl) {
       sidebarCollapseEl.setAttribute("title", titlebarLabel + " (⌘B)");
+      // The label names what a click does, so no pressed state: "Expand
+      // sidebar, pressed" says it twice and contradicts itself.
       sidebarCollapseEl.setAttribute("aria-label", titlebarLabel);
-      sidebarCollapseEl.setAttribute("aria-pressed", collapsed ? "true" : "false");
     }
-    if (sidebarExpandEl) {
-      sidebarExpandEl.hidden = !collapsed;
-      sidebarExpandEl.setAttribute("title", "Expand sidebar (⌘B)");
-      sidebarExpandEl.setAttribute("aria-label", "Expand sidebar");
-      sidebarExpandEl.setAttribute("aria-pressed", collapsed ? "true" : "false");
+  }
+  // The sidebar toggle sits right after the macOS window buttons. Fullscreen
+  // takes those buttons away, so there it moves to the window's edge. The
+  // window reports a resize once each fullscreen change has settled.
+  async function syncFullscreenState() {
+    if (!appEl || !currentWindow || typeof currentWindow.isFullscreen !== "function") return;
+    try {
+      appEl.dataset.fullscreen = (await currentWindow.isFullscreen()) ? "true" : "false";
+    } catch (error) {
+      console.warn("[psyche:window]", String(error && error.message || error));
     }
+  }
+  syncFullscreenState();
+  if (currentWindow && typeof currentWindow.onResized === "function") {
+    var fullscreenCheck = 0;
+    currentWindow.onResized(function () {
+      clearTimeout(fullscreenCheck);
+      fullscreenCheck = setTimeout(syncFullscreenState, 120);
+    }).catch(function () {});
+  }
+  // The macOS traffic lights float over the sidebar's top row; with the sidebar
+  // collapsed they leave with it. The toggle keeps its place, so a second click
+  // lands on it again. ⌘W, ⌘M and the Window menu keep working. No-op on other
+  // platforms.
+  function syncWindowControls(visible) {
+    invoke("window_controls_set_visible", { visible: visible }).catch(function (error) {
+      console.warn("[psyche:window]", String(error && error.message || error));
+    });
   }
   function setSidebarOpen(open) {
     if (!appEl) return;
     pendingSidebarOpen = Boolean(open);
-    if (!open) closeNewPaneMenu();
+    closeProjectMenu();
     scheduleSidebarLayout();
   }
   function scheduleSidebarWidth(width) {
@@ -14997,8 +15308,8 @@
         var open = pendingSidebarOpen;
         pendingSidebarOpen = null;
         appEl.dataset.sidebar = open ? "open" : "collapsed";
-        if (sidebarMiniEl) sidebarMiniEl.hidden = open;
         syncSidebarToggleState(!open);
+        syncWindowControls(open);
         layoutChanged = true;
       }
       if (pendingSidebarWidth !== null) {
@@ -15016,7 +15327,14 @@
   function toggleSidebar() { setSidebarOpen(!sidebarOpen()); }
 
   onRailClick("sidebar-collapse", function () { toggleSidebar(); });
-  onRailClick("sidebar-expand", function () { setSidebarOpen(true); });
+  Array.prototype.forEach.call(
+    document.querySelectorAll("[data-sidebar-view]"),
+    function (button) {
+      button.addEventListener("click", function () {
+        switchSidebarView(button.dataset.sidebarView, button);
+      });
+    }
+  );
   // Sidebar width is a CSS custom property shared by the grid and the rail.
   if (sidebarResizeEl) {
     sidebarResizeEl.addEventListener("pointerdown", function (event) {
@@ -15040,231 +15358,261 @@
     });
   }
 
-  function newPaneMenuItems() {
-    if (!newPaneMenuEl) return [];
-    return Array.prototype.filter.call(
-      newPaneMenuEl.querySelectorAll('[role="menuitem"]'),
-      function (item) { return !item.disabled; }
-    );
+  // ---- Project selector ----
+  // The title bar's selector chooses which projects the sidebar lists: any number
+  // of them, or all. The last entry adds another project.
+  function projectMenuOpen() {
+    return Boolean(projectMenuEl && !projectMenuEl.hidden);
   }
-  function focusNewPaneMenuItem(index) {
-    var items = newPaneMenuItems();
-    if (!items.length) return false;
-    var next = ((index % items.length) + items.length) % items.length;
-    items[next].focus();
-    return true;
+
+  // Two folders can share a name; only then is the parent folder worth the room.
+  function projectMenuHint(project) {
+    return PsycheSessions.projectFolderHint(state.projects, project);
   }
-  function closeNewPaneMenu(restoreTriggerFocus) {
-    if (newPaneMenuEl) newPaneMenuEl.hidden = true;
-    var trigger = document.getElementById("rail-new-tab");
-    if (trigger) trigger.setAttribute("aria-expanded", "false");
-    if (restoreTriggerFocus && trigger && trigger.focus) trigger.focus();
+
+  function createProjectMenuItem(role, parts, run) {
+    var item = document.createElement("button");
+    item.type = "button";
+    item.className = "project-menu-item";
+    item.setAttribute("role", role);
+    item.setAttribute("tabindex", "-1");
+    ["mark", "name", "hint", "key"].forEach(function (part) {
+      if (parts[part] === undefined || (part !== "mark" && !parts[part])) return;
+      var element = document.createElement("span");
+      element.className = "project-menu-" + part;
+      element.textContent = parts[part];
+      if (part === "mark" || part === "key") element.setAttribute("aria-hidden", "true");
+      item.appendChild(element);
+    });
+    item.addEventListener("click", run);
+    return item;
   }
-  function toggleNewPaneMenu() {
-    if (!newPaneMenuEl) { createTerminalPane(); return; }
-    var open = newPaneMenuEl.hidden;
-    if (open) {
-      var project = activeProject();
-      var worktree = project ? selectedWorktree(project) : null;
-      if (newPaneMenuHeadEl) {
-        newPaneMenuHeadEl.textContent = worktree && worktree.branch
-          ? "New pane on " + worktree.branch
-          : project ? "New pane in " + project.name : "New pane";
+
+  function renderProjectMenu() {
+    var several = state.projects.length > 1;
+    projectMenuEl.replaceChildren();
+    if (several) {
+      var all = createProjectMenuItem("menuitemcheckbox", { mark: "", name: "All projects" }, function () {
+        return changeProjectFilter(function () { return []; });
+      });
+      all.className += " project-menu-all";
+      projectMenuEl.appendChild(all);
+    }
+    state.projects.forEach(function (project) {
+      var appearance = PsycheSessions.resolveProjectAppearance(project, projectAppearances);
+      var item = createProjectMenuItem("menuitemcheckbox", {
+        mark: appearance.glyph
+          ? appearance.glyph.value
+          : String(project.name || "").charAt(0).toUpperCase(),
+        name: project.name,
+        hint: projectMenuHint(project),
+      }, function () {
+        if (!several) return showOnlyProject(project);
+        return changeProjectFilter(function (filter) {
+          return PsycheSessions.toggleProjectFilter(state.projects, filter, project.root);
+        });
+      });
+      item.title = project.root;
+      item.dataset.root = project.root;
+      item.disabled = Boolean(project.closing);
+      item.style.setProperty("--project-accent-rgb", appearance.accent.rgb);
+      if (!several) {
+        projectMenuEl.appendChild(item);
+        return;
       }
-    }
-    var trigger = document.getElementById("rail-new-tab");
-    if (!open) { closeNewPaneMenu(); return; }
-    newPaneMenuEl.hidden = false;
-    beginCompositorTransition(newPaneMenuEl);
-    if (trigger) trigger.setAttribute("aria-expanded", "true");
-    focusNewPaneMenuItem(0);
-  }
-  function handleNewPaneMenuKeydown(event) {
-    if (!newPaneMenuEl || newPaneMenuEl.hidden) return false;
-    var items = newPaneMenuItems();
-    if (!items.length) return false;
-    var index = items.indexOf(document.activeElement);
-    if (event.key === "ArrowDown") {
-      event.preventDefault();
-      focusNewPaneMenuItem(index < 0 ? 0 : index + 1);
-      return true;
-    }
-    if (event.key === "ArrowUp") {
-      event.preventDefault();
-      focusNewPaneMenuItem(index < 0 ? items.length - 1 : index - 1);
-      return true;
-    }
-    if (event.key === "Home") {
-      event.preventDefault();
-      focusNewPaneMenuItem(0);
-      return true;
-    }
-    if (event.key === "End") {
-      event.preventDefault();
-      focusNewPaneMenuItem(items.length - 1);
-      return true;
-    }
-    if (event.key === "Enter" || event.key === " ") {
-      event.preventDefault();
-      items[index < 0 ? 0 : index].click();
-      return true;
-    }
-    if (event.key === "Escape") {
-      event.preventDefault();
-      if (event.stopPropagation) event.stopPropagation();
-      closeNewPaneMenu(true);
-      return true;
-    }
-    if (event.key === "Tab") {
-      closeNewPaneMenu();
-      return false;
-    }
-    return false;
-  }
-  function onMenuClick(id, handler) {
-    var el = document.getElementById(id);
-    if (!el) return;
-    el.addEventListener("click", function () { closeNewPaneMenu(); handler(); });
+      var row = document.createElement("div");
+      row.className = "project-menu-row";
+      row.setAttribute("role", "none");
+      var only = document.createElement("button");
+      only.type = "button";
+      only.className = "project-menu-only";
+      only.textContent = "Only";
+      only.disabled = item.disabled;
+      only.setAttribute("role", "menuitem");
+      only.setAttribute("tabindex", "-1");
+      only.setAttribute("aria-label", "Show only " + project.name);
+      only.addEventListener("click", function () { return showOnlyProject(project); });
+      row.appendChild(item);
+      row.appendChild(only);
+      projectMenuEl.appendChild(row);
+    });
+    var divider = document.createElement("div");
+    divider.className = "project-menu-divider";
+    divider.setAttribute("role", "separator");
+    projectMenuEl.appendChild(divider);
+    var open = createProjectMenuItem("menuitem", {
+      mark: "", name: "Add project…", key: "⌘O",
+    }, function () {
+      closeProjectMenu(true);
+      openAddProject();
+    });
+    open.className += " project-menu-open";
+    projectMenuEl.appendChild(open);
+    syncProjectMenuChecks();
   }
 
-  function focusGitPaneEntry() {
-    var surface = document.getElementById("git-surface");
-    if (!surface || !surface.isConnected) return false;
-    var entry = surface.querySelector("[data-git-tab].is-active") ||
-      surface.querySelector("[data-git-tab]") ||
-      surface.querySelector("#git-refresh");
-    if (!entry || typeof entry.focus !== "function") return false;
-    entry.focus();
-    return true;
-  }
-
-  async function openGitPaneFromNewPaneMenu() {
-    var thread = await openOrFocusGitPane();
-    if (thread) focusGitPaneEntry();
-    return thread;
-  }
-
-  onMenuClick("new-pane-term", async function () {
-    var thread = await createTerminalPane();
-    if (thread) toast("Terminal pane opened");
-  });
-  onMenuClick("new-pane-agent", async function () {
-    var thread = await runNewThreadCommand();
-    if (thread) toast("Coven CLI opened");
-  });
-  onMenuClick("new-pane-web", async function () {
-    await openBlankBrowserTab();
-    toast("Web pane opened");
-  });
-  onMenuClick("new-pane-git", openGitPaneFromNewPaneMenu);
-  onMenuClick("new-pane-set", function () { beginSetPicking(); });
-  onMenuClick("new-pane-project", function () { openProjectPicker(); });
-  if (newPaneMenuEl) newPaneMenuEl.addEventListener("keydown", handleNewPaneMenuKeydown);
-
-  function consumeAgentPickerKey(event) {
-    event.preventDefault();
-    event.stopImmediatePropagation();
-  }
-
-  function focusAgentPickerList() {
-    if (
-      agentPickerListEl &&
-      typeof agentPickerListEl.focus === "function"
-    ) {
-      agentPickerListEl.focus();
-    }
-  }
-
-  function handleAgentPickerListKeydown(event) {
-    var count = agentLaunchOptions().length;
-    if (event.key === "Tab") {
-      focusAgentPickerList();
-      consumeAgentPickerKey(event);
-      return true;
-    }
-    if (event.key === "ArrowDown") {
-      agentPickerIndex = nextAgentPickerIndex(agentPickerIndex, 1, count);
-      renderAgentPicker();
-      consumeAgentPickerKey(event);
-      return true;
-    }
-    if (event.key === "ArrowUp") {
-      agentPickerIndex = nextAgentPickerIndex(agentPickerIndex, -1, count);
-      renderAgentPicker();
-      consumeAgentPickerKey(event);
-      return true;
-    }
-    if (event.key === "Home") {
-      agentPickerIndex = 0;
-      renderAgentPicker();
-      consumeAgentPickerKey(event);
-      return true;
-    }
-    if (event.key === "End") {
-      agentPickerIndex = count ? count - 1 : 0;
-      renderAgentPicker();
-      consumeAgentPickerKey(event);
-      return true;
-    }
-    if (event.key === "Enter") {
-      consumeAgentPickerKey(event);
-      launchSelectedAgent();
-      return true;
-    }
-    if (event.key === "Escape") {
-      consumeAgentPickerKey(event);
-      closeAgentPicker();
-      return true;
-    }
-    return false;
-  }
-
-  function routeAgentPickerModalKeydown(event) {
-    if (!agentPickerOpen()) return false;
-    if (dirtyFileDialogEl && dirtyFileDialogEl.open) return false;
-    if (
-      (event.metaKey || event.ctrlKey) &&
-      !event.altKey &&
-      !event.shiftKey &&
-      String(event.key).toLowerCase() === "d"
-    ) {
-      consumeAgentPickerKey(event);
-      openAgentPicker();
-      return true;
-    }
-    if (handleAgentPickerListKeydown(event)) return true;
-    consumeAgentPickerKey(event);
-    return true;
-  }
-
-  if (agentPickerListEl) {
-    agentPickerListEl.addEventListener("keydown", handleAgentPickerListKeydown);
-  }
-  if (agentPickerOverlayEl) {
-    agentPickerOverlayEl.addEventListener("pointerdown", function (event) {
-      if (event.target === agentPickerOverlayEl) closeAgentPicker();
+  // With every project listed, "All projects" has the tick and the rest are free
+  // to start a narrower choice.
+  function syncProjectMenuChecks() {
+    if (!projectMenuEl) return;
+    var filter = settings.projectFilter;
+    Array.prototype.forEach.call(projectMenuEl.querySelectorAll("button"), function (item) {
+      if (item.getAttribute("role") !== "menuitemcheckbox") return;
+      var checked = item.dataset.root === undefined
+        ? !filter.length
+        : filter.indexOf(item.dataset.root) !== -1 || state.projects.length === 1;
+      item.setAttribute("aria-checked", checked ? "true" : "false");
     });
   }
 
-  document.addEventListener("pointerdown", function (event) {
-    if (newPaneMenuEl && !newPaneMenuEl.hidden &&
-        !newPaneMenuEl.contains(event.target) &&
-        !event.target.closest("#rail-new-tab")) {
-      closeNewPaneMenu();
+  // One change at a time, each from the result of the one before.
+  var projectFilterChange = Promise.resolve();
+  function changeProjectFilter(change) {
+    projectFilterChange = projectFilterChange.then(async function () {
+      var filter = change(settings.projectFilter);
+      var current = activeProject();
+      if (filter.length && current && filter.indexOf(current.root) === -1) {
+        // Leaving out the project on the canvas brings up the first one that stays.
+        var next = state.projects.find(function (project) {
+          return !project.closing && filter.indexOf(project.root) !== -1;
+        });
+        if (!next || !(await setActiveProject(next.id, { focusTerminal: false }))) return false;
+      }
+      settings.projectFilter = filter;
+      saveSettings();
+      renderSessionList();
+      renderWorkspaceTitle();
+      syncProjectMenuChecks();
+      return true;
+    }).catch(function (error) {
+      console.warn("[psyche:projects]", String(error && error.message || error));
+      return false;
+    });
+    return projectFilterChange;
+  }
+
+  function projectMenuItems() {
+    return Array.prototype.filter.call(
+      projectMenuEl.querySelectorAll("button"),
+      function (item) {
+        return !item.disabled && item.className.indexOf("project-menu-item") === 0;
+      }
+    );
+  }
+
+  function openProjectMenu() {
+    renderProjectMenu();
+    projectMenuEl.hidden = false;
+    projectSelectEl.setAttribute("aria-expanded", "true");
+    var items = projectMenuItems();
+    (items.find(function (item) {
+      return item.getAttribute("aria-checked") === "true";
+    }) || items[0]).focus();
+    scheduleBrowserBounds();
+  }
+
+  function closeProjectMenu(restoreFocus) {
+    if (!projectMenuOpen()) return false;
+    projectMenuEl.hidden = true;
+    projectSelectEl.setAttribute("aria-expanded", "false");
+    if (restoreFocus) projectSelectEl.focus();
+    scheduleBrowserBounds();
+    return true;
+  }
+
+  function toggleProjectMenu() {
+    if (closeProjectMenu(true)) return;
+    if (state.projects.length) openProjectMenu();
+    else openAddProject();
+  }
+
+  // Goes to the project and lists nothing else. Focus goes back to the selector
+  // first, so a project without panes still leaves it somewhere useful; a project
+  // with one then takes it.
+  async function showOnlyProject(project) {
+    closeProjectMenu(true);
+    if (!(await setActiveProject(project.id))) return false;
+    return changeProjectFilter(function () {
+      return state.projects.length > 1 ? [project.root] : [];
+    });
+  }
+
+  function handleProjectMenuKeydown(event) {
+    if (!projectMenuOpen()) return false;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      return closeProjectMenu(true);
     }
-  });
+    var items = projectMenuItems();
+    var focused = document.activeElement;
+    var only = focused && focused.className === "project-menu-only";
+    if (only) focused = focused.parentNode.querySelector(".project-menu-item");
+    var index = items.indexOf(focused);
+    // Right reaches a project's Only button, and Left comes back from it.
+    if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
+      var side = event.key === "ArrowLeft"
+        ? only && focused
+        : !only && index >= 0 && focused.parentNode.querySelector(".project-menu-only");
+      if (!side || focused.parentNode === projectMenuEl) return false;
+      event.preventDefault();
+      side.focus();
+      return true;
+    }
+    var next = {
+      ArrowDown: index + 1,
+      ArrowUp: index < 0 ? -1 : index - 1,
+      Home: 0,
+      End: -1,
+    }[event.key];
+    if (next === undefined) return false;
+    event.preventDefault();
+    items[(next + items.length) % items.length].focus();
+    return true;
+  }
+
+  // A native browser view draws over the page, so one under the open menu steps
+  // aside until the menu closes.
+  function projectMenuCovers(rect) {
+    if (!projectMenuOpen()) return false;
+    var menu = projectMenuEl.getBoundingClientRect();
+    return menu.left < rect.right && menu.right > rect.left &&
+      menu.top < rect.bottom && menu.bottom > rect.top;
+  }
+
+  if (projectSelectEl && projectMenuEl) {
+    // Pressing the button must not take focus out of the open menu, or the menu
+    // would close under the press and the click would open it again.
+    projectSelectEl.addEventListener("mousedown", function (event) { event.preventDefault(); });
+    projectSelectEl.addEventListener("click", toggleProjectMenu);
+    projectSelectEl.addEventListener("keydown", function (event) {
+      if (event.key !== "ArrowDown" || projectMenuOpen() || !state.projects.length) return;
+      event.preventDefault();
+      openProjectMenu();
+    });
+    projectMenuEl.addEventListener("keydown", handleProjectMenuKeydown);
+    projectMenuEl.addEventListener("focusout", function (event) {
+      if (!projectMenuEl.contains(event.relatedTarget)) closeProjectMenu();
+    });
+    document.addEventListener("pointerdown", function (event) {
+      if (!projectMenuEl.contains(event.target) && !projectSelectEl.contains(event.target)) {
+        closeProjectMenu();
+      }
+    });
+  }
 
   // ---- Keyboard shortcuts overlay ----
   var HELP_ROWS = [
-    ["Show or hide the composer", "⌘K"],
+    ["Show or hide the composer", "⌘⇧K"],
+    ["Clear the focused terminal", "⌘K"],
+    ["Take the shell suggestion", "→ · ⌥→ a word"],
     ["Open the composer", "⌘F"],
+    ["Open Agent control from the composer", "/agent-control"],
     ["Toggle the sessions sidebar", "⌘B"],
     ["Focus a pane on the canvas", "⌃1–9"],
     ["Resize a pane split", "drag the divider"],
-    ["New shell pane", "⌃T"],
-    ["New terminal pane", "⌘T"],
-    ["New agent pane (Coven CLI)", "⌃A"],
-    ["Choose an agent", "⌘D"],
+    ["New session", "⌘T · ⌃T"],
+    ["Add a project", "⌘O"],
     ["New browser tab", "Web pane +"],
     ["Open or focus Git", "⌘G"],
     ["Close the focused file or project", "⌘W"],
@@ -15272,7 +15620,7 @@
     ["Cycle file tabs", "⌘[ · ⌘]"],
     ["Save the focused file", "⌘S"],
     ["Return from the Files pane", "esc"],
-    ["This overlay", "?"],
+    ["Settings and shortcuts", "⌘,  ?"],
   ];
   function renderHelpRows() {
     if (!helpGridEl || helpGridEl.childElementCount) return;
@@ -15287,14 +15635,114 @@
   }
   function setHelpOpen(open) {
     if (!helpOverlayEl) return;
-    if (open) renderHelpRows();
+    if (open) { renderHelpRows(); renderProjectsLocation(); }
     helpModalController.setOpen(open);
   }
+  var shellSuggestionsEl = document.getElementById("shell-suggestions");
   var helpModalController = window.PsycheSupport.createHelpModalController({
     dialog: helpOverlayEl, trigger: document.getElementById("help-toggle"), action: document.getElementById("support-bundle-open"),
     close: document.getElementById("help-close"), getActiveElement: function () { return document.activeElement; },
+    controls: [projectsLocationChooseEl, projectsLocationClearEl, shellSuggestionsEl,
+      document.getElementById("update-checks")],
     onVisibilityChange: scheduleBrowserBounds,
   });
+
+  if (shellSuggestionsEl) {
+    shellSuggestionsEl.checked = settings.shellSuggestions !== false;
+    shellSuggestionsEl.addEventListener("change", function () {
+      settings.shellSuggestions = shellSuggestionsEl.checked;
+      saveSettings();
+      state.threads.forEach(function (thread) {
+        if (thread.shellSuggestion) scheduleShellSuggestion(thread);
+      });
+    });
+  }
+
+  function renderProjectsLocation() {
+    var location = settings.projectsLocation;
+    projectsLocationPathEl.textContent = location ? projectDisplayPath(location) : "Not set";
+    projectsLocationPathEl.title = location;
+    projectsLocationChooseEl.textContent = location ? "Change…" : "Choose…";
+    projectsLocationClearEl.hidden = !location;
+  }
+  async function chooseProjectsLocation() {
+    projectsLocationChooseEl.disabled = true;
+    try {
+      var picked = await pickProjectsLocation();
+      if (!picked) return;
+      settings.projectsLocation = picked;
+      saveSettings();
+    } catch (error) {
+      setStatus("default location not changed: " + String(error), "error");
+    } finally {
+      projectsLocationChooseEl.disabled = false;
+      renderProjectsLocation();
+      projectsLocationChooseEl.focus();
+    }
+  }
+  projectsLocationChooseEl.addEventListener("click", chooseProjectsLocation);
+  projectsLocationClearEl.addEventListener("click", function () {
+    settings.projectsLocation = "";
+    saveSettings();
+    renderProjectsLocation();
+    projectsLocationChooseEl.focus();
+  });
+
+  var addProjectController = window.PsycheWorkspace.createAddProjectController({
+    elements: {
+      dialog: document.getElementById("add-project-dialog"),
+      form: document.getElementById("add-project-form"),
+      close: document.getElementById("add-project-close"),
+      start: document.getElementById("add-project-start"),
+      source: document.getElementById("add-project-source"),
+      submit: document.getElementById("add-project-submit"),
+      error: document.getElementById("add-project-error"),
+      folder: document.getElementById("add-project-folder"),
+      cloning: document.getElementById("add-project-cloning"),
+      cloningName: document.getElementById("add-project-cloning-name"),
+      cloningPath: document.getElementById("add-project-cloning-path"),
+      progress: document.getElementById("add-project-progress"),
+      cancel: document.getElementById("add-project-cancel"),
+      git: document.getElementById("add-project-git"),
+      gitTitle: document.getElementById("add-project-git-title"),
+      gitText: document.getElementById("add-project-git-text"),
+      gitBack: document.getElementById("add-project-git-back"),
+      gitConfirm: document.getElementById("add-project-git-confirm"),
+    },
+    actions: {
+      openFolder: pickProjectFolder,
+      setUpGit: setUpGitIn,
+      pickLocation: async function () {
+        var location = await pickProjectsLocation();
+        if (location) {
+          settings.lastProjectsLocation = location;
+          saveSettings();
+        }
+        return location;
+      },
+      clone: function (repository) {
+        return invoke("native_project_clone", {
+          owner: repository.owner,
+          name: repository.name,
+          ssh: repository.ssh,
+          document: (state.env || {}).main_document,
+        });
+      },
+      cancelClone: function () { return invoke("native_project_clone_cancel").catch(function () {}); },
+      admit: startAddedProject,
+      blocked: function () {
+        return state.projects.length >= settings.maxProjects
+          ? "You have " + state.projects.length + " projects open, which is the most at once. Close one to add another."
+          : "";
+      },
+      notify: toast,
+      display: projectDisplayPath,
+    },
+    onVisibilityChange: scheduleBrowserBounds,
+  });
+  listen("project:clone-progress", function (event) {
+    addProjectController.progress(event.payload);
+  }).catch(function () {});
   function toggleHelp() { setHelpOpen(helpOverlayEl ? helpOverlayEl.hidden : false); }
   onRailClick("help-toggle", toggleHelp);
   if (helpOverlayEl) {
@@ -15328,16 +15776,11 @@
       (event.target && event.target.isContentEditable);
     // Esc cascade — one key, most-transient layer first, so it never skips
     // past something the user is looking at to undo something they aren't:
-    // picker → help → menus → set picking → armed confirm → file return →
-    // focus mode.
+    // help → project menu → armed confirm → file return → focus mode.
     if (event.key === "Escape") {
       if (gpuDiagnosticsPanelEl && !gpuDiagnosticsPanelEl.hidden) { setGpuDiagnosticsOpen(false); return; }
-      if (agentPickerOpen()) { closeAgentPicker(); return; }
       if (helpOverlayEl && !helpOverlayEl.hidden) { setHelpOpen(false); return; }
-      var menuWasOpen = newPaneMenuEl && !newPaneMenuEl.hidden;
-      closeNewPaneMenu(menuWasOpen);
-      if (menuWasOpen) return;
-      if (cancelSetPicking()) return;
+      if (closeProjectMenu(true)) return;
       if (armedSessionClose) { disarmSessionClose(); return; }
       // A call is the most transient thing on screen after a menu, and ending
       // it is always safe: nothing is transmitting.
@@ -15378,6 +15821,100 @@
   var gitOpenRemoteBtn = document.getElementById("git-open-remote");
   var renderedFileRows = [];
   var fileVirtualFocusKey = "";
+  var FILE_TREE_INDENT = 14;
+  var renderedFileReachKey = "";
+  var fileTreeUnfoldPath = "";
+
+  // Branch geometry for the flat file list. Walking it backwards, each row
+  // learns which ancestor trunks pass beside it and whether its own trunk runs
+  // on below it; the rows from the selected file's folder down to the file
+  // carry the accent reach, in drawing order.
+  function fileTreeGuides(fileRows, selectedPath) {
+    var guides = new Map();
+    var later = [];
+    for (var i = fileRows.length - 1; i >= 0; i--) {
+      var depth = fileRows[i].depth || 0;
+      var passing = [];
+      for (var column = 0; column < depth - 1; column++) {
+        if (later[column + 1]) passing.push(column);
+      }
+      guides.set(fileRows[i], {
+        depth: depth,
+        passing: passing,
+        continues: Boolean(later[depth]),
+        reachColumn: -1,
+        reachIndex: 0,
+        reachTotal: 0,
+        reachEnd: false,
+      });
+      later[depth] = true;
+      later.length = depth + 1;
+    }
+    var selected = fileRows.findIndex(function (fileRow) {
+      return fileRow.entry && fileRow.entry.path === selectedPath;
+    });
+    var selectedDepth = selected >= 0 ? fileRows[selected].depth || 0 : 0;
+    if (selectedDepth > 0) {
+      var parent = selected - 1;
+      while (parent >= 0 && (fileRows[parent].depth || 0) >= selectedDepth) parent--;
+      if (parent >= 0) guides.get(fileRows[parent]).reachHead = true;
+      for (var r = parent + 1; r <= selected; r++) {
+        var guide = guides.get(fileRows[r]);
+        guide.reachColumn = selectedDepth - 1;
+        guide.reachIndex = r - parent - 1;
+        guide.reachTotal = selected - parent;
+        guide.reachEnd = r === selected;
+      }
+    }
+    return guides;
+  }
+
+  function fileTreeGuideHtml(guide) {
+    if (!guide || guide.depth < 1) return "";
+    function span(className, column, extra) {
+      return '<span class="' + className + '" aria-hidden="true" style="--tree-col:' +
+        column + (extra || "") + '"></span>';
+    }
+    var html = "";
+    guide.passing.forEach(function (column) {
+      html += span("tree-guide", column);
+    });
+    var own = guide.depth - 1;
+    html += span("tree-elbow", own);
+    if (guide.continues) html += span("tree-guide is-tail", own);
+    if (guide.reachColumn >= 0) {
+      html += span(
+        guide.reachEnd ? "tree-reach tree-elbow" : "tree-reach",
+        guide.reachColumn,
+        ";--tree-reach-i:" + guide.reachIndex + ";--tree-reach-n:" + guide.reachTotal
+      );
+    }
+    return html;
+  }
+
+  // Collapsing a folder lets its rows fold away before the list is rebuilt
+  // without them; expanding marks the new rows so they unfold into place.
+  function foldFileTreeDir(row, depth, commit) {
+    var folding = [];
+    for (var next = row.nextElementSibling; next; next = next.nextElementSibling) {
+      if (!next.classList.contains("file-row")) continue;
+      if (Number(next.dataset.treeDepth) <= depth) break;
+      folding.push(next);
+    }
+    if (!folding.length || !treeMotionAllowed()) {
+      commit();
+      return;
+    }
+    folding.forEach(function (child) { child.classList.add("is-folding"); });
+    setTimeout(commit, 160);
+  }
+  // The sidebar tree marks the active file and draws the reach to it. When the
+  // active file changes, repaint the rows already listed instead of listing
+  // the folders again.
+  function syncFileTreeSelection() {
+    if (!fileTreeEl || !renderedFileRows.length) return;
+    renderFileRows(renderedFileRows);
+  }
   var filesPanelGeneration = 0;
 
   function invalidateFilesPanelRender() {
@@ -15489,6 +16026,29 @@
     el.appendChild(d);
   }
 
+  // Projects opened before Git was required can still lack it.
+  function offerGitSetup(el, project) {
+    panelMessage(el, "This project doesn’t have Git yet.");
+    var setUp = document.createElement("button");
+    setUp.type = "button";
+    setUp.className = "support-button";
+    setUp.textContent = "Set up Git";
+    setUp.addEventListener("click", async function () {
+      setUp.disabled = true;
+      try {
+        await setUpGitIn(project.root);
+        toast("Git is set up in " + project.name);
+      } catch (error) {
+        setStatus(String(error), "error");
+        setUp.disabled = false;
+        return;
+      }
+      await refreshProjectWorktrees(project);
+      renderGitSurface({ force: true });
+    });
+    el.firstElementChild.appendChild(setUp);
+  }
+
   // Drop leading path segments until it fits, keeping the basename — the part
   // that identifies the file. CSS ellipsis would eat the basename instead.
   function shortenRelPath(p, max) {
@@ -15584,6 +16144,19 @@
       });
       visibleRows = fileVirtualWindow.items.map(function (item) { return item.item; });
     }
+    var selectedFilePath = activeFilePath();
+    var fileGuides = fileTreeGuides(fileRows, selectedFilePath);
+    var reachKey = "";
+    fileGuides.forEach(function (guide, fileRow) {
+      if (guide.reachEnd) reachKey = fileRow.key;
+    });
+    fileTreeEl.classList.toggle(
+      "is-drawing",
+      Boolean(reachKey) && reachKey !== renderedFileReachKey && treeMotionAllowed()
+    );
+    renderedFileReachKey = reachKey;
+    var unfoldDepth = -1;
+    var unfoldIndex = 0;
     fileTreeEl.replaceChildren();
     if (fileVirtualWindow) {
       fileTreeEl.appendChild(createVirtualListSpacer("before", fileVirtualWindow.before));
@@ -15604,17 +16177,36 @@
       row.type = "button";
       var isOpen = !!expandedDirs[entry.path];
       row.className = "file-row" + (entry.is_dir ? " is-dir" : "") +
-        (isOpen ? " open" : "") + (activeFilePath() === entry.path ? " selected" : "");
-      row.style.paddingLeft = 10 + depth * 12 + "px";
-      row.innerHTML =
+        (isOpen ? " open" : "") + (selectedFilePath === entry.path ? " selected" : "") +
+        (fileGuides.get(fileRow) && fileGuides.get(fileRow).reachHead ? " is-reach-head" : "");
+      if (unfoldDepth >= 0 && depth <= unfoldDepth) unfoldDepth = -1;
+      if (unfoldDepth >= 0) {
+        row.classList.add("is-unfolding");
+        row.style.setProperty("--tree-unfold-i", String(Math.min(unfoldIndex++, 12)));
+      }
+      if (entry.path === fileTreeUnfoldPath && isOpen) {
+        unfoldDepth = depth;
+        fileTreeUnfoldPath = "";
+      }
+      row.style.paddingLeft = 10 + depth * FILE_TREE_INDENT + "px";
+      row.innerHTML = fileTreeGuideHtml(fileGuides.get(fileRow)) +
         '<span class="twisty">' + (entry.is_dir ? "▶" : "") + "</span>" +
         '<span class="file-name">' + escapeHtml(entry.name) + "</span>";
       row.title = entry.path;
       row.dataset.virtualKey = entry.path;
+      row.dataset.treeDepth = String(depth);
       row.addEventListener("click", async function () {
         if (entry.is_dir) {
-          if (expandedDirs[entry.path]) delete expandedDirs[entry.path];
-          else expandedDirs[entry.path] = true;
+          if (expandedDirs[entry.path]) {
+            foldFileTreeDir(row, depth, function () {
+              if (!expandedDirs[entry.path]) return;
+              delete expandedDirs[entry.path];
+              renderFilesPanel();
+            });
+            return;
+          }
+          expandedDirs[entry.path] = true;
+          fileTreeUnfoldPath = treeMotionAllowed() ? entry.path : "";
           renderFilesPanel();
         } else {
           await openFileTab(entry.path, activeProject());
@@ -15691,9 +16283,6 @@
     });
   }
 
-  onRailClick("files-back", function () {
-    showSessionsSidebar();
-  });
   onRailClick("files-refresh", function () { renderFilesPanel(); });
 
   // ---- Diffs ----
@@ -15905,7 +16494,7 @@
     if (!gitSurfaceRequestMatches(projectId, workspaceRoot, refreshGeneration) ||
         !diffPanelRequestMatches(projectId, workspaceRoot, panelGeneration)) return;
     if (!status.is_repo) {
-      panelMessage(diffFilesEl, "Not a git repository.");
+      offerGitSetup(diffFilesEl, project);
       clearDiffSelection("");
       if (diffsSummaryEl) diffsSummaryEl.textContent = "not a repository";
       return;
@@ -16030,7 +16619,7 @@
     }
     if (!gitSurfaceRequestMatches(projectId, workspaceRoot, refreshGeneration) ||
         !gitPanelRequestMatches(projectId, workspaceRoot, panelGeneration)) return;
-    if (!status.is_repo) { panelMessage(gitViewEl, "Not a git repository."); return; }
+    if (!status.is_repo) { offerGitSetup(gitViewEl, project); return; }
 
     gitViewEl.innerHTML = "";
     gitRemoteWebUrl = status.web_url || null;
@@ -16230,13 +16819,16 @@
     return target;
   }
 
-  async function restoreSavedProjects(savedProjects, savedActiveProjectId, limit) {
+  async function restoreSavedProjects(savedProjects, savedActiveProjectId, limit, paneOwners) {
     var normalized = await Promise.all(savedProjects.map(async function (savedProject) {
       var project = sanitizeSavedProject(savedProject);
       if (!project) return null;
       var previousRoot = project.root;
       var canonicalRoot = await canonicalProjectPath(previousRoot);
       if (!canonicalRoot) return null;
+      // Even the first ID in an alias merge can now point at another
+      // repository. Never grant that root the old project's live panes.
+      if (canonicalRoot !== previousRoot && paneOwners && paneOwners.has(project.id)) return null;
       project = migrateProjectRoot(project, previousRoot, canonicalRoot);
       return {
         project: project,
@@ -16263,11 +16855,14 @@
       projects.push(entry.project);
       if (isActiveSource) activeProjectId = entry.project.id;
     });
+    // An offline root or a lower project limit must not turn a partial
+    // restore into a deletion on the next save. Canonical aliases merge.
+    var incomplete = normalized.includes(null) || projects.length > limit;
     projects = projects.slice(0, limit);
     if (!projects.some(function (candidate) { return candidate.id === activeProjectId; })) {
       activeProjectId = projects[0] ? projects[0].id : null;
     }
-    return { projects: projects, activeProjectId: activeProjectId };
+    return { projects: projects, activeProjectId: activeProjectId, incomplete: incomplete };
   }
 
   function restoredSessionLaunch(descriptor, project) {
@@ -16389,7 +16984,13 @@
     var reconciled = PsycheWorkspace.reconcileSessions(saved.sessions || [], liveSessionIds || []);
     var restored = reconciled.sessions.map(function (descriptor) {
       var project = findProject(descriptor.projectId);
-      return project ? restoredSessionThread(descriptor, project) : null;
+      if (!project) return null;
+      var thread = restoredSessionThread(descriptor, project);
+      if (liveSessionIds === null && isPersistentThread(thread)) {
+        thread.sessionDiscoveryPending = true;
+        thread.status = "failed";
+      }
+      return thread;
     }).filter(Boolean);
     state.threads = restored;
     var restoredIds = new Set(restored.map(function (thread) { return thread.id; }));
@@ -16494,26 +17095,72 @@
     return project;
   }
 
-  async function openProjectPicker() {
-    var selected = null;
+  function openAddProject(source) {
+    if (state.workspaceRestorePending) {
+      setStatus("Wait for workspace restoration before opening a project", "warn");
+      return;
+    }
+    addProjectController.open(typeof source === "string" ? source.trim() : "");
+  }
+
+  function projectsStart() {
+    return settings.projectsLocation || settings.lastProjectsLocation ||
+      (state.env && state.env.home) || undefined;
+  }
+
+  function projectDisplayPath(path) {
+    return window.PsycheWorkspace.displayPath(path, state.env && state.env.home);
+  }
+
+  // Answers with the folder that was picked. One without Git is not open yet;
+  // `setUpGitIn` opens it.
+  function pickProjectFolder(startPath) {
+    var home = state.env && state.env.home;
+    var start = startPath && home ? startPath.replace(/^~(?=$|[\\/])/, home) : startPath;
+    return invoke("native_project_open", {
+      defaultPath: start || projectsStart(),
+      document: (state.env || {}).main_document,
+    });
+  }
+
+  function pickProjectsLocation() {
+    return invoke("native_project_location", {
+      defaultPath: projectsStart(),
+      document: (state.env || {}).main_document,
+    });
+  }
+
+  function setUpGitIn(root) {
+    return invoke("native_project_init", {
+      root: root,
+      document: (state.env || {}).main_document,
+    });
+  }
+
+  // A project opens ready to use, with a first session already running.
+  async function startAddedProject(root) {
+    var project = await admitProject(root);
+    if (project && project === activeProject() && !state.threads.some(function (thread) {
+      return thread.projectId === project.id;
+    })) await createTerminalPane();
+    return project;
+  }
+
+  // Takes in a folder the native side has just opened, and gives its authority
+  // back if the project does not end up in the workspace.
+  async function admitProject(selected) {
     var admission = {
       nativeAuthorityReady: true,
       blockedByClosing: false,
     };
     try {
-      var defaultPath = (state.env && state.env.home) || undefined;
-      selected = await invoke("native_project_open", {
-        defaultPath: defaultPath,
-      });
-      if (!selected || typeof selected !== "string") return; // user cancelled
-      await addProject(selected, admission);
+      return await addProject(selected, admission);
     } catch (err) {
-      writeToActive("\r\n\x1b[31m[open-project]\x1b[0m " + err + "\r\n");
+      setStatus("project did not open: " + String(err), "error");
+      return null;
     } finally {
       var cleanupRoot = admission.canonicalRoot || selected;
       if (
-        selected &&
-        typeof selected === "string" &&
         !admission.blockedByClosing &&
         !closingNativeProjectRoots.has(cleanupRoot) &&
         !state.projects.some(function (project) {
@@ -16536,6 +17183,9 @@
     }
   }
 
+  // New sessions are shells only for now, so nothing in the app starts an agent.
+  // The launch path is kept whole, with its recovery rules and tests, for when
+  // they come back. Agent sessions that already exist still restore and attach.
   function agentLaunchOptions() {
     return [
       {
@@ -16762,155 +17412,6 @@
     }
   }
 
-  function nextAgentPickerIndex(current, delta, count) {
-    if (!count) return 0;
-    return (((current + delta) % count) + count) % count;
-  }
-
-  function agentPickerOpen() {
-    return Boolean(agentPickerOverlayEl && !agentPickerOverlayEl.hidden);
-  }
-
-  function renderAgentPicker() {
-    if (!agentPickerListEl) return;
-    var entries = agentLaunchOptions();
-    agentPickerIndex = nextAgentPickerIndex(agentPickerIndex, 0, entries.length);
-    agentPickerListEl.innerHTML = "";
-    entries.forEach(function (entry, index) {
-      var selected = index === agentPickerIndex;
-      var gate = covenLaunchGate(entry);
-      var option = document.createElement("button");
-      option.type = "button";
-      option.id = "agent-picker-option-" + entry.id;
-      option.className =
-        "agent-picker-option" +
-        (selected ? " is-selected" : "") +
-        (gate ? " is-unavailable" : "");
-      option.setAttribute("role", "option");
-      option.setAttribute("aria-selected", selected ? "true" : "false");
-      if (gate) option.setAttribute("aria-disabled", "true");
-      option.tabIndex = -1;
-      option.innerHTML =
-        '<span class="agent-picker-label">' + escapeHtml(entry.label) + "</span>" +
-        (gate
-          ? '<span class="agent-picker-option-unavailable">' + escapeHtml(gate) + "</span>"
-          : '<span class="agent-picker-option-command">' +
-            escapeHtml([entry.command].concat(entry.args || []).join(" ")) +
-            "</span>");
-      option.addEventListener("pointermove", function () {
-        if (agentPickerIndex === index) return;
-        agentPickerIndex = index;
-        renderAgentPicker();
-      });
-      option.addEventListener("click", function () {
-        var reason = covenLaunchGate(entry);
-        if (reason) {
-          setStatus(reason, "warn");
-          return;
-        }
-        agentPickerIndex = index;
-        launchSelectedAgent();
-      });
-      agentPickerListEl.appendChild(option);
-    });
-    if (entries[agentPickerIndex]) {
-      agentPickerListEl.setAttribute(
-        "aria-activedescendant",
-        "agent-picker-option-" + entries[agentPickerIndex].id
-      );
-    } else {
-      agentPickerListEl.removeAttribute("aria-activedescendant");
-    }
-  }
-
-  function openAgentPicker() {
-    if (!agentPickerOverlayEl || !agentPickerListEl) return false;
-    if (dirtyFileDialogEl && dirtyFileDialogEl.open) return false;
-    if (!agentPickerOpen()) agentPickerPreviousFocus = document.activeElement;
-    setHelpOpen(false);
-    closeNewPaneMenu();
-    closeSessionContextMenu({ restoreFocus: false });
-    agentPickerIndex = 0;
-    renderAgentPicker();
-    agentPickerOverlayEl.hidden = false;
-    focusAgentPickerList();
-    refreshCovenLaunchCapabilities().then(function () {
-      if (agentPickerOpen()) renderAgentPicker();
-    });
-    return true;
-  }
-
-  function closeAgentPicker() {
-    if (agentPickerOverlayEl) agentPickerOverlayEl.hidden = true;
-    var previousFocus = agentPickerPreviousFocus;
-    agentPickerPreviousFocus = null;
-    if (
-      previousFocus &&
-      typeof previousFocus.focus === "function" &&
-      (!document.contains || document.contains(previousFocus))
-    ) {
-      previousFocus.focus();
-    }
-  }
-
-  async function launchSelectedAgent() {
-    var entry = agentLaunchOptions()[agentPickerIndex];
-    if (!entry) return null;
-    var project = activeProject();
-    var gate = covenLaunchGate(entry);
-    if (gate) {
-      closeAgentPicker();
-      setStatus(gate, "warn");
-      return null;
-    }
-    var promptBacked = entry.id !== "coven-code";
-    var prompt = promptBacked
-      ? String(commandInput && commandInput.value || "").trim()
-      : "";
-    if (promptBacked && agentLaunchInFlight) {
-      closeAgentPicker();
-      setStatus("Wait for the current agent launch to finish", "warn");
-      return null;
-    }
-    closeAgentPicker();
-    if (promptBacked) agentLaunchInFlight = true;
-    try {
-      var thread = await spawnAgentThread(entry.id, project, prompt);
-      if (!thread) {
-        if (
-          promptBacked &&
-          commandInput &&
-          typeof commandInput.focus === "function"
-        ) {
-          commandInput.focus();
-        }
-        return null;
-      }
-      if (
-        promptBacked &&
-        commandInput &&
-        commandInput.value.trim() === prompt
-      ) {
-        commandInput.value = "";
-        hidePalette();
-        syncComposerChrome();
-      }
-      return thread;
-    } catch (error) {
-      setStatus(entry.label + " failed to start: " + String(error), "error");
-      if (
-        promptBacked &&
-        commandInput &&
-        typeof commandInput.focus === "function"
-      ) {
-        commandInput.focus();
-      }
-      return null;
-    } finally {
-      if (promptBacked) agentLaunchInFlight = false;
-    }
-  }
-
   async function spawnAgentThread(agentId, project, prompt) {
     project = project || activeProject();
     if (!project || !project.root) {
@@ -17114,12 +17615,21 @@
     return coordinatedFlight;
   }
 
+  // Sessions are numbered within their project, from the lowest number free.
+  function nextSessionName(project) {
+    var taken = state.threads.filter(function (thread) {
+      return project && thread.projectId === project.id;
+    }).map(function (thread) { return thread.name; });
+    var number = 1;
+    while (taken.indexOf("session " + number) !== -1) number += 1;
+    return "session " + number;
+  }
   function spawnShellThread(project) {
     project = project || activeProject();
     var worktree = selectedWorktree(project);
     return createThread({
       project: project,
-      name: "shell " + (state.threads.length + 1),
+      name: nextSessionName(project),
       kind: "shell",
       command: state.env.default_shell,
       args: state.env.default_shell_args,
@@ -17130,53 +17640,11 @@
     });
   }
 
-  function spawnPsycheThread() {
-    if (!state.env || !state.env.node_path || !state.env.psyche_entry) {
-      writeToActive(
-        "\r\n\x1b[33m[/new-psyche]\x1b[0m psyche entry not found.\r\n" +
-        "Make sure dist/index.js exists in the worktree (run `pnpm run build`) " +
-        "and that node is on PATH.\r\n"
-      );
-      return null;
-    }
-    var project = activeProject();
-    var worktree = selectedWorktree(project);
-    return createThread({
-      project: project,
-      name: "psyche",
-      kind: "psyche",
-      command: state.env.node_path,
-      args: [state.env.psyche_entry],
-      launchKind: "psyche",
-      projectRoot: project && project.root,
-      cwd: worktree && worktree.path,
-      worktreePath: worktree && worktree.path,
-      env: tauriPsycheEnv(),
-    });
-  }
-
-  /**
-   * Environment vars that isolate a psyche instance from the user's regular
-   * tmux server. We point TMUX_TMPDIR at a Tauri-specific directory; tmux
-   * creates its socket there and cannot see / be seen by any tmux running on
-   * the default socket. We also clear TMUX so psyche doesn't think it is
-   * already inside a tmux session inherited from the parent process.
-   */
-  function tauriPsycheEnv() {
-    var home = (state.env && state.env.home) || "";
-    var tmpdir = home ? home + "/.psyche/macos-app/tmux" : "/tmp/psyche-build-tauri";
-    return {
-      PSYCHE_TAURI: "1",
-      PSYCHE_NATIVE_CONTAINER: "1",
-      TMUX_TMPDIR: tmpdir,
-      TMUX: "",
-      npm_config_prefix: "",
-      NPM_CONFIG_PREFIX: "",
-      PREFIX: "",
-    };
-  }
-
   async function boot(env) {
+    state.workspaceRestorePending = true;
+    // env.main_document numbers this page load. Requests whose result belongs
+    // to one page (reconcile, the folder picker, terminal attach) send it, so
+    // the native side refuses them if they land after a reload replaced it.
     state.env = env || {};
     await installTerminalImageDrop();
     if (typeof statusController !== "undefined" && statusController) statusController.start();
@@ -17184,62 +17652,91 @@
     var saved = await readSavedWorkspace();
     var project = null;
     isRestoringWorkspace = true;
-    try {
-      if (saved && saved.projects.length) {
-        var restored = await restoreSavedProjects(
-          saved.projects,
-          saved.activeProjectId,
-          Math.min(settings.maxProjects, HARD_MAX_PROJECTS)
-        );
-        state.projects = restored.projects;
-        if (typeof assignActiveProjectId === "function") {
-          assignActiveProjectId(restored.activeProjectId, { resetAgentControl: false });
-        } else {
-          Object.assign(state, { activeProjectId: restored.activeProjectId });
-        }
-        await invoke("native_project_reconcile", {
-          roots: state.projects.map(function (savedProject) { return savedProject.root; }),
-        });
-        state.projects.forEach(function (savedProject) {
-          savedProject.nativeAuthorityReady = true;
-        });
-        project = activeProject();
-        await Promise.all(state.projects.map(function (savedProject) {
-          return refreshProjectWorktrees(savedProject);
-        }));
+    if (saved && saved.projects.length) {
+      var paneOwners = new Set((saved.sessions || []).concat(saved.filesPanes || []).map(function (pane) {
+        return pane.projectId;
+      }));
+      var restored = await restoreSavedProjects(
+        saved.projects,
+        saved.activeProjectId,
+        Math.min(settings.maxProjects, HARD_MAX_PROJECTS),
+        paneOwners
+      );
+      state.projects = restored.projects;
+      // Canonical aliases share one project after restore. A pane belonging
+      // to the discarded ID cannot be silently dropped or reassigned.
+      var reopenedIds = new Set(state.projects.map(function (p) { return p.id; }));
+      function missingPaneProject(pane) {
+        return pane.projectId && !reopenedIds.has(pane.projectId);
+      }
+      if ((saved.sessions || []).some(missingPaneProject) ||
+          (saved.filesPanes || []).some(missingPaneProject)) {
+        restored.incomplete = true;
+      }
+      if (restored.incomplete) state.workspaceNotRestored = true;
+      if (typeof assignActiveProjectId === "function") {
+        assignActiveProjectId(restored.activeProjectId, { resetAgentControl: false });
       } else {
-        await invoke("native_project_reconcile", { roots: [] });
+        Object.assign(state, { activeProjectId: restored.activeProjectId });
       }
-      var liveSessionIds = [];
-      if (!legacyWorkspaceMigration.projectsPreserved) {
-        try {
-          liveSessionIds = await invoke("native_session_list");
-        } catch (error) {
-          setStatus("native session discovery failed: " + String(error), "error");
-        }
-      }
-      if (saved) await restorePersistedSessions(saved, liveSessionIds);
-    } finally {
-      isRestoringWorkspace = false;
+      await invoke("native_project_reconcile", {
+        roots: state.projects.map(function (savedProject) { return savedProject.root; }),
+        document: (state.env || {}).main_document,
+      });
+      state.projects.forEach(function (savedProject) {
+        savedProject.nativeAuthorityReady = true;
+      });
+      project = activeProject();
+      await Promise.all(state.projects.map(function (savedProject) {
+        // Await paths for placement. Dirty badges arrive independently (#649).
+        return refreshProjectWorktrees(savedProject, { deferStatus: true });
+      }));
+    } else {
+      await invoke("native_project_reconcile", {
+        roots: [],
+        document: (state.env || {}).main_document,
+      });
     }
+    var liveSessionIds = [];
+    if (!legacyWorkspaceMigration.projectsPreserved) {
+      try {
+        liveSessionIds = await invoke("native_session_list");
+      } catch (error) {
+        // A failed lookup cannot establish that the stored sessions ended.
+        liveSessionIds = null;
+        setStatus("native session discovery failed: " + String(error), "error");
+      }
+    }
+    if (saved) await restorePersistedSessions(saved, liveSessionIds);
+    state.workspaceRestorePending = false;
+    // Only a finished restore allows saving; see handleBootFailure.
+    setWorkspaceNotRestored(state.workspaceNotRestored === true, restored && restored.incomplete);
     if (project) {
       var activeTab = currentBrowserTab(project);
       if (!state.env.acceptance_profile && activeTab && activeTab.created && activeTab.url && activeTab.url !== "about:blank") navigateBrowser(activeTab.url, { tabId: activeTab.id, preserveHistory: true });
     }
     renderPaneWorkspace({ preserveTerminalFocus: false });
     refreshSidebar(); refreshTabs(); renderBrowserTabs(); syncProjectBrowser(); loadAgentSkills();
-    if (!legacyWorkspaceMigration.projectsPreserved) await saveWorkspaceNow();
+    if (!legacyWorkspaceMigration.projectsPreserved) {
+      // A failed initial save shows the same retry control as later edits.
+      await saveWorkspaceNow().catch(function () {});
+    }
     startCovenPolling();
     installAgentControlUi();
     if (paneMetricsPollTimer) clearInterval(paneMetricsPollTimer);
     paneMetricsPollTimer = setInterval(refreshVisiblePaneMetrics, 15000);
     refreshVisiblePaneMetrics();
     if (typeof refreshStatusController === "function") refreshStatusController();
+    openAddProjectWhenEmpty();
   }
 
-  invoke("app_environment")
-    .then(boot)
-    .catch(function (err) {
-      showBootError("app_environment failed: " + err);
-    });
+  function handleBootFailure(error) {
+    state.workspaceRestorePending = false;
+    // The next start can still restore the stored workspace if this page, which
+    // has none of its panes, does not save over it.
+    if (isRestoringWorkspace) setWorkspaceNotRestored(true);
+    showBootError("app_environment failed: " + error);
+  }
+
+  invoke("app_environment").then(boot).catch(handleBootFailure);
 })();

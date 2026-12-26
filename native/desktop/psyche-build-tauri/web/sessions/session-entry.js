@@ -33,6 +33,15 @@ export {
   SIDEBAR_ACTIVE_WINDOW_MS,
   SIDEBAR_FILTERS,
 } from './sidebar-model.mjs';
+export { agentMark, createAgentMark } from './agent-marks.mjs';
+export {
+  describeProjectFilter,
+  filterProjects,
+  parseProjectFilter,
+  syncProjectFilter,
+  toggleProjectFilter,
+  projectFolderHint,
+} from './project-filter.mjs';
 export {
   normalizeProjectAppearanceKey,
   parseProjectAppearances,
@@ -43,3 +52,5 @@ export {
   stableProjectAppearanceHash,
   updateProjectAppearance,
 } from './project-appearance.mjs';
+export { createSessionRow, sessionRowOptions, sessionRowTooltip } from './session-row.mjs';
+export { createProjectGroup } from './session-groups.mjs';

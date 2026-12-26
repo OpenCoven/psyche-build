@@ -96,6 +96,12 @@ describe('native workspace child module cfg gates', () => {
       .toContain('workspace_default_path');
   });
 
+  test('an import through an inline submodule names the child file\'s items', () => {
+    // `lib.rs` imports the Git commands as `git_control::commands::{…}`.
+    expect(parentImportsOf('lib.rs', 'git_control'))
+      .toEqual(expect.arrayContaining(['git_diff', 'git_log', 'git_status', 'git_worktrees']));
+  });
+
   test('the child modules under test are actually being scanned', () => {
     // A parser that silently matches nothing would pass the assertion above
     // forever. Pin the modules the contract currently covers.

@@ -1,4 +1,13 @@
-/* psyche Tauri prototype — workspace shell (premium pass) */
+/* Psyche Build workspace
+   Base layout and component states come first. Search for the section
+   headings below before editing an override with the same specificity.
+   - Sessions rail and tree items
+   - Pane canvas and frame
+   - Command composer and footer status
+   - Browser, files, diffs and Git
+   - Window controls and overlays
+   - Coven shell and branched trees (last for cascade precedence)
+*/
 
 :root {
   color-scheme: dark;
@@ -60,26 +69,21 @@
   --warn: #fbbf24;
   --error: #f87171;
 
-  /* Focus-set membership. Squares, never dots, so a set swatch can't be
-     mistaken for a round status light. */
-  --set-1: #5eead4;
-  --set-2: #f0abfc;
-  --set-3: #93c5fd;
-  --set-4: #bef264;
-
   /* Geometry */
   --titlebar-h: 44px;
-  --titlebar-pad-l: 78px;   /* leaves room for traffic lights */
+  --titlebar-pad-l: 74px;   /* right edge of the traffic lights */
   --rail-w: 44px;
   --sidebar-w: 276px;
   --sidebar-min: 220px;
   --sidebar-max: 420px;
-  --mini-rail-w: 46px;
   --tab-h: 30px;
   --command-h: 46px;
   --composer-h: 36px;
   --status-h: 26px;
+  /* renderSessionList reads this for scroll offsets and virtual spacers.
+     The branched tree also uses it to position the last connector. */
   --session-row-h: 44px;
+  --session-close-space: 32px; /* 16px button plus 8px on either side */
   --file-row-h: 26px;
   --status-detail-row-h: 68px;
   --pane-head-h: 32px;
@@ -132,8 +136,8 @@ kbd {
 .app {
   display: grid;
   grid-template-columns: 1fr;
-  /* titlebar, workbench, update notice (empty unless shown), footer */
-  grid-template-rows: var(--titlebar-h) minmax(0, 1fr) auto auto;
+  /* titlebar, workbench, save and update notices (empty unless shown), footer */
+  grid-template-rows: var(--titlebar-h) minmax(0, 1fr) auto auto auto;
   height: 100vh;
   background: transparent;
 }
@@ -146,11 +150,10 @@ kbd {
   overflow: hidden;
   background: var(--sidebar-surface);
 }
-.app[data-sidebar="collapsed"] .workbench { grid-template-columns: var(--mini-rail-w) minmax(0, 1fr); }
+.app[data-sidebar="collapsed"] .workbench { grid-template-columns: 0 minmax(0, 1fr); }
 .app[data-sidebar="collapsed"] .sidebar { display: none; }
-.app[data-sidebar="open"] .sidebar-mini { display: none; }
 
-/* -------- Sessions sidebar --------
+/* -------- Sessions rail and resizing --------
    The sidebar lives outside .detail on purpose: the browser preview is a
    native child webview positioned from preview.getBoundingClientRect(), so
    keeping chrome out of that subtree lets the existing bounds sync stay
@@ -176,37 +179,6 @@ kbd {
   background: var(--sidebar-surface);
 }
 
-/* Collapsed rails stay inert except for their explicit controls. */
-.mini-rail {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 4px;
-  padding: 8px 0;
-  background: var(--sidebar-surface);
-  backdrop-filter: blur(24px) saturate(1.4);
-  -webkit-backdrop-filter: blur(24px) saturate(1.4);
-  user-select: none;
-  overflow: hidden;
-}
-.mini-rail[hidden] { display: none; }
-.sidebar-mini { border-right: 1px solid var(--border); justify-content: flex-end; }
-.mini-rail-btn {
-  position: relative;
-  width: 32px;
-  height: 30px;
-  border-radius: 8px;
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--muted);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: none;
-}
-.mini-rail-btn:hover { background: var(--surface-3); color: var(--text); }
-.mini-rail-btn[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); border-color: var(--accent-line); }
-
 /* Drag handle sits just past the sidebar's own edge so it never eats a click
    meant for a session row. */
 .sidebar-resize {
@@ -222,7 +194,7 @@ kbd {
 .sidebar-resize:hover,
 .sidebar-resize.dragging { background: rgba(var(--rgb-accent), 0.12); }
 
-/* -------- Sessions sidebar --------
+/* -------- Session groups and tree items --------
    Rows are threads (state.threads) grouped under their project. Rendered by
    renderSessionList(), which refreshSidebar() already calls from every thread
    create / exit / focus / project-switch path. */
@@ -283,31 +255,9 @@ kbd {
 .sidebar-tab.is-active svg { color: var(--accent); opacity: 1; }
 .sidebar-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
-.session-filter-row {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 0 10px 8px;
-}
+
 .sidebar-controls[hidden] { display: none; }
-.session-filter {
-  border: 1px solid transparent;
-  border-radius: 999px;
-  padding: 3px 7px;
-  background: transparent;
-  color: var(--muted);
-  font: inherit;
-  font-size: 10.5px;
-}
-.session-filter.is-active {
-  border-color: var(--accent-line);
-  background: var(--accent-soft);
-  color: var(--text);
-}
-.session-filter:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-}
+
 .sidebar-files {
   display: flex;
   flex-direction: column;
@@ -325,28 +275,6 @@ kbd {
   min-height: 24px;
   padding: 0 4px 0 10px;
   border-bottom: 1px solid var(--border);
-}
-.sidebar-back-button {
-  flex: none;
-  height: 24px;
-  padding: 0 8px;
-  border: 1px solid transparent;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--muted);
-  font: inherit;
-  font-size: 12px;
-  line-height: 1;
-  white-space: nowrap;
-}
-.sidebar-back-button:hover {
-  background: var(--surface-2);
-  color: var(--text);
-}
-.sidebar-back-button:focus-visible {
-  outline: none;
-  border-color: var(--accent-line);
-  box-shadow: 0 0 0 2px var(--accent-soft);
 }
 .sidebar-subbar .panel-crumb { flex: 1 1 auto; min-width: 0; }
 .sidebar-files .file-tree { flex: 1 1 auto; }
@@ -542,39 +470,6 @@ kbd {
   color: var(--text);
 }
 
-.session-worktree-group {
-  margin: 1px 0 3px;
-  border-radius: 8px;
-}
-.session-worktree-group.selected { background: rgba(var(--rgb-accent), 0.06); }
-.session-worktree-group.missing { opacity: 0.7; }
-.session-worktree-head {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  width: 100%;
-  min-width: 0;
-  padding: 4px 8px 4px 10px;
-  border: 0;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--muted);
-  text-align: left;
-  font: inherit;
-  font-size: 11.5px;
-}
-.session-worktree-head:hover { background: var(--surface-2); color: var(--text-soft); }
-.session-worktree-group.selected > .session-worktree-head { color: var(--accent); }
-.worktree-twisty { width: 9px; flex: 0 0 9px; font-size: 8px; }
-.worktree-name { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.worktree-state { color: var(--warn); font-size: 8px; }
-.worktree-warning { color: var(--error); font-weight: 700; }
-.session-worktree-empty {
-  padding: 3px 8px 5px 26px;
-  color: var(--muted);
-  font-size: 10.5px;
-}
-.session-worktree-group .session-row { padding-left: 25px; }
 .session-disclosure {
   flex: 0 0 16px;
   width: 16px;
@@ -583,24 +478,6 @@ kbd {
   background: transparent;
   color: inherit;
   font: inherit;
-}
-.session-project-count,
-.session-branch-count,
-.session-category-count {
-  flex: none;
-  margin-left: auto;
-  font-family: var(--font-mono);
-  font-size: 9.5px;
-  color: var(--muted);
-}
-.session-subsection-label {
-  padding: 5px 8px 2px 22px;
-  font-size: 9.5px;
-  font-weight: 600;
-  line-height: 1.3;
-  text-transform: uppercase;
-  letter-spacing: 0.09em;
-  color: var(--muted);
 }
 .session-coven-row {
   width: 100%;
@@ -654,21 +531,21 @@ kbd {
 /* Border-box 44px: the row is a fixed rhythm the eye can scan down, and the
    two-line text column is what sets it. */
 .session-row { min-height: var(--session-row-h); }
-.session-row:hover { background: var(--surface-2); color: var(--text); }
 .session-row-wrap {
   position: relative;
 }
-.session-row-wrap .session-row { padding-right: 32px; }
+.session-row-wrap .session-row { padding-right: var(--session-close-space); }
 .session-row.inline-edit-hidden { visibility: hidden; }
 .session-row-wrap > .inline-edit {
   position: absolute;
   z-index: 1;
   top: 50%;
-  right: 32px;
+  right: var(--session-close-space);
   left: 8px;
   width: auto;
   transform: translateY(-50%);
 }
+.session-row:hover,
 .session-row-wrap:hover .session-row:not(.active) { background: var(--surface-2); color: var(--text); }
 
 /* Selection is deliberately colourless — a neutral raised fill (bg/3). The
@@ -777,8 +654,7 @@ kbd {
 @media (prefers-reduced-motion: reduce) {
   .session-row.starting .session-dot { animation: none; }
 }
-/* -------- Sidebar design pass, second round --------
-   Additive again; the row treatment stays as designed. */
+/* -------- Group hover and scroll indicators -------- */
 
 /* Group heads are buttons, so they should answer the pointer. The wash is an
    inset shadow rather than a background, because the background is doing the
@@ -795,17 +671,6 @@ kbd {
   outline-offset: -2px;
 }
 
-/* Appearance settles into a recessed card, the same language as the
-   Sessions | Files track, so the rail ends on a deliberate edge rather than
-   trailing off into loose controls. */
-.sidebar-settings {
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 2px 8px 4px;
-  background: rgba(var(--rgb-deep), calc(var(--bg-opacity) * 0.85));
-}
-.sidebar-settings > summary { padding: 5px 0; }
-
 /* "There is more below" - driven by whether the list can still scroll down,
    not merely by whether it overflows, so it stops promising content once you
    reach the bottom. */
@@ -814,9 +679,7 @@ kbd {
   mask-image: linear-gradient(180deg, #000 calc(100% - 22px), transparent 100%);
 }
 
-/* -------- Sidebar design pass --------
-   Additive only: the row's colourless-selection-plus-violet-bar language is
-   deliberate and left alone. */
+/* -------- Sticky headers and category labels -------- */
 
 /* A long list scrolls *under* its project header rather than past it, so you
    never lose track of which project the rows below belong to. */
@@ -827,35 +690,6 @@ kbd {
   background: rgba(var(--rgb-deep), calc(var(--bg-opacity) * 0.94));
   backdrop-filter: blur(14px);
   -webkit-backdrop-filter: blur(14px);
-}
-
-/* AGENTS / COVEN carry a trailing hairline, so sections separate without
-   spending vertical space on gaps. */
-.session-subsection-label {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.session-subsection-label::after {
-  content: "";
-  flex: 1 1 auto;
-  height: 1px;
-  background: var(--border);
-  opacity: 0.55;
-}
-
-/* The selected worktree gets the same violet edge the active row uses, so
-   "where am I" reads at a glance instead of only from a 6% wash. */
-.session-worktree-group { position: relative; }
-.session-worktree-group.selected::before {
-  content: "";
-  position: absolute;
-  left: 2px;
-  top: 4px;
-  bottom: 4px;
-  width: 2px;
-  border-radius: 999px;
-  background: rgba(var(--rgb-accent), 0.5);
 }
 
 .session-empty {
@@ -931,8 +765,7 @@ kbd {
   font-size: 12.5px;
   font-weight: 600;
 }
-.new-session-button:hover:not(:disabled),
-.new-session-button[aria-expanded="true"] {
+.new-session-button:hover:not(:disabled) {
   background: rgba(var(--rgb-accent), 0.2);
   border-color: rgba(var(--rgb-accent), 0.46);
   color: #f8f5ff;
@@ -953,8 +786,6 @@ kbd {
   -webkit-app-region: drag;
   user-select: none;
 }
-.agent-control-toggle,
-.gpu-diagnostics-toggle { white-space: nowrap; }
 .agent-control-toggle span {
   display: inline-grid;
   place-items: center;
@@ -967,6 +798,8 @@ kbd {
   font-size: 10px;
   font-weight: 700;
 }
+/* The count is hidden at zero; the display above must not override that. */
+.agent-control-toggle span[hidden] { display: none; }
 .agent-control-overlay {
   position: fixed;
   inset: 0;
@@ -1076,10 +909,7 @@ kbd {
 .titlebar-spacer { flex: 1 1 auto; -webkit-app-region: drag; }
 
 .app[data-sidebar="collapsed"] .titlebar {
-  grid-template-columns: var(--mini-rail-w) minmax(0, 1fr);
-}
-.app[data-sidebar="collapsed"] .titlebar-workspace {
-  padding-left: calc(var(--titlebar-pad-l) - var(--mini-rail-w) + 10px);
+  grid-template-columns: 0 minmax(0, 1fr);
 }
 .titlebar-sidebar,
 .titlebar-workspace {
@@ -1106,44 +936,9 @@ kbd {
 }
 .traffic-gutter {
   flex: none;
-  width: calc(var(--titlebar-pad-l) - 24px);
+  width: var(--titlebar-pad-l);
   height: 1px;
   -webkit-app-region: drag;
-}
-.titlebar-brand {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  min-width: 0;
-  color: var(--text);
-  font-size: 13px;
-  font-weight: 650;
-  letter-spacing: -0.01em;
-}
-.titlebar-brand-icon {
-  position: relative;
-  display: grid;
-  width: 24px;
-  height: 24px;
-  place-items: center;
-  overflow: hidden;
-  border-radius: 7px;
-  background: #050505;
-  pointer-events: none;
-}
-.titlebar-brand-fallback { color: var(--text); font-size: 10px; font-weight: 800; }
-.titlebar-brand-mark {
-  position: absolute;
-  inset: 3px;
-  width: 18px;
-  height: 18px;
-  object-fit: contain;
-}
-.titlebar-brand-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  pointer-events: none;
 }
 .titlebar-sidebar-toggle {
   position: relative;
@@ -1162,11 +957,6 @@ kbd {
   transform: none;
   -webkit-app-region: no-drag;
 }
-.app[data-sidebar="collapsed"] .titlebar-sidebar-toggle {
-  left: auto;
-  transform: none;
-}
-.app[data-sidebar="collapsed"] .titlebar-brand { display: none; }
 .titlebar-sidebar-toggle:hover,
 .titlebar-sidebar-toggle:focus-visible {
   color: var(--text);
@@ -1254,7 +1044,7 @@ kbd {
 
 .terminal-area {
   display: grid;
-  grid-template-rows: auto auto minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   grid-template-columns: minmax(0, 1fr) auto;
   min-width: 0;
   min-height: 0;
@@ -1498,7 +1288,7 @@ kbd {
   outline-offset: -2px;
 }
 
-/* -------- Pane frame, design pass --------
+/* -------- Pane frame and container sizing --------
    The canvas geometry belongs to the pane tree (PsychePanes); these rules only
    restyle the frames it lays out to match the workspace redesign. */
 
@@ -1629,8 +1419,10 @@ kbd {
 }
 .terminal-pane-glyph.is-agent { color: var(--accent); }
 .terminal-pane-glyph.is-term { font-size: 8px; }
+/* The session's name holds its place; the branch and agent beside it give way. */
 .terminal-pane-title {
-  flex: 0 1 auto;
+  flex: none;
+  max-width: 60%;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1673,7 +1465,7 @@ kbd {
 .terminal-pane-max:hover,
 .terminal-pane-close:hover { background: var(--surface-3); color: var(--text); }
 
-/* -------- Pane chrome design pass (additive) --------
+/* -------- Pane controls on hover and focus --------
 
    Three buttons at 22px each is a third of a 200px pane's header spent on
    controls you are not using. They now rest at zero opacity and appear on
@@ -1703,11 +1495,6 @@ kbd {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
-
-/* Unfocused panes recede so the focused one reads instantly in a grid of
-   them. The title stays legible - this dims chrome, not content. */
-.terminal-pane:not(.focused) .terminal-pane-title { color: var(--text-soft); }
-.terminal-pane:not(.focused) .terminal-pane-glyph { opacity: 0.7; }
 
 /* A hairline under the header so terminal content scrolls beneath an edge
    rather than butting straight into it. */
@@ -1951,63 +1738,6 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
   .pane-drop-indicator { transition: none; }
 }
 
-/* -------- Focus sets --------
-   A set is a colour-coded subset of the panes on one canvas. Membership shows
-   as a square swatch on the row; the only chrome a set ever gets is the pick
-   bar, and that exists only while you are picking. */
-
-.set-pick-bar {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 8px 4px;
-  animation: menu-rise 140ms ease-out;
-}
-.set-pick-hint {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 11px;
-  font-weight: 650;
-  color: #d6c8ff;
-}
-.set-pick-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
-  background: var(--accent);
-  animation: session-dot-pulse 1.4s ease-in-out infinite;
-}
-.set-pick-create {
-  border: 1px solid var(--accent-line);
-  border-radius: 7px;
-  background: var(--accent-soft);
-  color: #d6c8ff;
-  font-size: 11px;
-  font-weight: 650;
-  padding: 3px 11px;
-}
-.set-pick-create:hover:not(:disabled) { background: rgba(var(--rgb-accent), 0.26); }
-/* Disabled rather than hidden: the count is the feedback that picking works. */
-.set-pick-create:disabled { opacity: 0.35; }
-.set-pick-cancel {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 22px;
-  height: 22px;
-  border: 1px solid var(--border-strong);
-  border-radius: 6px;
-  background: transparent;
-  color: var(--muted);
-  font-size: 12px;
-}
-.set-pick-cancel:hover { color: var(--text); }
-.set-pick-create:focus-visible,
-.set-pick-cancel:focus-visible { outline: none; box-shadow: var(--focus-ring); }
-
-/* Picking dims the canvas and rings the picks. The overlay is a real button so
-   the click never reaches the terminal underneath. */
 .terminal-pane { position: relative; }
 .terminal-pane.image-drop-target {
   border-color: rgba(var(--rgb-accent), 0.72);
@@ -2034,42 +1764,6 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
   line-height: 1.2;
   white-space: nowrap;
 }
-.terminal-pane.is-picking { opacity: 0.55; }
-.terminal-pane.is-picked {
-  opacity: 1;
-  border-color: rgba(var(--rgb-accent), 0.7);
-}
-.pane-pick-overlay {
-  position: absolute;
-  inset: 0;
-  z-index: 5;
-  display: flex;
-  align-items: flex-start;
-  justify-content: flex-end;
-  padding: 6px;
-  border: 0;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--accent);
-  font-size: 14px;
-  font-weight: 700;
-  cursor: pointer;
-}
-.terminal-pane.is-picked .pane-pick-overlay { background: rgba(var(--rgb-accent), 0.10); }
-.pane-pick-overlay:focus-visible { outline: none; box-shadow: inset var(--focus-ring); }
-
-.session-row.is-picking { opacity: 0.7; }
-.session-row.is-picked {
-  opacity: 1;
-  background: var(--accent-soft);
-  box-shadow: inset 0 0 0 1px var(--accent-line);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .set-pick-bar { animation: none; }
-  .set-pick-dot { animation: none; }
-}
-
 /* -------- Pane minimap --------
    Focus mode draws one pane, so the minimap is how the rest stay reachable. */
 
@@ -2265,6 +1959,12 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
   justify-content: center;
 }
 .composer-btn svg { display: block; }
+.composer-btn.agent-control-toggle {
+  width: auto;
+  padding-inline: 9px;
+  font-size: 11px;
+  white-space: nowrap;
+}
 .composer-btn:hover { color: var(--text); border-color: var(--accent-line); }
 .composer-btn.listening {
   width: auto;
@@ -2529,35 +2229,26 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
   border-color: var(--error);
 }
 
+/* Each width fits its longest reading: "Disconnected", "100% 1.2G", "240",
+   "1234 l/s". A clipped number reads as a different number. */
 .status-metric[data-metric="connection"] {
-  flex: 0 0 116px;
-  min-width: 116px;
-}
-
-.status-metric[data-metric="agents"],
-.status-metric[data-metric="shells"] {
-  flex: 0 0 62px;
-  min-width: 62px;
-}
-
-.status-metric[data-metric="tasks"] {
-  flex: 0 0 128px;
-  min-width: 128px;
+  flex: 0 0 140px;
+  min-width: 140px;
 }
 
 .status-metric[data-metric="performance"] {
-  flex: 0 0 72px;
-  min-width: 72px;
+  flex: 0 0 108px;
+  min-width: 108px;
 }
 
 .status-metric[data-metric="fps"] {
-  flex: 0 0 56px;
-  min-width: 56px;
+  flex: 0 0 64px;
+  min-width: 64px;
 }
 
 .status-metric[data-metric="activity"] {
-  flex: 0 0 82px;
-  min-width: 82px;
+  flex: 0 0 112px;
+  min-width: 112px;
 }
 
 .status-bar-trailing {
@@ -2860,24 +2551,38 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
   min-height: 28px;
 }
 
+/* Two lines with the trend beside them, so every card shows at the panel's
+   smallest height and the panel doesn't have to scroll. */
 .status-performance-cell,
 .status-activity-cell {
   display: grid;
-  gap: 2px;
-  padding: 6px 8px;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 1px 8px;
+  padding: 6px 10px;
   border: 1px solid var(--border);
   border-radius: 8px;
   background: var(--surface-1);
 }
 
 .status-cell-label {
+  grid-column: 1 / 3;
   color: var(--muted);
+  font-size: 10px;
+  line-height: 14px;
+  letter-spacing: 0.04em;
   text-transform: uppercase;
 }
 
 .status-cell-value {
   color: var(--text);
+  font-size: 13px;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+  line-height: 18px;
 }
+
+.status-cell-meta { font-size: 11px; line-height: 18px; }
 
 .status-cell-meta,
 .status-row-meta {
@@ -2919,6 +2624,9 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
 }
 
 .status-sparkline {
+  grid-column: 3;
+  grid-row: 1 / 3;
+  align-self: center;
   width: 72px;
   height: 18px;
   color: var(--accent);
@@ -2985,19 +2693,6 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
   }
 }
 
-@media (max-width: 620px) {
-  .status-metric[data-metric="shells"]:not([data-severity="warn"]):not([data-severity="danger"]),
-  .status-metric[data-metric="tasks"]:not([data-severity="warn"]):not([data-severity="danger"]) {
-    display: none;
-  }
-}
-
-@media (max-width: 540px) {
-  .status-metric[data-metric="agents"]:not([data-severity="warn"]):not([data-severity="danger"]) {
-    display: none;
-  }
-}
-
 .status-live,
 .status-alert {
   position: absolute;
@@ -3014,20 +2709,12 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
 
 /* -------- Menus that open upward from the composer -------- */
 
-.new-pane-menu-head {
-  padding: 6px 9px 4px;
-  color: var(--muted);
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.07em;
-  text-transform: uppercase;
-}
 @keyframes menu-rise {
   from { opacity: 0; transform: translateY(5px); }
   to   { opacity: 1; transform: translateY(0); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .new-pane-menu, .toast, .help-overlay { animation: none; }
+  .toast, .help-overlay { animation: none; }
 }
 
 .palette {
@@ -3236,12 +2923,10 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
    adopts it. An author `display` beats the hidden attribute's UA rule, so
    [hidden] has to be restored explicitly. */
 
-/* Row 2 and column 2 are the transient ones: the focus-set pick bar and the
-   focus-mode minimap. Both tracks are `auto`, so an absent element costs
-   nothing rather than reserving a gap. */
-.set-pick-bar  { grid-row: 2; grid-column: 1 / -1; }
-.terminal-host { grid-row: 3; grid-column: 1; }
-.pane-minimap  { grid-row: 3; grid-column: 2; }
+/* Column 2 holds the focus-mode minimap. Its track is `auto`, so while the
+   minimap is absent it costs nothing rather than reserving a gap. */
+.terminal-host { grid-column: 1; }
+.pane-minimap  { grid-column: 2; }
 
 .terminal-pane.is-files {
   grid-template-rows: var(--pane-head-h) minmax(0, 1fr);
@@ -3690,7 +3375,7 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
 .preview-placeholder {
   position: relative;
   overflow: hidden;
-  background: #ffffff;
+  background: rgb(var(--rgb-deep));
 }
 .preview-empty {
   position: absolute;
@@ -3698,11 +3383,10 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
   display: flex;
   align-items: center;
   justify-content: center;
-  color: #6b6580;
+  color: var(--muted);
   font-family: var(--font-ui);
   font-size: 12px;
   pointer-events: none;
-  background: linear-gradient(180deg, #f5f4f8 0%, #e8e6ee 100%);
 }
 
 /* -------- Misc -------- */
@@ -3833,11 +3517,10 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
   background: rgba(184,157,255,0.10);
 }
 
-/* -------- Native/window + hierarchy polish -------- */
+/* -------- Window controls and overlays -------- */
 .titlebar,
 .titlebar-sidebar,
-.titlebar-workspace,
-.titlebar-brand {
+.titlebar-workspace {
   -webkit-app-region: drag;
 }
 .titlebar button,
@@ -3922,10 +3605,10 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
   z-index: 1;
   pointer-events: none;
   background:
-    linear-gradient(#eceaf1, #eceaf1) 28px 30px / 42% 18px no-repeat,
-    linear-gradient(#e1dee8, #e1dee8) 28px 66px / 72% 12px no-repeat,
-    linear-gradient(#e7e4ed, #e7e4ed) 28px 92px / 58% 12px no-repeat,
-    linear-gradient(#f4f2f7, #f4f2f7);
+    linear-gradient(var(--surface-2), var(--surface-2)) 28px 30px / 42% 18px no-repeat,
+    linear-gradient(var(--surface-2), var(--surface-2)) 28px 66px / 72% 12px no-repeat,
+    linear-gradient(var(--surface-2), var(--surface-2)) 28px 92px / 58% 12px no-repeat,
+    rgb(var(--rgb-deep));
 }
 .preview-placeholder.loading::after {
   content: "";
@@ -3936,7 +3619,7 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
   width: 40%;
   z-index: 2;
   pointer-events: none;
-  background: linear-gradient(90deg, transparent 0%, rgba(255,255,255,0.55) 48%, transparent 100%);
+  background: linear-gradient(90deg, transparent 0%, rgba(var(--rgb-ink), 0.05) 48%, transparent 100%);
   transform: translateX(-120%);
   animation: browser-skeleton-sheen 1.05s ease-in-out infinite;
 }
@@ -3949,7 +3632,7 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
 .preview-placeholder.loading .preview-empty {
   opacity: 0;
 }
-/* -------- Thin modern browser tabs + full-width drag polish -------- */
+/* -------- Browser tab strip and drag regions -------- */
 .titlebar {
   align-items: center;
   min-height: var(--titlebar-h);
@@ -3958,14 +3641,6 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
   width: 30px;
   height: 28px;
   border-radius: 8px;
-}
-.chrome-btn.agent-control-toggle {
-  width: auto;
-  padding-inline: 9px;
-}
-.chrome-btn.gpu-diagnostics-toggle {
-  width: auto;
-  padding-inline: 9px;
 }
 
 .browser-bar {
@@ -4104,51 +3779,6 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
   padding: 8px 10px 2px;
   border-top: 1px solid var(--border);
 }
-.bg-opacity-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.bg-opacity-label {
-  flex: none;
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--muted);
-}
-.bg-opacity-value {
-  flex: none;
-  min-width: 34px;
-  text-align: right;
-  font-family: var(--font-mono);
-  font-size: 11.5px;
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
-}
-.bg-opacity-slider {
-  flex: 1 1 auto;
-  min-width: 0;
-  -webkit-appearance: none;
-  appearance: none;
-  height: 3px;
-  border-radius: 999px;
-  background: var(--surface-3);
-  outline: none;
-}
-.bg-opacity-slider::-webkit-slider-thumb {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 11px;
-  height: 11px;
-  border-radius: 999px;
-  background: var(--accent);
-  border: none;
-  box-shadow: 0 0 6px var(--accent-glow);
-}
-.bg-opacity-slider:focus-visible {
-  box-shadow: 0 0 0 2px var(--accent-soft);
-}
 
 /* xterm.css hardcodes `.xterm .xterm-viewport { background-color: #000 }` so
    the macOS scrollbar reads as fully opaque. Left alone that keeps the largest
@@ -4165,91 +3795,22 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
    <html data-theme="...">, persisted as settings.theme.
    ========================================================================== */
 
-/* Coven uses the canonical OpenCoven UI graphite surfaces and restrained
-   violet presence token. The persisted theme slug stays coven-purple for
-   compatibility, but color is now reserved for focus rather than surfaces. */
-:root[data-theme="coven-purple"] {
+/* The canonical Coven design, the only presentation Psyche Build ships.
+   Surfaces follow the OpenCoven UI dark ramp (canvas #121212, raised
+   charcoal #191919); ink is warm ivory; muted lavender is the presence and
+   focus colour, porcelain resin its quieter highlight. */
+:root[data-theme="coven"] {
   --rgb-accent: 147, 134, 208;
   --accent: #9386d0;
-  --accent-strong: #6b5bbf;
-  --rgb-deep: 11, 11, 13;
-  --rgb-s1: 19, 19, 21;
-  --rgb-s2: 26, 26, 30;
-  --rgb-s3: 32, 32, 36;
-  --rgb-term: 11, 11, 13;
-  --text: #f1eff4;
-  --text-soft: #b8b4c0;
-  --muted: #7d7883;
-}
-
-:root[data-theme="claude-orange"] {
-  --rgb-accent: 217, 119, 87;
-  --accent: #d97757;
-  --accent-strong: #c2603f;
-  --rgb-deep: 24, 17, 13;
-  --rgb-s1:   32, 24, 19;
-  --rgb-s2:   43, 32, 25;
-  --rgb-s3:   56, 42, 33;
-  --rgb-term: 22, 16, 12;
-  --text: #f8f1ec;
-  --text-soft: #dcc9bd;
-  --muted: #9c8578;
-}
-
-:root[data-theme="codex-blackish"] {
-  --rgb-accent: 196, 202, 214;
-  --accent: #c4cad6;
-  --accent-strong: #9da6b8;
-  --rgb-deep: 15, 15, 17;
-  --rgb-s1:   22, 23, 26;
-  --rgb-s2:   30, 30, 31;
-  --rgb-s3:   43, 44, 48;
-  --rgb-term: 15, 15, 17;
-  --text: #f0f1f4;
-  --text-soft: #c2c6ce;
-  --muted: #858b96;
-}
-
-:root[data-theme="gemini-blue"] {
-  --rgb-accent: 124, 164, 255;
-  --accent: #7ca4ff;
-  --accent-strong: #5b83e0;
-  --rgb-deep: 11, 15, 26;
-  --rgb-s1:   16, 22, 38;
-  --rgb-s2:   24, 32, 52;
-  --rgb-s3:   34, 45, 71;
-  --rgb-term: 9, 13, 23;
-  --text: #eef3fb;
-  --text-soft: #c0cde2;
-  --muted: #7c8aa3;
-}
-
-:root[data-theme="emerald"] {
-  --rgb-accent: 74, 222, 128;
-  --accent: #4ade80;
-  --accent-strong: #2fb463;
-  --rgb-deep: 8, 18, 15;
-  --rgb-s1:   12, 26, 22;
-  --rgb-s2:   19, 37, 31;
-  --rgb-s3:   28, 51, 43;
-  --rgb-term: 6, 15, 12;
-  --text: #eefaf3;
-  --text-soft: #bcd9cb;
-  --muted: #74957f;
-}
-
-:root[data-theme="rose"] {
-  --rgb-accent: 251, 113, 133;
-  --accent: #fb7185;
-  --accent-strong: #e04b64;
-  --rgb-deep: 24, 11, 17;
-  --rgb-s1:   33, 16, 24;
-  --rgb-s2:   45, 23, 33;
-  --rgb-s3:   60, 32, 45;
-  --rgb-term: 20, 9, 14;
-  --text: #fdeef1;
-  --text-soft: #e3c2cb;
-  --muted: #a2808a;
+  --accent-strong: #d7cbea;
+  --rgb-deep: 18, 18, 18;
+  --rgb-s1: 25, 25, 25;
+  --rgb-s2: 33, 33, 33;
+  --rgb-s3: 44, 44, 44;
+  --rgb-term: 25, 25, 25;
+  --text: #f6f0e6;
+  --text-soft: #cdc6bb;
+  --muted: #8f8a83;
 }
 
 /* ==========================================================================
@@ -4266,7 +3827,6 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
 :root[data-surface="solid"] body { background: rgb(var(--rgb-term)); }
 :root[data-surface="solid"] .titlebar-sidebar,
 :root[data-surface="solid"] .rail,
-:root[data-surface="solid"] .mini-rail,
 :root[data-surface="solid"] .tab-strip,
 :root[data-surface="solid"] .composer,
 :root[data-surface="solid"] .browser-bar,
@@ -4274,41 +3834,6 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
 }
-/* The slider only has meaning against the vibrancy material. */
-:root[data-surface="solid"] .bg-opacity-row { opacity: 0.4; }
-
-/* -------- Theme picker (sidebar footer) -------- */
-
-.theme-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 8px;
-}
-.theme-select {
-  flex: 1 1 auto;
-  min-width: 0;
-  height: 26px;
-  padding: 0 6px;
-  border-radius: 7px;
-  border: 1px solid var(--border);
-  background: var(--surface-2);
-  color: var(--text);
-  font-family: inherit;
-  font-size: 11.5px;
-  outline: none;
-}
-.theme-select:focus { border-color: var(--accent-line); }
-.solid-toggle {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-size: 11px;
-  color: var(--muted);
-  user-select: none;
-}
-.solid-toggle input { accent-color: var(--accent); margin: 0; }
 
 /* ============================================================
    Redesign: sidebar chrome, dock rails, overlays
@@ -4338,88 +3863,9 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
   display: flex;
   flex-direction: column;
 }
-.sidebar-settings > summary {
-  list-style: none;
-  cursor: default;
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  height: 22px;
-  padding: 0 5px;
-  border-radius: 5px;
-  color: var(--muted);
-  font-size: 11px;
-}
-.sidebar-settings > summary::-webkit-details-marker { display: none; }
-.sidebar-settings > summary:hover { background: var(--surface-2); color: var(--text-soft); }
-.sidebar-settings[open] > summary { color: var(--text-soft); }
-/* The swatch is the collapsed row's entire preview: it carries the accent, so
-   the row still says which theme is on without spelling it out. */
-.appearance-swatch {
-  flex: none;
-  width: 9px;
-  height: 9px;
-  border-radius: 3px;
-  background: var(--accent);
-}
-.appearance-label { flex: 1 1 auto; min-width: 0; }
-.appearance-caret { flex: none; font-size: 9px; color: var(--faint); transition: transform var(--transition-fast); }
-.sidebar-settings[open] .appearance-caret { transform: rotate(180deg); }
-.theme-row { display: flex; align-items: center; gap: 4px; padding: 4px 5px 2px; }
-.bg-opacity-row { display: flex; align-items: center; gap: 6px; padding: 0 5px 4px; }
-.bg-opacity-label { flex: none; color: var(--muted); font-size: 11px; }
-.bg-opacity-slider { flex: 1 1 auto; min-width: 0; accent-color: var(--accent); }
-.bg-opacity-value {
-  flex: none;
-  width: 34px;
-  text-align: right;
-  color: var(--muted);
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-}
 
-/* New-pane menu — anchored under the sidebar's + button. */
-.new-pane-menu {
-  position: absolute;
-  top: 44px;
-  left: 8px;
-  right: 8px;
-  z-index: 60;
-  padding: 5px;
-  border: 1px solid var(--border-strong);
-  border-radius: 9px;
-  background: rgba(var(--rgb-s1), calc(var(--bg-opacity) * 0.97));
-  backdrop-filter: blur(28px) saturate(1.2);
-  -webkit-backdrop-filter: blur(28px) saturate(1.2);
-  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.5);
-  animation: menu-rise 140ms ease-out;
-}
-.new-pane-menu[hidden] { display: none; }
-.new-pane-item {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  width: 100%;
-  padding: 7px 9px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--text);
-  text-align: left;
-  font-size: 12.5px;
-}
-.new-pane-item:hover { background: var(--accent-soft); }
-.new-pane-glyph { flex: none; color: var(--accent); }
-.new-pane-key {
-  margin-left: auto;
-  font-family: var(--font-mono);
-  font-size: 10px;
-  color: var(--muted);
-}
-.new-pane-sep { height: 1px; background: var(--border); margin: 4px 6px; }
-
-/* Session row anatomy, left to right: git-state glyph · name (+ on-canvas mark,
-   + set swatches) over meta · status dot + worded chip · slide-out close. */
+/* Session row anatomy, left to right: git-state glyph · name (+ on-canvas mark)
+   over meta · status dot + worded chip · slide-out close. */
 
 /* The leading glyph reports the worktree's git state, not the pane's kind —
    the kind is already in the meta line, and "does this lane have work in it"
@@ -4437,24 +3883,16 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
   font-family: var(--font-mono);
   font-size: 11px;
 }
+/* The mark of the agent CLI running in a session, in place of its pane glyph. */
+.agent-mark { display: block; width: 13px; height: 13px; }
+.session-glyph.has-mark { color: var(--text-soft); }
+.app .terminal-pane-glyph.has-mark { color: var(--text-soft); }
+.minimap-glyph .agent-mark { width: 11px; height: 11px; }
 .session-glyph.git-dirty  { color: var(--warn); }
 .session-glyph.git-staged { color: var(--ok); }
 .session-glyph.git-clean  { color: var(--muted); }
 .session-title-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .session-oncanvas { flex: none; color: var(--accent); display: inline-flex; }
-
-/* Set membership is a square in the set's colour. Square vs. round is the
-   whole distinction from a status dot, so it must never be rounded past 2px. */
-.session-sets { flex: none; display: inline-flex; align-items: center; gap: 3px; }
-.session-set-swatch {
-  width: 7px;
-  height: 7px;
-  border-radius: 2px;
-  background: var(--set-1);
-}
-.session-set-swatch[data-set="2"] { background: var(--set-2); }
-.session-set-swatch[data-set="3"] { background: var(--set-3); }
-.session-set-swatch[data-set="4"] { background: var(--set-4); }
 
 .session-state {
   flex: none;
@@ -4474,6 +3912,7 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
 }
 .session-status.status-active { color: var(--ok); }
 .session-status.status-busy { color: #60a5fa; }
+.session-status.status-disconnected,
 .session-status.status-attention { color: var(--warn); }
 .session-status.status-idle { color: var(--muted); }
 .session-status.status-exited { color: var(--error); }
@@ -4640,104 +4079,6 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
   border-radius: 5px;
   padding: 1px 7px;
   white-space: nowrap;
-}
-
-.agent-picker-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 210;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 30px;
-  background: rgba(5, 5, 8, 0.62);
-  animation: menu-rise 140ms ease-out;
-}
-.agent-picker-overlay[hidden] { display: none; }
-.agent-picker {
-  width: min(440px, 100%);
-  border: 1px solid var(--border-strong);
-  border-radius: 12px;
-  padding: 14px;
-  background: rgba(var(--rgb-s1), calc(var(--bg-opacity) * 0.99));
-  box-shadow: 0 40px 100px rgba(0, 0, 0, 0.7);
-  backdrop-filter: blur(30px);
-  -webkit-backdrop-filter: blur(30px);
-}
-.agent-picker-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 4px 6px 12px;
-}
-.agent-picker-title {
-  font-size: 15px;
-  font-weight: 700;
-  color: var(--text);
-}
-.agent-picker-hint {
-  font-size: 11px;
-  color: var(--muted);
-}
-.agent-picker-list {
-  display: grid;
-  gap: 4px;
-  outline: none;
-}
-.agent-picker-option {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  width: 100%;
-  padding: 10px 11px;
-  border: 1px solid transparent;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--text-soft);
-  font: inherit;
-  text-align: left;
-}
-.agent-picker-option:hover,
-.agent-picker-option.is-selected {
-  border-color: var(--border-strong);
-  background: var(--surface-3);
-  color: var(--text);
-}
-.agent-picker-option:focus-visible {
-  outline: none;
-  box-shadow: var(--focus-ring);
-}
-.agent-picker-label {
-  min-width: 0;
-}
-.agent-picker-option-command {
-  flex: none;
-  color: var(--muted);
-  font-family: var(--font-mono);
-  font-size: 11px;
-}
-.agent-picker-option.is-unavailable {
-  color: var(--muted);
-}
-.agent-picker-option.is-unavailable:hover,
-.agent-picker-option.is-unavailable.is-selected {
-  border-color: var(--border);
-  background: transparent;
-  color: var(--muted);
-}
-.agent-picker-option-unavailable {
-  flex: none;
-  max-width: 60%;
-  overflow: hidden;
-  color: var(--muted);
-  font-size: 10px;
-  text-align: right;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-@media (prefers-reduced-motion: reduce) {
-  .agent-picker-overlay { animation: none; }
 }
 
 /* -------- Diff viewer --------
@@ -5031,33 +4372,69 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
   letter-spacing: 0.08em;
 }
 
-.session-project-head .session-project-count {
-  color: rgb(var(--project-accent-rgb) / 0.84);
+/* Project row controls: the Show indicator while panes are hidden, then the
+   browser toggle. Pressed matches the Sessions / Files switch above. */
+.session-project-panes,
+.session-project-browser {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 22px;
+  height: 20px;
+  padding: 0 4px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
 }
 
-.session-project-files {
+/* Icons are masks in currentColor, so the rows stay free of markup strings. */
+.session-project-panes::before,
+.session-project-browser::before {
+  content: "";
   flex: none;
-  padding: 3px 6px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
+  width: 13px;
+  height: 13px;
+  background: currentColor;
+  -webkit-mask: var(--project-control-icon) center / contain no-repeat;
+  mask: var(--project-control-icon) center / contain no-repeat;
+}
+
+.session-project-panes { --project-control-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1.6 8S3.9 3.9 8 3.9 14.4 8 14.4 8 12.1 12.1 8 12.1 1.6 8 1.6 8Z'/%3E%3Ccircle cx='8' cy='8' r='1.8'/%3E%3C/svg%3E"); }
+.session-project-browser { --project-control-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.3' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='8' cy='8' r='6'/%3E%3Cpath d='M2 8h12M8 2c1.8 1.7 2.7 3.7 2.7 6S9.8 12.3 8 14C6.2 12.3 5.3 10.3 5.3 8S6.2 3.7 8 2Z'/%3E%3C/svg%3E"); }
+
+.session-project-panes {
+  border-color: var(--border);
   background: var(--surface-2);
   color: var(--text-soft);
-  font-size: 10px;
-  font-weight: 600;
-  line-height: 1.2;
-  letter-spacing: normal;
-  text-transform: none;
 }
 
-.session-project-files:hover {
+.session-project-panes-count {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: normal;
+}
+
+.session-project-panes:hover,
+.session-project-browser:hover {
   background: var(--surface-3);
   color: var(--text);
 }
 
-.session-project-files:focus-visible {
-  outline: none;
+.session-project-browser[aria-pressed="true"] {
   border-color: var(--border-strong);
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.08);
+  background: rgb(var(--rgb-s3));
+  color: var(--text);
+}
+
+.session-project-panes:focus-visible,
+.session-project-browser:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
 }
 
 /* Notify-only update banner (update/update-banner.mjs). It is a normal-flow
@@ -5066,8 +4443,22 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
    overlay, but they are confined to the preview rectangle inside .detail.
    When the banner appears the workbench shrinks, and the ResizeObserver on
    .detail resyncs native bounds. */
-.app > .update-banner { grid-row: 3; }
-.app > .footer-stack { grid-row: 4; }
+.workspace-save-notice {
+  grid-row: 3;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 14px;
+  background: var(--sidebar-surface);
+  color: var(--warn);
+  border-top: 1px solid currentColor;
+}
+.workspace-save-notice[hidden] { display: none; }
+.workspace-save-notice button { color: var(--text); }
+.app > .update-banner { grid-row: 4; }
+.app > .footer-stack { grid-row: 5; }
 .update-banner {
   display: flex;
   flex-wrap: wrap;
@@ -5111,3 +4502,1213 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
 .update-banner-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .update-checks-row { display: flex; align-items: center; gap: 6px; padding: 0 5px 4px; color: var(--muted); font-size: 11px; }
 .update-checks-row[hidden] { display: none; }
+
+/* A suggestion at the shell prompt, drawn after the cursor over the terminal. */
+.shell-ghost {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 5;
+  /* Readable (about 5:1), and still plainly fainter than what was typed. */
+  color: var(--muted);
+  white-space: pre;
+  pointer-events: none;
+  user-select: none;
+}
+.shell-ghost[hidden] { display: none; }
+
+/* ==========================================================================
+   Coven shell
+   The canonical Coven presentation laid out as an inset dashboard shell: the
+   sidebar sits directly on the canvas, and the workspace — header, canvas,
+   composer and status bar — reads as one raised charcoal card beside it.
+   Declared last so it settles every earlier pass.
+   ========================================================================== */
+
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("./assets/fonts/inter/inter-latin.woff2") format("woff2");
+}
+@font-face {
+  font-family: "EB Garamond";
+  font-style: normal;
+  font-weight: 400 700;
+  font-display: swap;
+  src: url("./assets/fonts/eb-garamond/eb-garamond-latin.woff2") format("woff2");
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 400 700;
+  font-display: swap;
+  src: url("./assets/fonts/jetbrains-mono/jetbrains-mono-latin.woff2") format("woff2");
+}
+
+:root[data-theme="coven"] {
+  --rgb-ink: 246, 240, 230;          /* warm ivory, as channels */
+  --porcelain: #d7cbea;              /* porcelain resin */
+  --on-accent: #17141f;
+  --border: rgba(var(--rgb-ink), 0.075);
+  --border-strong: rgba(var(--rgb-ink), 0.15);
+  --faint: #6c675f;
+  --hover-fill: rgba(var(--rgb-ink), 0.045);
+  --active-fill: rgba(var(--rgb-ink), 0.075);
+  --accent-soft: rgba(var(--rgb-accent), 0.14);
+  --accent-line: rgba(var(--rgb-accent), 0.32);
+  --focus-ring: 0 0 0 3px rgba(var(--rgb-accent), 0.22);
+
+  --font-ui: "Inter", "SF Pro Text", -apple-system, system-ui, sans-serif;
+  /* Coven canon: Inter carries display type; EB Garamond is the editorial
+     voice, kept for moments like a dialog title. */
+  --font-display: "Inter", "SF Pro Display", system-ui, sans-serif;
+  --font-editorial: "EB Garamond", "Iowan Old Style", Georgia, serif;
+  --font-mono: "JetBrains Mono", "SF Mono", ui-monospace, Menlo, monospace;
+
+  --titlebar-h: 42px;
+  /* The rim around the card, the same on every side. Narrow enough that the
+     title row stays centred in the short bar. The radius is the macOS window
+     corner's 16px less the rim, so the rim keeps its width round the corners. */
+  --inset-gap: 4px;
+  --inset-radius: 12px;
+  --sidebar-surface: rgb(var(--rgb-deep));
+  --workspace-surface: rgb(var(--rgb-s1));
+  --workspace-radius: 0;
+}
+
+:root[data-theme="coven"] body {
+  background: rgb(var(--rgb-deep));
+  font-feature-settings: "cv11" on, "ss01" on, "calt" on;
+  letter-spacing: -0.003em;
+}
+
+/* -------- Grid: sidebar | inset card -------- */
+/* .titlebar and .workbench step out of the box tree so their children share
+   one grid with the save and update notices and the footer; every element keeps its id and
+   place in the DOM, so nothing that queries or measures them moves. */
+.app {
+  isolation: isolate;
+  grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
+  /* titlebar, workbench, save and update notices (empty unless shown), footer */
+  grid-template-rows: var(--titlebar-h) minmax(0, 1fr) auto auto auto;
+  background: rgb(var(--rgb-deep));
+}
+.app[data-sidebar="collapsed"] { grid-template-columns: 0 minmax(0, 1fr); }
+.app > .titlebar,
+.app > .workbench { display: contents; }
+
+/* The raised card is painted once, behind the rows it frames. */
+.app::before {
+  content: "";
+  grid-column: 2;
+  grid-row: 1 / -1;
+  z-index: -1;
+  margin: var(--inset-gap) var(--inset-gap) var(--inset-gap) 0;
+  border: 1px solid var(--border);
+  border-radius: var(--inset-radius);
+  background: rgb(var(--rgb-s1));
+  box-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.45),
+    0 18px 48px -24px rgba(0, 0, 0, 0.7);
+  pointer-events: none;
+}
+
+/* The sidebar's top row spans the full titlebar height and closes on the same
+   hairline as the workspace header, so one rule runs across the window. Its
+   contents sit in the same band as the header's, inset by the card gap, so the
+   lights, the toggle, the switch and the workspace title share a line. */
+.titlebar-sidebar {
+  grid-column: 1;
+  grid-row: 1;
+  align-self: stretch;
+  height: var(--titlebar-h);
+  margin-top: 0;
+  padding: var(--inset-gap) 0 0;
+  gap: 0;
+  border-bottom: 1px solid var(--border);
+  background: transparent;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+.titlebar-workspace {
+  grid-column: 2;
+  grid-row: 1;
+  align-self: end;
+  height: calc(var(--titlebar-h) - var(--inset-gap));
+  margin: 0 calc(var(--inset-gap) + 1px) 0 1px;
+  padding: 0 10px 0 10px;
+  border-bottom: 1px solid var(--border);
+  border-radius: var(--inset-radius) var(--inset-radius) 0 0;
+  background: transparent;
+  gap: 6px;
+}
+.app > .workbench > .sidebar {
+  grid-column: 1;
+  grid-row: 2 / -1;
+}
+.app > .workbench > .detail {
+  grid-column: 2;
+  grid-row: 2;
+  margin: 0 calc(var(--inset-gap) + 1px) 0 1px;
+  background: transparent;
+  border-radius: 0;
+}
+.app > .workspace-save-notice {
+  grid-column: 2;
+  grid-row: 3;
+  margin: 0 calc(var(--inset-gap) + 1px) 0 1px;
+}
+.app > .update-banner {
+  grid-column: 2;
+  grid-row: 4;
+  margin: 0 calc(var(--inset-gap) + 1px) 0 1px;
+}
+.app > .footer-stack {
+  grid-column: 2;
+  grid-row: 5;
+  margin: 0 calc(var(--inset-gap) + 1px) calc(var(--inset-gap) + 1px) 1px;
+}
+.app > .footer-stack > .status-bar {
+  border-radius: 0 0 calc(var(--inset-radius) - 1px) calc(var(--inset-radius) - 1px);
+}
+/* Collapsed, the sidebar takes no room at all and the card keeps its whole
+   frame: the left rim matches the other three. */
+.app[data-sidebar="collapsed"] > .titlebar > .titlebar-sidebar { display: none; }
+.app[data-sidebar="collapsed"]::before { margin-left: var(--inset-gap); }
+.app[data-sidebar="collapsed"] > .titlebar > .titlebar-workspace,
+.app[data-sidebar="collapsed"] > .workbench > .detail,
+.app[data-sidebar="collapsed"] > .workspace-save-notice,
+.app[data-sidebar="collapsed"] > .update-banner,
+.app[data-sidebar="collapsed"] > .footer-stack {
+  margin-left: calc(var(--inset-gap) + 1px);
+}
+
+/* Window chrome is never text: a stray drag or select-all must not paint it. */
+.titlebar-sidebar,
+.titlebar-workspace { -webkit-user-select: none; user-select: none; }
+
+/* -------- Sidebar toggle --------
+   One button in one place, whether the sidebar is open or collapsed: right
+   after the window buttons, or at the window's edge in fullscreen, where macOS
+   takes those buttons away. There its icon lines up with the Settings icon. */
+.titlebar { --toggle-x: calc(var(--titlebar-pad-l) + 5px); }
+.app[data-fullscreen="true"] > .titlebar { --toggle-x: 8px; }
+.titlebar-sidebar-toggle {
+  --toggle-size: 28px;
+  grid-column: 1 / -1;
+  grid-row: 1;
+  justify-self: start;
+  align-self: start;
+  width: var(--toggle-size);
+  height: var(--toggle-size);
+  /* Centred in the band between the rim and the title row's hairline. */
+  margin-top: calc((var(--titlebar-h) + var(--inset-gap) - 1px - var(--toggle-size)) / 2);
+  margin-left: var(--toggle-x);
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+}
+.titlebar-sidebar-toggle:hover,
+.titlebar-sidebar-toggle:focus-visible {
+  background: var(--hover-fill);
+  color: var(--text);
+}
+
+/* -------- Project selector --------
+   Which projects the sidebar lists, right after the toggle and fixed there the
+   same way. Beside an open sidebar it stops before the Sessions and Files switch;
+   collapsed, it has the workspace header to itself and carries the active project
+   and branch instead. */
+.project-select {
+  position: relative;
+  /* Above the title bar cells it spans, as the toggle is. */
+  z-index: 4;
+  grid-column: 1 / -1;
+  grid-row: 1;
+  justify-self: start;
+  align-self: start;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: calc(var(--sidebar-w) - var(--toggle-x) - 30px - 64px);
+  height: 28px;
+  margin-top: calc((var(--titlebar-h) + var(--inset-gap) - 1px - 28px) / 2);
+  margin-left: calc(var(--toggle-x) + 30px);
+  padding: 0 5px 0 6px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 550;
+  line-height: 1;
+  letter-spacing: -0.012em;
+  -webkit-app-region: no-drag;
+}
+.app[data-sidebar="collapsed"] .project-select { max-width: min(420px, 50vw); }
+.project-select:hover,
+.project-select[aria-expanded="true"] { background: var(--hover-fill); }
+.project-select:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+.project-select-filter,
+.project-select-name,
+.project-select-branch {
+  overflow: hidden;
+  /* Room for descenders, which the line height of 1 would clip. */
+  padding: 2px 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.project-select-branch {
+  display: none;
+  flex: 0 1 auto;
+  color: var(--muted);
+  font-weight: 450;
+}
+.app[data-sidebar="collapsed"] .project-select-branch:not([hidden]) { display: block; }
+.project-select-more {
+  flex: none;
+  color: var(--muted);
+  font-weight: 450;
+  font-variant-numeric: tabular-nums;
+}
+.app[data-sidebar="collapsed"] .project-select-filter,
+.app[data-sidebar="collapsed"] .project-select-more,
+.app:not([data-sidebar="collapsed"]) .project-select-name { display: none; }
+.project-select-chevron { flex: none; color: var(--faint); }
+.project-select:hover .project-select-chevron,
+.project-select[aria-expanded="true"] .project-select-chevron { color: var(--muted); }
+
+/* Open, the menu lines up with the New Session button and stays inside the
+   sidebar. Collapsed, it hangs from the selector. */
+.project-menu {
+  position: fixed;
+  top: calc(var(--titlebar-h) + 4px);
+  left: 10px;
+  z-index: 120;
+  width: calc(var(--sidebar-w) - 20px);
+  min-width: 200px;
+  max-height: calc(100vh - var(--titlebar-h) - 24px);
+  overflow-y: auto;
+  padding: 5px;
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  background: rgb(var(--rgb-s2));
+  box-shadow:
+    inset 0 1px 0 rgba(var(--rgb-ink), 0.05),
+    0 2px 6px rgba(0, 0, 0, 0.28),
+    0 24px 56px -12px rgba(0, 0, 0, 0.66);
+  transform-origin: 20% 0;
+  animation: project-menu-in 170ms cubic-bezier(0.2, 0.9, 0.25, 1);
+  -webkit-app-region: no-drag;
+}
+.project-menu[hidden] { display: none; }
+.project-menu:focus { outline: none; }
+.app[data-sidebar="collapsed"] .project-menu {
+  left: calc(var(--toggle-x) + 30px);
+  width: 256px;
+}
+@keyframes project-menu-in {
+  from { opacity: 0; transform: translateY(-4px) scale(0.985); }
+  to   { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .project-menu { animation: none; }
+}
+.project-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: 34px;
+  padding: 0 10px 0 7px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-soft);
+  font: inherit;
+  font-size: 13px;
+  letter-spacing: -0.008em;
+  text-align: left;
+}
+.project-menu-item:hover:not(:disabled),
+.project-menu-item:focus {
+  outline: none;
+  background: var(--active-fill);
+  color: var(--text);
+}
+.project-menu-item[aria-checked="true"] { color: var(--text); font-weight: 550; }
+.project-menu-item:disabled { opacity: 0.45; }
+.project-menu-mark {
+  flex: none;
+  display: grid;
+  width: 20px;
+  height: 20px;
+  place-items: center;
+  border-radius: 6px;
+  background: rgb(var(--project-accent-rgb) / 0.16);
+  color: rgb(var(--project-accent-rgb));
+  font-size: 11px;
+  font-weight: 650;
+  line-height: 1;
+}
+.project-menu-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.project-menu-hint {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 400;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* A box on the right, ticked for the projects the sidebar lists. */
+.project-menu-item[role="menuitemcheckbox"]::after {
+  content: "";
+  flex: none;
+  box-sizing: border-box;
+  width: 15px;
+  height: 15px;
+  margin-left: auto;
+  border: 1.5px solid var(--border-strong);
+  border-radius: 5px;
+}
+.project-menu-item[role="menuitemcheckbox"]:hover::after { border-color: var(--muted); }
+.project-menu-item[role="menuitemcheckbox"][aria-checked="true"]::after {
+  border-color: var(--accent);
+  background: var(--project-check) center / 10px no-repeat var(--accent);
+  --project-check: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3 8.5 3.3 3.3L13 5'/%3E%3C/svg%3E");
+}
+/* Beside the box while its project is pointed at: list that project alone. */
+.project-menu-row { position: relative; }
+.project-menu-row > .project-menu-item { padding-right: 10px; }
+.project-menu-row:hover > .project-menu-item,
+.project-menu-row:focus-within > .project-menu-item { background: var(--active-fill); color: var(--text); }
+/* Room for Only after the last text: the hint when there is one, else the name. */
+.project-menu-row:hover .project-menu-item > :last-child,
+.project-menu-row:focus-within .project-menu-item > :last-child { margin-right: 40px; }
+.project-menu-only {
+  position: absolute;
+  top: 6px;
+  right: 31px;
+  height: 22px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 11.5px;
+  opacity: 0;
+}
+.project-menu-row:hover .project-menu-only:not(:disabled),
+.project-menu-row:focus-within .project-menu-only:not(:disabled) { opacity: 1; }
+.project-menu-only:hover,
+.project-menu-only:focus {
+  outline: none;
+  background: var(--hover-fill);
+  color: var(--text);
+}
+.project-menu-all .project-menu-mark {
+  background: var(--muted);
+  -webkit-mask: var(--project-all) center / 14px no-repeat;
+          mask: var(--project-all) center / 14px no-repeat;
+  --project-all: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linejoin='round'%3E%3Cpath d='M2.5 2.5h4v4h-4zM9.5 2.5h4v4h-4zM2.5 9.5h4v4h-4zM9.5 9.5h4v4h-4z'/%3E%3C/svg%3E");
+}
+.project-menu-divider { height: 1px; margin: 5px 7px; background: var(--border); }
+.project-menu-open .project-menu-mark {
+  background: var(--muted);
+  -webkit-mask: var(--project-plus) center / 14px no-repeat;
+          mask: var(--project-plus) center / 14px no-repeat;
+  --project-plus: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round'%3E%3Cpath d='M8 3v10M3 8h10'/%3E%3C/svg%3E");
+}
+.project-menu-key { margin-left: auto; color: var(--muted); font-size: 11.5px; }
+
+/* -------- Adding a project --------
+   One field and one button. The field's own button appears once there is
+   something in it to act on. */
+.add-project-dialog {
+  width: min(440px, calc(100vw - 32px));
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+  border-radius: 16px;
+  background: rgb(var(--rgb-s2));
+  color: var(--text);
+  box-shadow:
+    inset 0 1px 0 rgba(var(--rgb-ink), 0.05),
+    0 2px 6px rgba(0, 0, 0, 0.28),
+    0 40px 96px -16px rgba(0, 0, 0, 0.75);
+}
+.add-project-dialog[open] { animation: add-project-in 200ms cubic-bezier(0.2, 0.9, 0.25, 1); }
+.add-project-dialog::backdrop {
+  background: rgba(5, 4, 9, 0.56);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+@keyframes add-project-in {
+  from { opacity: 0; transform: translateY(6px) scale(0.985); }
+  to   { opacity: 1; transform: none; }
+}
+.add-project { position: relative; padding: 22px; }
+.add-project-step[hidden] { display: none; }
+.add-project h2 {
+  margin: 0;
+  padding-right: 28px;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 20px;
+  letter-spacing: -0.014em;
+  overflow-wrap: anywhere;
+}
+.add-project p {
+  margin: 6px 0 0;
+  color: var(--text-soft);
+  font-size: 12.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.add-project-close {
+  position: absolute;
+  top: 18px;
+  right: 16px;
+  display: grid;
+  width: 28px;
+  height: 28px;
+  place-items: center;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+}
+.add-project-close[hidden] { display: none; }
+.add-project-close:hover { background: var(--hover-fill); color: var(--text); }
+.add-project-field,
+.add-project-folder {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: 46px;
+  border-radius: 12px;
+  color: var(--text);
+  font: inherit;
+  font-size: 13.5px;
+  letter-spacing: -0.008em;
+}
+.add-project-field > svg,
+.add-project-folder > svg { flex: none; color: var(--muted); }
+.add-project-field {
+  margin-top: 16px;
+  padding: 0 7px 0 14px;
+  border: 1px solid var(--border-strong);
+  background: rgba(var(--rgb-deep), 0.5);
+}
+.add-project-field:focus-within { border-color: var(--accent-line); box-shadow: var(--focus-ring); }
+.add-project-field input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+}
+.add-project-field input::placeholder { color: var(--muted); }
+.add-project .add-project-error { margin-top: 9px; color: var(--error); }
+.add-project-error[hidden] { display: none; }
+.add-project-or {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 13px 2px;
+  color: var(--faint);
+  font-size: 11px;
+}
+.add-project-or::before,
+.add-project-or::after { content: ""; flex: 1; height: 1px; background: var(--border); }
+.add-project-folder {
+  padding: 0 14px;
+  border: 1px solid var(--border);
+  background: transparent;
+  text-align: left;
+}
+.add-project-folder:hover:not(:disabled) { background: var(--hover-fill); }
+.add-project-key { margin-left: auto; color: var(--muted); font-size: 11.5px; }
+.add-project-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
+.add-project-button {
+  flex: none;
+  height: 32px;
+  padding: 0 13px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-soft);
+  font: inherit;
+  font-size: 12.5px;
+  letter-spacing: -0.008em;
+}
+.add-project-button[hidden] { display: none; }
+.add-project-button:hover:not(:disabled) { background: var(--hover-fill); color: var(--text); }
+.add-project-button.primary { order: 1; border-color: var(--accent-line); background: var(--accent-soft); color: var(--text); }
+.add-project-button.primary:hover:not(:disabled) { background: rgba(var(--rgb-accent), 0.22); }
+.add-project :is(button, input):disabled { opacity: 0.5; }
+.add-project button:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+.add-project .add-project-path { color: var(--muted); font-size: 12px; }
+.add-project-progress {
+  display: block;
+  width: 100%;
+  height: 3px;
+  margin-top: 18px;
+  overflow: hidden;
+  border: 0;
+  border-radius: 2px;
+  background: rgba(var(--rgb-ink), 0.09);
+  appearance: none;
+  -webkit-appearance: none;
+}
+.add-project-progress::-webkit-progress-bar { background: transparent; }
+.add-project-progress::-webkit-progress-value { border-radius: 2px; background: var(--accent); }
+/* Git says nothing until it has reached GitHub. */
+.add-project-progress:not([value]) { background: var(--accent-line); animation: add-project-wait 1.4s ease-in-out infinite alternate; }
+@keyframes add-project-wait { from { opacity: 0.35; } to { opacity: 1; } }
+
+.projects-location { display: flex; align-items: center; gap: 8px; }
+.projects-location-text {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+  color: var(--text-soft);
+  font-size: 12.5px;
+}
+.projects-location-path {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.projects-location .support-button[hidden] { display: none; }
+.panel-empty .support-button { display: flex; margin-top: 10px; }
+
+/* -------- Sidebar view switch --------
+   Two quiet icons that end on the New Session button's right edge, which leaves
+   the row's width to the project's name. */
+.sidebar-switch {
+  flex: none;
+  display: flex;
+  margin-left: auto;
+  margin-right: 10px;
+  -webkit-app-region: no-drag;
+}
+.sidebar-switch-item {
+  display: grid;
+  width: 26px;
+  height: 26px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+}
+.sidebar-switch-item:hover { color: var(--text); }
+.sidebar-switch-item[aria-pressed="true"] {
+  background: var(--active-fill);
+  color: var(--text);
+}
+.sidebar-switch-item:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+
+/* -------- Site header (inside the card) -------- */
+/* Collapsed, the project selector is the title and this one is only read out. */
+.app[data-sidebar="collapsed"] .titlebar-title {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.titlebar-title {
+  display: inline-flex;
+  /* Not baseline: the branch chip's padding would lift the project name off
+     the title row's line. */
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1;
+  letter-spacing: -0.01em;
+  color: var(--text);
+  white-space: nowrap;
+  user-select: none;
+}
+.titlebar-title-branch {
+  flex: none;
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 2px 7px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 400;
+}
+.titlebar-title-branch[hidden] { display: none; }
+.agent-control-toggle span {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+/* -------- Sidebar -------- */
+.app .rail.sidebar {
+  background: transparent;
+  border-right: 0;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+.sidebar-head { padding: 6px 10px 10px; }
+.sidebar-head .new-session-button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 34px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 9px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: -0.005em;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    0 1px 2px rgba(0, 0, 0, 0.5);
+}
+.sidebar-head .new-session-button::before {
+  content: "";
+  flex: none;
+  width: 15px;
+  height: 15px;
+  background: currentColor;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round'%3E%3Ccircle cx='8' cy='8' r='6.25'/%3E%3Cpath d='M8 5.25v5.5M5.25 8h5.5'/%3E%3C/svg%3E") center / contain no-repeat;
+          mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round'%3E%3Ccircle cx='8' cy='8' r='6.25'/%3E%3Cpath d='M8 5.25v5.5M5.25 8h5.5'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+.sidebar-head .new-session-button:hover {
+  background: color-mix(in srgb, var(--accent) 86%, var(--porcelain));
+}
+.sidebar-head .new-session-button:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px rgb(var(--rgb-deep)), 0 0 0 4px var(--accent);
+}
+
+/* Group label, not a banner: a project reads like a shadcn sidebar group. */
+.session-project > .session-project-head,
+.session-project[data-project-appearance] > .session-project-head {
+  min-height: 30px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  box-shadow: none;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+}
+.session-project > .session-project-head:hover { background: var(--hover-fill); color: var(--text-soft); }
+.session-project-name { color: var(--text-soft); }
+
+.session-row {
+  border-radius: 8px;
+  font-size: 13px;
+}
+.session-row:hover,
+.session-row-wrap:hover .session-row:not(.active) { background: var(--hover-fill); }
+.session-row.active {
+  background: var(--active-fill);
+  color: var(--text);
+}
+.session-title { font-weight: 500; }
+
+/* Settings: one full-width row on the sidebar floor, the same height as the
+   status bar and on the same baseline, so the two read as one footer line
+   running across the window. */
+.app > .workbench > .sidebar { padding-bottom: 0; }
+.sidebar-foot {
+  padding: 0 0 calc(var(--inset-gap) + 1px);
+  border-top: 0;
+  gap: 0;
+}
+.settings-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  height: var(--status-h);
+  padding: 0 12px 0 14px;
+  border: 0;
+  border-top: 1px solid var(--border);
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0;
+  text-align: left;
+  -webkit-app-region: no-drag;
+}
+.settings-row:hover { background: var(--hover-fill); color: var(--text); }
+.settings-row:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 1px var(--accent-line);
+  color: var(--text);
+}
+.settings-row[aria-expanded="true"] { color: var(--text); }
+.settings-row-glyph { flex: none; opacity: 0.85; }
+.settings-row-label { flex: 1 1 auto; min-width: 0; }
+.settings-row-key {
+  padding: 0 5px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--faint);
+  font-size: 10px;
+  line-height: 15px;
+}
+
+/* -------- Card interior -------- */
+.terminal-area { background: transparent; }
+.app .composer,
+.app > .footer-stack > .status-bar {
+  background: transparent;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+.app > .footer-stack > .status-bar {
+  border-top-color: var(--border);
+  color: var(--muted);
+}
+
+::selection { background: rgba(var(--rgb-accent), 0.32); color: var(--text); }
+
+/* -------- Panes: tiled, hairline, focus by edge --------
+   Panes tile the card edge to edge with no frame of their own: the divider
+   between two panes draws the one 1px rule they share, and the card edge
+   bounds the outer ones. Every pane stays equally clear; focus is only the fine
+   lavender edge along the top of the header. Status (starting, failed, exited)
+   and attention are drawn inside the pane so they never double the seam. */
+.app .terminal-host { padding: 0; gap: 1px; --pane-head-h: 30px; --pane-foot-h: 22px; }
+.app .terminal-pane,
+.app .terminal-pane.focused {
+  border: 0;
+  border-radius: 0;
+  background: rgb(var(--rgb-s1));
+  box-shadow: none;
+}
+.app .terminal-pane-branch:is([data-status="starting"], [data-status="failed"], [data-status="exited"]) {
+  border-radius: 0;
+  box-shadow: none;
+}
+.app .terminal-pane-branch:is([data-status="starting"], [data-status="failed"], [data-status="exited"]) > .terminal-pane:not(.needs-attention),
+.app .terminal-host > .terminal-pane:is([data-status="starting"], [data-status="failed"], [data-status="exited"]):not(.needs-attention) {
+  box-shadow: inset 2px 0 0 rgba(var(--pane-status-rgb), 0.6);
+}
+.app .terminal-pane.needs-attention,
+.app .terminal-pane.focused.needs-attention {
+  box-shadow: inset 0 0 0 1px rgba(251, 191, 36, 0.45);
+}
+.app .terminal-pane-divider {
+  border: 0;
+  background: linear-gradient(var(--border), var(--border)) center / 100% 1px no-repeat;
+}
+.app .terminal-pane-divider.is-row { background-size: 1px 100%; }
+.app .terminal-pane-divider:hover,
+.app .terminal-pane-divider:focus-visible {
+  background-image: linear-gradient(rgba(var(--rgb-accent), 0.7), rgba(var(--rgb-accent), 0.7));
+}
+
+.app .terminal-pane-header,
+.app .terminal-pane.focused:not(.needs-attention) .terminal-pane-header {
+  position: relative;
+  padding: 0 8px 0 12px;
+  border-bottom: 1px solid var(--border);
+  background: transparent;
+  font-size: 12.5px;
+}
+.app .terminal-pane.focused:not(.needs-attention) .terminal-pane-header::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(var(--rgb-accent), 0.85) 18%, rgba(var(--rgb-accent), 0.85) 82%, transparent);
+}
+.app .terminal-pane-glyph {
+  width: auto;
+  height: auto;
+  background: transparent;
+  color: var(--muted);
+}
+.app .terminal-pane-title { font-weight: 500; letter-spacing: -0.005em; }
+.app .terminal-pane-meta { color: var(--faint); }
+
+.app .terminal-pane-footer {
+  border-top: 1px solid var(--border);
+  background: transparent;
+  color: var(--faint);
+  font-size: 10px;
+}
+.app .terminal-pane-footer-item,
+.app .terminal-pane-footer-overflow { border-right: 0; padding: 0 10px 0 12px; }
+.app .terminal-pane-footer-item + .terminal-pane-footer-item { padding-left: 4px; }
+.app .pane-footer-item-label { color: var(--faint); letter-spacing: 0.06em; }
+.app .pane-footer-item-value { color: var(--muted); }
+
+/* -------- Settings dialog -------- */
+.help-overlay { background: rgba(var(--rgb-deep), 0.62); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
+.app .help-card {
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: rgb(var(--rgb-s1));
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.5), 0 32px 80px -24px rgba(0, 0, 0, 0.8);
+}
+.app .help-head { align-items: center; margin-bottom: 18px; }
+.app .help-title {
+  font-family: var(--font-editorial);
+  font-size: 24px;
+  font-weight: 500;
+  color: var(--text);
+}
+.app .help-sub { flex: 1 1 auto; color: var(--faint); font-size: 11.5px; }
+.settings-section + .settings-section {
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+}
+.settings-section-title {
+  margin: 0 0 10px;
+  color: var(--faint);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+.settings-section:has(> .update-checks-row[hidden]) { display: none; }
+.settings-card .update-checks-row { padding: 0; color: var(--text-soft); font-size: 12.5px; }
+.app .support-button {
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-soft);
+  font-size: 12.5px;
+}
+.app .support-button:hover:not(:disabled) { background: var(--hover-fill); color: var(--text); }
+
+/* -------- Sidebar trees: branched menu --------
+   Projects and their sessions, and files, read as one branched tree: a quiet
+   trunk under each open head, a curved branch into every child, and an accent
+   reach drawn from the head down to the active child. A 2px rail on the left
+   edge carries a marker beside the current project. Idle items rest in muted
+   ink; the active one takes the accent. Motion is keyed by main.js to what
+   changed since the last render, so a rebuild never replays it, and like
+   every animation here it moves only transform and opacity. */
+.session-list,
+.file-tree {
+  --tree-line: rgba(var(--rgb-ink), 0.13);
+  --tree-reach-color: var(--accent);
+  --tree-ink: color-mix(in srgb, var(--text) 58%, transparent);
+  --tree-ease: cubic-bezier(0.23, 1, 0.32, 1);
+  --tree-fold-ms: 300ms;
+  --tree-draw-ms: 400ms;
+}
+.session-list {
+  --tree-r: 6px;
+  --tree-trunk: 11.5px;
+  --tree-row-x: 22px;
+  background: linear-gradient(rgba(var(--rgb-ink), 0.05), rgba(var(--rgb-ink), 0.05))
+    0 0 / 2px 100% no-repeat local;
+}
+
+/* Section heads: one per project. */
+.session-list .session-project { position: relative; }
+.session-list .session-project > .session-project-head { padding-left: 6px; }
+.session-list .session-disclosure {
+  flex: 0 0 12px;
+  width: 12px;
+  color: var(--faint);
+  font-size: 9px;
+}
+.session-list .session-project-name { color: var(--tree-ink); }
+/* Two projects with one name: the folder each is in tells them apart. */
+.session-project-name.has-hint { flex: 0 1 auto; }
+.session-project-hint {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0;
+  text-overflow: ellipsis;
+  text-transform: none;
+  white-space: nowrap;
+}
+.titlebar-title-hint {
+  margin-left: 6px;
+  color: var(--muted);
+  font-weight: 400;
+}
+.session-list .session-project.is-current .session-project-name { color: var(--text); }
+.session-list .session-project.is-current::before {
+  content: "";
+  position: absolute;
+  z-index: 3;
+  left: -6px;
+  top: 6px;
+  width: 2px;
+  height: 18px;
+  border-radius: 999px;
+  background: var(--accent);
+  box-shadow: 0 0 8px rgba(var(--rgb-accent), 0.45);
+  pointer-events: none;
+}
+.session-list .session-project.is-marker-gliding::before {
+  animation: tree-marker-glide var(--tree-fold-ms) var(--tree-ease) both;
+}
+
+/* Trunk: drawn by the children group itself, stopping where the last row's
+   branch curves away. The reach is laid over it, at a length main.js measures
+   to the active row, and draws by growing down from the head. */
+.session-list .session-project-children {
+  position: relative;
+  background-image: linear-gradient(var(--tree-line), var(--tree-line));
+  background-repeat: no-repeat;
+  background-position: var(--tree-trunk) 0;
+  background-size: 1px calc(100% - var(--session-row-h) / 2 - var(--tree-r));
+}
+.session-list .session-project-children.has-reach::after {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  left: calc(var(--tree-trunk) - 0.25px);
+  top: 0;
+  width: 1.5px;
+  height: max(0px, calc(var(--tree-reach) - var(--tree-r)));
+  background: var(--tree-reach-color);
+  transform-origin: top;
+  pointer-events: none;
+}
+.session-list .session-project-children.is-drawing::after {
+  animation: tree-draw-down var(--tree-draw-ms) var(--tree-ease) both;
+}
+.session-list .session-row-wrap { margin-left: var(--tree-row-x); }
+.session-list .session-row-wrap::before {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  left: calc(var(--tree-trunk) - var(--tree-row-x));
+  top: calc(50% - var(--tree-r));
+  width: calc(var(--tree-row-x) - var(--tree-trunk) - 3px);
+  height: var(--tree-r);
+  border: 0 solid var(--tree-line);
+  border-left-width: 1px;
+  border-bottom-width: 1px;
+  border-bottom-left-radius: var(--tree-r);
+  pointer-events: none;
+}
+.session-list .session-row-wrap.is-reach-end::before {
+  left: calc(var(--tree-trunk) - var(--tree-row-x) - 0.25px);
+  border-color: var(--tree-reach-color);
+  border-left-width: 1.5px;
+  border-bottom-width: 1.5px;
+  transform-origin: left;
+}
+.session-list .session-project-children.is-drawing .session-row-wrap.is-reach-end::before {
+  animation: tree-elbow-draw calc(var(--tree-draw-ms) * 0.45) var(--tree-ease)
+    calc(var(--tree-draw-ms) * 0.7) both;
+}
+
+/* A row's second line: its branch, then anything the title and status leave
+   unsaid. When the line runs short the branch gives way first; the detail
+   keeps up to two thirds of the line, so an agent's name stays whole. */
+.session-list .session-sub {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.session-row-branch {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 1 auto;
+  gap: 4px;
+  min-width: 0;
+}
+.session-row-branch::before {
+  content: "";
+  flex: none;
+  width: 10px;
+  height: 10px;
+  background: currentColor;
+  -webkit-mask: var(--branch-icon) center / contain no-repeat;
+  mask: var(--branch-icon) center / contain no-repeat;
+  --branch-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round'%3E%3Ccircle cx='4.5' cy='3.5' r='1.9'/%3E%3Ccircle cx='4.5' cy='12.5' r='1.9'/%3E%3Ccircle cx='11.5' cy='5' r='1.9'/%3E%3Cpath d='M4.5 5.4v5.2M11.5 6.9c0 2.4-2.4 2.6-7 2.8'/%3E%3C/svg%3E");
+}
+.session-row-branch-name,
+.session-row-detail {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.session-row-branch-state { flex: none; }
+.session-row-branch.is-missing { color: var(--warn); }
+.session-row-detail { flex: none; max-width: 66%; }
+/* A lost connection's state is the one word the row must keep whole. */
+.session-row.status-disconnected .session-row-detail { max-width: none; }
+.session-row-detail::before { content: "·"; margin: 0 5px; color: var(--faint); }
+
+/* Rows: muted ink at rest, full ink under the pointer, accent when active.
+   The reach marks the active row, so the row's own edge bar stands down. */
+.session-list .session-row.active::before { content: none; }
+.session-list .session-row:not(.active):not(.needs-attention) .session-title { color: var(--tree-ink); }
+.session-list .session-row-wrap:hover .session-row:not(.active) .session-title { color: var(--text); }
+.session-list .session-row.active .session-title { color: var(--porcelain); }
+
+/* Fold and unfold. Only one toggled group moves: its children fade in or out
+   where they stand, and everything below it glides from its old place to its
+   new one. A folding group's children are an inert copy, held over the gap
+   until main.js removes it. */
+.session-list .is-unfolding > :last-child {
+  animation: tree-children-in var(--tree-fold-ms) var(--tree-ease) both;
+}
+.session-list .is-folding > .tree-ghost {
+  position: absolute;
+  z-index: 0;
+  top: var(--tree-ghost-top, 0);
+  right: 0;
+  left: 0;
+  pointer-events: none;
+  animation: tree-children-out var(--tree-fold-ms) var(--tree-ease) both;
+}
+.session-list .is-tree-shifting {
+  position: relative;
+  z-index: 1;
+  animation: tree-shift var(--tree-fold-ms) var(--tree-ease) both;
+}
+
+/* Files: the same tree over a flat, virtualized list. main.js hands each row
+   the trunks that pass beside it as spans, by column. */
+.file-tree {
+  --tree-r: 5px;
+  --tree-indent: 14px;
+}
+.file-tree .file-row { position: relative; color: var(--tree-ink); }
+.file-tree .file-row.is-dir .file-name { color: color-mix(in srgb, var(--text) 78%, transparent); }
+.file-tree .file-row:hover,
+.file-tree .file-row:hover .file-name { color: var(--text); }
+.file-tree .file-row.is-reach-head .file-name { color: var(--text); }
+.file-tree .file-row.selected {
+  background: transparent;
+  color: var(--porcelain);
+  font-weight: 500;
+}
+.file-tree .file-row.selected:hover { background: var(--hover-fill); }
+.file-row > .tree-guide,
+.file-row > .tree-elbow,
+.file-row > .tree-reach {
+  position: absolute;
+  left: calc(14.5px + var(--tree-col) * var(--tree-indent));
+  pointer-events: none;
+}
+.file-row > .tree-guide {
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--tree-line);
+}
+.file-row > .tree-guide.is-tail { top: 50%; }
+.file-row > .tree-elbow {
+  top: 0;
+  height: 50%;
+  width: calc(var(--tree-indent) - 6.5px);
+  border: 0 solid var(--tree-line);
+  border-left-width: 1px;
+  border-bottom-width: 1px;
+  border-bottom-left-radius: var(--tree-r);
+  background: none;
+}
+.file-row:not(.is-dir) > .tree-elbow { width: calc(var(--tree-indent) + 3.5px); }
+.file-row > .tree-reach {
+  z-index: 1;
+  transform-origin: top;
+  top: 0;
+  bottom: 0;
+  width: 1.5px;
+  margin-left: -0.25px;
+  background: var(--tree-reach-color);
+}
+.file-row > .tree-reach.tree-elbow {
+  bottom: auto;
+  width: calc(var(--tree-indent) - 6.5px);
+  border-color: var(--tree-reach-color);
+  border-left-width: 1.5px;
+  border-bottom-width: 1.5px;
+  background: none;
+  transform-origin: left;
+}
+.file-row:not(.is-dir) > .tree-reach.tree-elbow { width: calc(var(--tree-indent) + 3.5px); }
+.file-tree.is-drawing .tree-reach {
+  animation: tree-draw-down calc(var(--tree-draw-ms) / var(--tree-reach-n)) linear
+    calc(var(--tree-draw-ms) / var(--tree-reach-n) * var(--tree-reach-i)) both;
+}
+.file-tree.is-drawing .tree-reach.tree-elbow {
+  animation-name: tree-elbow-draw;
+  animation-timing-function: var(--tree-ease);
+}
+.file-tree .file-row.is-unfolding {
+  animation: tree-row-in 240ms var(--tree-ease) calc(var(--tree-unfold-i) * 18ms) both;
+}
+.file-tree .file-row.is-folding {
+  animation: tree-row-out 160ms var(--tree-ease) both;
+  pointer-events: none;
+}
+
+@keyframes tree-draw-down { from { transform: scaleY(0); } }
+@keyframes tree-elbow-draw { from { opacity: 0; transform: scaleX(0.2); } }
+@keyframes tree-marker-glide { from { transform: translateY(var(--tree-marker-from, 0)); } }
+@keyframes tree-shift { from { transform: translateY(var(--tree-shift, 0)); } }
+@keyframes tree-children-in { from { opacity: 0; transform: translateY(-3px); } }
+@keyframes tree-children-out { to { opacity: 0; transform: translateY(-3px); } }
+@keyframes tree-row-in { from { opacity: 0; transform: translateY(-4px); } }
+@keyframes tree-row-out { to { opacity: 0; transform: translateY(-3px); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .session-list .is-unfolding > :last-child,
+  .session-list .is-folding > .tree-ghost,
+  .session-list .is-tree-shifting,
+  .session-list .session-project.is-marker-gliding::before,
+  .session-list .session-project-children.is-drawing::after,
+  .session-list .session-project-children.is-drawing .session-row-wrap.is-reach-end::before,
+  .file-tree.is-drawing .tree-reach,
+  .file-tree .file-row.is-unfolding,
+  .file-tree .file-row.is-folding {
+    animation: none;
+  }
+}

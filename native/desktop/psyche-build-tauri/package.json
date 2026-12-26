@@ -1,7 +1,7 @@
 {
   "name": "psyche-build-tauri",
   "private": true,
-  "version": "0.0.3",
+  "version": "0.0.6",
   "scripts": {
     "build:web": "node scripts/build-web.mjs",
     "build:web:debug": "node scripts/build-web.mjs --debug",
@@ -12,28 +12,28 @@
     "serve:web": "vite web --config vite.config.mjs --host 127.0.0.1 --port 1420 --strictPort"
   },
   "dependencies": {
-    "@codemirror/commands": "6.11.1",
+    "@codemirror/commands": "6.11.2",
     "@codemirror/lang-css": "6.3.1",
     "@codemirror/lang-html": "6.4.12",
     "@codemirror/lang-javascript": "6.2.5",
     "@codemirror/lang-json": "6.0.2",
-    "@codemirror/lang-markdown": "6.5.2",
+    "@codemirror/lang-markdown": "6.5.3",
     "@codemirror/lang-python": "6.2.1",
     "@codemirror/lang-rust": "6.0.2",
     "@codemirror/lang-xml": "6.1.0",
-    "@codemirror/lang-yaml": "6.1.3",
+    "@codemirror/lang-yaml": "6.1.4",
     "@codemirror/language": "6.13.1",
     "@codemirror/legacy-modes": "6.5.5",
     "@codemirror/state": "6.7.6",
-    "@codemirror/view": "6.43.15",
+    "@codemirror/view": "6.44.4",
     "@lezer/highlight": "1.2.5",
     "@opencoven/psyche-vim-core": "workspace:*",
-    "@tauri-apps/plugin-clipboard-manager": "^2.3.2",
+    "@tauri-apps/plugin-clipboard-manager": "2.3.2",
     "codemirror": "6.0.2"
   },
   "devDependencies": {
-    "@tauri-apps/cli": "2.12.4",
+    "@tauri-apps/cli": "2.13.1",
     "esbuild": "0.28.2",
-    "vite": "8.3.8"
+    "vite": "8.4.5"
   }
 }

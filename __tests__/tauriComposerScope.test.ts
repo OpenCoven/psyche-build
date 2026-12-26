@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -200,11 +200,34 @@ describe('Tauri composer target', () => {
       expect(collapsed?.[1]).not.toContain('display: none');
     });
 
-    it('opens on Command-K only, leaving Control-K to the terminal', () => {
-      expect(mainJs).toContain(
-        'if (e.metaKey && !e.ctrlKey && e.code === "KeyK" && !e.altKey && !e.shiftKey) {',
+    it('opens on Command-Shift-K, leaving Command-K and Control-K to the terminal', () => {
+      expect(mainJs).toContain('if (e.metaKey && !e.ctrlKey && e.code === "KeyK" && !e.altKey) {');
+      expect(mainJs).toMatch(
+        /if \(e\.shiftKey\) \{\s*e\.preventDefault\(\);\s*toggleComposer\(\);\s*return;\s*\}\s*if \(clearFocusedTerminal\(\)\) e\.preventDefault\(\);/,
       );
       expect(functionSource(mainJs, 'toggleComposer')).toContain('commandInput.focus()');
+    });
+
+    it('clears only the terminal pane that holds focus on Command-K', () => {
+      const clear = vi.fn();
+      const hostChildren = new Set<unknown>();
+      const host = { contains: (node: unknown) => hostChildren.has(node) };
+      const thread = { id: 't1', host, term: { clear } };
+      const documentRef = { activeElement: null as unknown };
+      const clearFocusedTerminal = Function(
+        'document', 'findThread', 'state',
+        `"use strict"; return (${functionSource(mainJs, 'clearFocusedTerminal')});`,
+      )(documentRef, (id: string) => (id === 't1' ? thread : null), { activeThreadId: 't1' }) as () => boolean;
+
+      documentRef.activeElement = { id: 'composer-input' };
+      expect(clearFocusedTerminal()).toBe(false);
+      expect(clear).not.toHaveBeenCalled();
+
+      const textarea = { id: 'xterm-helper-textarea' };
+      hostChildren.add(textarea);
+      documentRef.activeElement = textarea;
+      expect(clearFocusedTerminal()).toBe(true);
+      expect(clear).toHaveBeenCalledTimes(1);
     });
 
     it('opens whenever the input gains focus and stays open during a call', () => {

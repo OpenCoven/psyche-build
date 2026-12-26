@@ -68,7 +68,14 @@ pub fn run() {
         builder.plugin(tauri_plugin_dialog::init())
     } else {
         builder
-            .plugin(tauri_plugin_opener::init())
+            // Its page script takes over clicks on target="_blank" links in every
+            // view. In a browser pane that swallows the click: those links are
+            // opened as tabs instead.
+            .plugin(
+                tauri_plugin_opener::Builder::new()
+                    .open_js_links_on_click(false)
+                    .build(),
+            )
             .plugin(tauri_plugin_dialog::init())
             .plugin(tauri_plugin_clipboard_manager::init())
     };
@@ -76,11 +83,41 @@ pub fn run() {
         .manage(runtime_diagnostics_state)
         .manage(support_bundle::SupportBundleJobs::default())
         .manage(native_project_authority)
+        .manage(ProjectSources::default())
         .manage(UpdateCheck::from_startup())
         .manage(MetricsState::default())
         .manage(ControlProviderState::default())
         .manage(BrowserShortcutAuthorizations::default())
         .manage(BrowserAutomationAuthorizations::default())
+        // Project authority is reconciled once per main-window *document*.
+        // When the trusted main webview starts loading a page (first launch
+        // or a reload), suspend authority until that page reconciles its
+        // restored workspace. Child browser webviews never reach this.
+        .on_page_load(|webview, payload| {
+            if webview.label() == "main" && matches!(payload.event(), PageLoadEvent::Started) {
+                // Every document starts with the sidebar open, and the window
+                // controls show whenever it is. Undo a collapse left by the
+                // previous document, even if this page never finishes loading.
+                if let Err(error) = platform::set_window_controls_visible(&webview.window(), true) {
+                    log::warn!("window controls unavailable: {error}");
+                }
+                let document = webview
+                    .app_handle()
+                    .state::<NativeProjectAuthority>()
+                    .begin_main_document();
+                // Terminal attach clients belong to the document that started
+                // them. Take them now, in the same step that retires that
+                // document, so no attach can slip between; end them off the
+                // event loop so the reloaded page can re-attach its tmux
+                // sessions.
+                let previous = pty_launch::ATTACH_CLIENTS.lock().begin_document(document);
+                if !previous.is_empty() {
+                    tauri::async_runtime::spawn_blocking(move || {
+                        pty_launch::release_attach_clients(previous)
+                    });
+                }
+            }
+        })
         .invoke_handler(|invoke| {
             if !acceptance::command_allowed(invoke.message.command()) {
                 invoke
@@ -94,6 +131,10 @@ pub fn run() {
                 pane_session_metrics,
                 canonical_project_path,
                 native_project_open,
+                native_project_init,
+                native_project_location,
+                native_project_clone,
+                native_project_clone_cancel,
                 native_project_reconcile,
                 native_project_close,
                 pty_write,
@@ -114,6 +155,7 @@ pub fn run() {
                 browser_destroy,
                 browser_destroy_many,
                 browser_current_url,
+                browser_adopt_document,
                 browser_reload,
                 browser_eval,
                 browser_script,
@@ -128,6 +170,7 @@ pub fn run() {
                 native_session_create,
                 native_session_list,
                 native_session_stop,
+                native_session_activity,
                 native_session_capture,
                 agent_skills,
                 fs_list_dir,
@@ -148,6 +191,7 @@ pub fn run() {
                 control_state,
                 runtime_diagnostics,
                 runtime_process_metrics,
+                window_controls_set_visible,
                 support_bundle_start,
                 support_bundle_status,
                 support_bundle_cancel,

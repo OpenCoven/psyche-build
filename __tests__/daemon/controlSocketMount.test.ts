@@ -1,3 +1,4 @@
+import { mkdtempSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -21,8 +22,14 @@ import type { CovenSessionSummary } from '../../src/daemon/protocol.js';
 let cleanups: Array<() => Promise<void>> = [];
 let tempRoots: string[] = [];
 
+/**
+ * A socket in a directory of its own. The server refuses a directory that
+ * others can write to, which the shared temporary directory is on Linux.
+ */
 function socketPath(): string {
-  return path.join(tmpdir(), `psyche-mount-${randomBytes(6).toString('hex')}.sock`);
+  const directory = mkdtempSync(path.join(tmpdir(), 'pmnt-'));
+  tempRoots.push(directory);
+  return path.join(directory, 's.sock');
 }
 
 function inputCommand(kind: string, payload: unknown) {

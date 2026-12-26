@@ -20,6 +20,13 @@ public final class TerminalSessionRegistry: ObservableObject {
     @Published public private(set) var lastErrorMessage: String?
     @Published public private(set) var sendErrorMessagesByPaneID: [String: String] = [:]
 
+    // A new socket invalidates every stream ID. Only the same pinned host
+    // may reuse a pane's output and resume cursor.
+    @Published public private(set) var connectionRevision: UInt64 = 0
+    private var boundServerID: String?
+    private var boundFingerprint: String?
+    private var canAttach = true
+
     private let client: any TerminalControlling
     private let outputLimit: Int
 
@@ -61,13 +68,34 @@ public final class TerminalSessionRegistry: ObservableObject {
         sendErrorMessagesByPaneID[paneID]
     }
 
+    func retireConnection() {
+        canAttach = false
+        stop()
+        markDisconnected()
+        latestSendAttemptByPaneID.removeAll()
+        clearError()
+        connectionRevision &+= 1
+    }
+
+    func bindConnection(to host: PairedHost) {
+        if boundServerID != host.serverID || boundFingerprint != host.certificateFingerprint {
+            outputByPaneID.removeAll()
+            latestSequenceByPaneID.removeAll()
+        }
+        boundServerID = host.serverID
+        boundFingerprint = host.certificateFingerprint
+        canAttach = true
+        start()
+        connectionRevision &+= 1
+    }
+
     public func start() {
         frameTask?.cancel()
         frameTask = Task { [weak self] in
             guard let frames = await self?.client.incomingFrames() else { return }
             for await frame in frames {
                 guard !Task.isCancelled else { return }
-                await self?.receive(frame)
+                self?.receive(frame)
             }
         }
     }
@@ -79,6 +107,8 @@ public final class TerminalSessionRegistry: ObservableObject {
 
     /// Attaches exactly the panes asked for, detaching anything else first.
     public func show(primary: String?, secondary: String? = nil) async {
+        guard canAttach, !Task.isCancelled else { return }
+        let revision = connectionRevision
         var desired: [String] = []
         for paneID in [primary, secondary].compactMap({ $0 }) where !desired.contains(paneID) {
             desired.append(paneID)
@@ -89,9 +119,11 @@ public final class TerminalSessionRegistry: ObservableObject {
 
         for paneID in sessions.keys where !desired.contains(paneID) {
             await detach(paneID)
+            guard revision == connectionRevision else { return }
         }
         for paneID in desired where sessions[paneID] == nil {
             await attach(paneID)
+            guard revision == connectionRevision else { return }
         }
 
         attachedPaneIDs = desired.filter { sessions[$0] != nil }
@@ -137,9 +169,11 @@ public final class TerminalSessionRegistry: ObservableObject {
 
     public func resize(paneID: String, columns: Int, rows: Int) async {
         guard let session = sessions[paneID] else { return }
+        let revision = connectionRevision
         do {
             try await client.resize(streamID: session.streamID, columns: columns, rows: rows)
         } catch {
+            guard revision == connectionRevision else { return }
             publishGeneralError(error.localizedDescription)
         }
     }
@@ -169,11 +203,13 @@ public final class TerminalSessionRegistry: ObservableObject {
     // MARK: - Internals
 
     private func attach(_ paneID: String) async {
+        let revision = connectionRevision
         do {
             let session = try await client.attach(
                 paneID: paneID,
                 sinceSequence: latestSequenceByPaneID[paneID]
             )
+            guard revision == connectionRevision else { return }
             sessions[paneID] = session
             paneIDByStreamID[session.streamID] = paneID
 
@@ -188,11 +224,13 @@ public final class TerminalSessionRegistry: ObservableObject {
             // the replay frame carrying that sequence has not arrived yet, and
             // seeding the cursor with it would make us drop the replay itself.
         } catch {
+            guard revision == connectionRevision else { return }
             publishGeneralError(error.localizedDescription)
         }
     }
 
     private func detach(_ paneID: String) async {
+        let revision = connectionRevision
         guard let session = sessions.removeValue(forKey: paneID) else { return }
         paneIDByStreamID.removeValue(forKey: session.streamID)
         attachedPaneIDs.removeAll { $0 == paneID }
@@ -200,6 +238,7 @@ public final class TerminalSessionRegistry: ObservableObject {
         do {
             try await client.detach(streamID: session.streamID)
         } catch {
+            guard revision == connectionRevision else { return }
             publishGeneralError(error.localizedDescription)
         }
     }

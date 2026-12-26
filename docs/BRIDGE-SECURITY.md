@@ -122,10 +122,21 @@ durable device token with pane-input rights.
 codes, with close reason `exhausted`; the client sees `pairRejected` with reason
 `too_many_attempts`, and the host must consciously run `:pair` again. Pairing-code
 comparison uses `timingSafeEqual` behind a length guard. The legacy loopback
-daemon token also uses a guarded timing-safe comparison. In contrast, LAN
-`TokenStore.validate` uses ordinary JavaScript string equality to search device
-records; no constant-time device-token lookup is claimed. This is a documented
-implementation gap, not a change to token issuance or authentication.
+daemon token also uses a guarded timing-safe comparison.
+
+The LAN `TokenStore` finds a device by comparing SHA-256 digests of the
+presented token and of each stored one with `timingSafeEqual`, in `validate`,
+`touch` and `revoke`. Hashing gives both sides one length, so the length of
+what a peer presents changes only the time to hash its own input, never the
+comparison, and every record is compared with no early exit. This says less than "constant-time lookup", which is not claimed:
+
+- the time taken grows with the number of paired devices, and includes reading
+  and parsing `devices.json` on each call;
+- the tokens are still stored as they are issued. Storing only a verifier is a
+  change to the stored format and has not been made (#506);
+- after the lookup, the daemon's own handling of a match and of a miss takes
+  different paths and different time. That difference is whether a 256-bit
+  token is valid, which the answer states anyway.
 
 `PairingFlow.attempt` returns the outcome — `accepted`, `invalid_code`,
 `too_many_attempts`, `expired`, `no_window_open` — and the daemon forwards it
@@ -137,7 +148,8 @@ inference tells a user who merely idled that someone is guessing at their code.
 Any future short-secret challenge needs an explicit attempt budget. A random
 256-bit daemon token has a different guessing risk from a six-digit code, but
 its entropy does not bound connection/resource exhaustion. Do not generalize a
-timing-safe primitive at one call site to a whole transport or token store.
+timing-safe primitive at one call site to a whole transport or token store (the
+device store's digest comparison above is not a constant-time lookup either).
 
 ### 4. Decoded payloads must be validated, not just typed
 
@@ -176,6 +188,9 @@ Three distinct crash routes, all of which were reachable:
   unauthenticated peer can send repeatedly to exhaust the heap).
 - The legacy loopback daemon closes a connection that has not authenticated
   within `AUTH_DEADLINE_MS` (10 s). This is not a LAN bridge guarantee.
+- The canonical control socket closes a connection that has not authenticated
+  within `CONTROL_PRE_AUTH_DEADLINE_MS` (10 s), with `auth_timeout`. It does
+  not cap how many such connections are open at once.
 - The LAN `WSSListener` holds a connection that has not authenticated to the
   limits under [LAN bridge pre-authentication limits](#lan-bridge-pre-authentication-limits)
   below. They bound how many such connections exist and how long each lives.
@@ -195,8 +210,9 @@ Three distinct crash routes, all of which were reachable:
 - Mobile control requests time out on the client after 15 seconds
   (`ControlRequestClient.defaultTimeout`). A timeout is not proof the host did
   not act.
-- Mobile pane-spawn idempotency remembers 128 hot keys. Pending remote action
-  sessions are capped at 64 and expire after five minutes.
+- Mobile pane-spawn idempotency remembers 128 keys for each paired device, for
+  at most 64 devices (rule 10). Pending remote action sessions are capped at
+  64 and expire after five minutes.
 - Mobile file preview reads are capped at 200,000 bytes and browser/diff git
   output is capped at 16 MiB.
 - The encoded workspace-cache file is capped at 256 KiB total, across its
@@ -264,6 +280,396 @@ What these limits do not do:
 returns them, so a remote client cannot destroy uncommitted work as a side
 effect of closing a pane. Deletion stays an explicit act in the TUI. Keep it
 that way.
+
+### 8. A peer is told what the bridge wrote, never what the host threw
+
+This rule covers the LAN bridge. Two things were sent that should not have
+been.
+
+**The project name went to peers that had not authenticated.** `welcome`
+carries `projectName`. The bridge sends `welcome` on connect, and again in
+answer to a v3 `hello` ahead of the token lookup. `sendWelcome` now fills the
+field for an authenticated session only, so both of those carry `null`. The
+protocol has always allowed `null` there, and the iOS client does not read the
+field. One welcome still carries the name: the v3 welcome to a device that
+paired first and sent its `hello` afterwards on the same connection. A paired
+device otherwise gets project names from `projectList`, the pane lists and the
+workspace snapshot, which all require authentication. The host name in
+`welcome` is unchanged: it is already in the Bonjour advert.
+
+**Error text from the host went to clients.** An exception from a provider, an
+executor, the device store or a launcher can carry an absolute path or a
+tool's output, and the bridge forwarded it as the error `message`. The decoder's
+own message quoted the frame it could not read. Clients now get these:
+
+| Failure | Code | Message |
+|---|---|---|
+| Frame is not a JSON message with a string `type` and an object `payload` | `parse_failed` | `frame could not be parsed` |
+| A v2 handler threw | `parse_failed` | `request could not be handled` |
+| Ritual is not published by the host | `ritual_failed` | `ritual is not published by this host project` |
+| Session is no longer authenticated when the launcher is about to run | `ritual_failed` | `session is no longer authenticated` |
+| The launcher, or the read of published rituals, threw | `ritual_failed` | `ritual could not be launched` |
+| State could not be re-read after a launch | `state_update_failed` | `state update failed` |
+| A v3 control request failed outside the gateway's own checks | `internal_error` | `control request failed` |
+
+The codes are the ones the bridge already used; only the messages changed.
+What a peer is sent before authentication is unchanged apart from the welcome:
+the fixed refusals under
+[LAN bridge pre-authentication limits](#lan-bridge-pre-authentication-limits),
+`invalid_token`, `not_authenticated`, `pairRejected` and the `closing` notice,
+all worded by the bridge; `pairChallenge` while a pairing window is open; and
+`pong`, which returns the token the peer put in its own `ping`.
+
+Two kinds of error keep their own message, because it was written for the
+client. Each is cut to one line of at most 160 characters
+(`CLIENT_ERROR_MESSAGE_MAX_CHARS`), with control characters replaced by
+spaces:
+
+- A `MobileControlGatewayError`, which the gateway words. It can name a command
+  or a field the client sent. Inspection and action-session refusals reach the
+  client this way only when they are a `MobileInspectionError` or a
+  `RemoteActionSessionError`, whose wording is fixed where they are raised; an
+  error that merely carries one of their codes is treated as a host failure.
+- A `ClientVisibleError`, which a ritual launcher can throw to say something
+  of its own. Its message is always a literal where it is thrown. Two places
+  throw one: the launcher used before the cockpit is ready ("psyche UI not
+  ready — try again in a moment"), and the cockpit's launcher when a ritual
+  stopped being published between the check and the launch. It is honoured
+  on the ritual launch path only. Thrown from any other handler it is treated
+  as a host failure.
+
+**A new error path sends a constant from `CLIENT_ERRORS`
+(`src/services/bridge/clientErrors.ts`), a `MobileControlGatewayError` or a
+`ClientVisibleError`. It never sends `String(err)` or
+`err.message` of an error whose wording it does not own.**
+
+**The host log gets the class of the failure, not its text.** A failure the
+host raised is noted under source `bridge` as a fixed label, the error's class
+name and its errno name if it has one, for example
+`bridge request failed (Error, ENOENT)`. The message and the stack are not
+logged: they can hold private paths and tool output, and the log can be copied
+out of the cockpit. A failed workspace broadcast is noted the same way. A
+malformed frame and a refusal the bridge worded itself are not host failures
+and are not logged.
+
+Each kind of failure is written on its 1st, 2nd, 4th, 8th… occurrence, so a
+client that keeps sending while the host is degraded does not fill the
+1,000-entry log through this path. A kind is also written whenever its last
+entry is a minute old, so a later failure is not lost behind an old count. At
+most 64 kinds are counted apart; further kinds are counted and named together.
+
+What this rule does not cover:
+
+- **Text inside successful answers is not filtered.** An `actions.result`
+  carries a message written by the action that ran, and several actions build
+  it from a caught error, so it can contain exception text and paths. That is a
+  remaining gap of the same kind, tracked in #506.
+- A handler failure on a v2 message is still reported as `parse_failed`, which
+  misnames it. Changing the code is a wire change and was left alone.
+- A handler failure before authentication, such as an unreadable device store
+  during `hello`, is answered with the fixed pre-authentication error. The host
+  log notes it under the label `request before authentication`, on the same
+  1st, 2nd, 4th, 8th… schedule, since a peer that has not authenticated can
+  cause it at will.
+- Because the log holds no message, it says that something failed and of what
+  kind, not why. The component that failed is where the cause is reported.
+- The bound on a kept message replaces control characters only. Zero-width and
+  direction-override characters in a command or field name the client sent are
+  echoed back to that client.
+- A transport error on the listener is still logged with the message `ws` or
+  Node gave it, at warning level and one entry each time. Those messages are
+  worded by the library, not by a provider.
+- The class name and the errno name are checked for their shape, not against a
+  list. An error whose author put other text of that shape in `name` or `code`
+  would have it logged.
+- The loopback daemon and the canonical control socket have their own error
+  paths and are not changed by this rule.
+
+### 9. A missing file is the only empty state
+
+The LAN bridge keeps three files in `~/.psyche/bridge`: `cert.pem` and
+`key.pem`, the self-signed certificate every paired device pins, and
+`devices.json`, the tokens it accepts. Two reads used to fail open:
+
+- `loadOrCreateTLS` created a new certificate after *any* read error, not only
+  a missing file. One spell of denied access changed the fingerprint, and every
+  paired device then saw a different host.
+- `TokenStore` read a device file it could not parse as an empty list. The next
+  pairing wrote that list back and every paired device was revoked without
+  anyone having asked.
+
+Now a file that is absent is the only thing read as "nothing stored yet".
+Everything else is a `BridgeStateError`, and nothing is regenerated, replaced
+or rewritten:
+
+| State on disk | What happens |
+|---|---|
+| Neither `cert.pem` nor `key.pem` | A new pair is created, once |
+| One of the two without the other | `Incomplete bridge TLS material`; the bridge does not start |
+| Both, but not a matching certificate and key | `Invalid bridge TLS material`; the bridge does not start |
+| Either cannot be read | `Could not read bridge TLS material`, with the errno name; the bridge does not start |
+| Either is not a regular file | `Could not read bridge TLS material (not a regular file)`; the bridge does not start |
+| No `devices.json` | No devices are paired |
+| `devices.json` is not version 1 with a list of complete device records | `Invalid bridge device store` |
+| `devices.json` cannot be read | `Could not read bridge device store`, with the errno name |
+| `devices.json` is not a regular file | `Could not read bridge device store (not a regular file)` |
+| A write of `devices.json` fails | `Could not write bridge device store`, with the errno name; the previous file is kept |
+
+A symbolic link in place of any of the three files counts as "not a regular
+file", as does a directory or a FIFO. Before this rule all three files were
+read through a link, and the device store replaced the link on its next
+write. A link is now refused, including one that points at a valid file: an
+install that kept any of the three as a link must replace it with the file.
+
+The daemon reads the device list before it creates or opens anything, so a bad
+list stops the bridge at start instead of surfacing at the first pairing. If
+the list goes bad while the bridge is running, each `hello`, pairing and
+revocation fails and the file is left as it is; when the file is restored the
+running bridge accepts its devices again. `:pair` opens no pairing window
+while the list cannot be read, or on a bridge that is not listening: the code
+could not be used, and a device that tried would take the code and then fail
+to be stored. The device list is no longer cached
+in memory, for two reasons: a write that failed used to leave the cache
+changed, so a device could be revoked in memory and paired again after a
+restart; and a revocation made by a second cockpit on the same files was not
+seen by the first.
+
+These messages are written for the host's user and hold no path, so they are
+written to the host log in full, which is the exception to rule 8's "the
+message and the stack are not logged". `:devices` and `:pair` show them in the
+status line. A failure at start is written to the log only: nothing on screen
+says the bridge did not start until one of those two commands is used. They
+are not sent to a client: a peer gets the fixed errors of rule 8.
+
+**To recover.** The bridge will not choose for you. It starts once, when the
+cockpit starts: after repairing a file that stopped it, restart the cockpit.
+
+- *Device list:* restore `~/.psyche/bridge/devices.json` from a backup, or move
+  it aside. With no file, no device is paired and each must pair again.
+- *Certificate:* restore the missing or damaged file. If that is not possible,
+  delete both `cert.pem` and `key.pem`. The next start creates a new identity,
+  and every paired device must be removed and paired again, because the
+  fingerprint it pinned no longer matches. The old entries in the device list
+  stay valid tokens until they are revoked with `:devices`: deleting the
+  certificate does not clear them.
+
+Other properties of these files:
+
+- `~/.psyche/bridge` is tightened to mode `0700` at start if it has group or
+  other access; the bridge does not start if that fails. Not checked on
+  Windows.
+- The pair is created by writing each file under a temporary name and
+  hard-linking it into place. A link fails if the name is taken, so an existing
+  file is never replaced and a reader never sees half a file. If the key cannot
+  be put in place, the certificate just placed is removed again.
+- Two cockpits started together on a machine with no identity end up with the
+  same pair: the one that loses the race reads the winner's files.
+- The fingerprint is computed as before, SHA-256 over the certificate's DER
+  bytes, so devices paired with an earlier build keep working.
+
+What this rule does not cover:
+
+- A crash between placing the certificate and placing the key leaves a
+  certificate alone, which the next start reports as incomplete. Recovery is
+  the manual step above.
+- A crash during creation can leave a `*.tmp` file in the directory. It is
+  mode `0600` inside a `0700` directory, and can be deleted.
+- Creating the pair needs a file system with hard links. On one without them
+  the bridge reports `Could not create bridge TLS material` and does not
+  start.
+- Two cockpits changing the device list at the same moment can still lose one
+  change: each reads, changes and writes without a lock between processes.
+- A session that is already authenticated is not checked against the list
+  again. Each cockpit runs its own listener, and revoking closes sessions on
+  the listener of the cockpit that revoked. A device revoked from one cockpit
+  keeps a session it has open on another until that session ends; it cannot
+  open a new one.
+- A missing `devices.json` is an empty list, so a directory that is briefly
+  missing (an unmounted home, a restore in progress) reads as no devices. A
+  phone that connects then is told `invalid_token`, and the iOS client deletes
+  its credential on that answer.
+- The file is checked with `lstat` and then read by name. A link put there
+  between the two is followed. Only the owner can do that once the directory
+  is `0700`.
+- If `~/.psyche/bridge` is itself a link, the directory it points at is the
+  one tightened to `0700`. The mode is not read back afterwards, and the owner
+  and mode of the files inside are not checked.
+- The new directory entries are not flushed to disk after they are linked. A
+  power loss just after creation can lose one or both, which the next start
+  reports as incomplete or creates again.
+- On a network file system a link can report that the name is taken although
+  it succeeded. The bridge then waits for a key that is not coming and
+  reports the pair as incomplete.
+- With three cockpits starting at once, one of which fails to place its key,
+  another can read a certificate and key from two different creators and
+  report a valid pair as invalid. It fails closed, and a restart reads the
+  pair correctly.
+- While the device list cannot be read, a peer that keeps sending `hello` can
+  add a line to the host log about once a minute, on top of the doubling
+  schedule of rule 8.
+- There is no command in the cockpit to reset the bridge identity or the device
+  list. Recovery is by hand.
+- The legacy loopback daemon's token had the same fault and is covered by
+  rule 11.
+- Only the shape of the device list is checked. Its contents are not signed,
+  so anything that can write the file can add a device.
+
+### 10. A spawn key belongs to the device that sent it
+
+A `panes.spawn` request carries an `idempotencyKey` chosen by the client, so
+that a retry after a lost reply returns the first pane instead of opening a
+second. The gateway kept those keys in one map for the whole host. A second
+paired device that sent a key the first had used:
+
+- with the same launch, was answered with the first device's pane, worktree
+  path and branch, and nothing was spawned for it;
+- with a different launch, was refused with `idempotency_conflict`, which told
+  it the key was in use;
+- by spawning 128 times, pushed the first device's keys out of the map, so the
+  first device's retry opened a second pane.
+
+The shipped cockpit does not yet give the bridge a pane executor, so a paired
+device's `panes.spawn` is answered `command_not_supported` and none of the
+above was reachable from a real device. This rule hardens the gateway for when
+spawning is wired; its tests use a test executor.
+
+Keys are now remembered per device. `BridgeDaemon` gives the gateway a
+`deviceScope` with every control request: a SHA-256 digest of the device's
+token under a fixed prefix. It is the same on every connection the device
+makes, which a retry after a reconnect needs; the client cannot choose it, as
+it can its `clientId`; and the gateway never holds the token. Each device has
+its own 128 keys. The gateway remembers keys for 64 devices, up to 8,192 keys in
+all, and drops those of the device that least recently sent a spawn request (a
+replay or a refused conflict counts as a request). Revoking a device through the cockpit
+drops its keys. A spawn request with no device scope is refused: there is no
+shared fallback. A key and its launch are remembered as SHA-256 digests, so they
+take the same space however long they were. The remembered outcome holds the
+pane's title and branch as the executor returned them.
+
+For one device nothing changes: the same key and launch replays the first
+outcome on any of its connections, the same key with a different launch is an
+`idempotency_conflict`, and a failed spawn can be retried under the same key.
+
+What this rule does not cover:
+
+- Keys are held in memory. After the cockpit restarts, a retry of a spawn that
+  succeeded before the restart opens a second pane.
+- A device is its token. A device that pairs again is a new device to this
+  rule, and two installations that hold a copy of one token are one device.
+- Within one device, a 129th key pushes out the oldest even if that spawn is
+  still running.
+- With more than 64 paired devices spawning, the one that least recently sent
+  a spawn request loses its remembered keys, even if it has been busy in other
+  ways. A spawn that fails holds its device's place while it runs, so it can
+  push out another device's keys even though it is not remembered afterwards.
+- A remembered key does not expire. A key used again much later replays the
+  first answer, whose pane may have been closed since.
+- A spawn already past its checks when the device is revoked still opens its
+  pane, and its key is then remembered, as the most recent entry, until the
+  device's entry is pushed out. Until then it holds one of the 64 places and
+  can push out another device's keys. `panes.spawn` does not check again that the session is live after it
+  has read the workspace, as pane input does. Tracked in #506.
+- Only revoking through the cockpit drops a device's keys. Removing a device
+  by editing `devices.json` does not.
+- Only `panes.spawn` has an idempotency key. Killing a pane, changing its
+  title and launching a ritual are not deduplicated.
+- The canonical control socket keeps its own idempotency records, scoped as
+  [Control Plane](CONTROL-PLANE.md) describes. This rule does not touch them.
+
+### 11. The local listeners before authentication
+
+The loopback daemon and the canonical control socket can be reached only from
+this machine. Four things about them before anyone has authenticated were
+looser than they needed to be.
+
+**The loopback WebSocket took upgrade requests from browsers.** Its
+`verifyClient` returned `true` for everything. The token still decided who was
+authenticated, but a web page open in the user's browser could reach the
+listener, hold connections and try tokens. `verifyLoopbackClient`
+(`src/daemon/loopbackOrigin.ts`) now answers 403 to any upgrade request that
+carries an `Origin` header, whatever its value: a browser always sends one, and
+the local tools this daemon is for do not. There is no list of allowed
+origins. A client that is a web page, or that sets `Origin` itself, can no
+longer connect; none in this repository does. A page can therefore no longer
+open a WebSocket, hold one open or try tokens.
+
+**The loopback token was replaced after any read failure.** `readOrCreateToken`
+created a new token when the file could not be read, and when it was shorter
+than a token. Every client holding the old token was locked out. Now a file
+that is not there is the only thing read as "no token yet":
+
+| State of `~/.config/psyche/token` | What happens |
+|---|---|
+| Absent | A token is created, once, by an exclusive hard link |
+| Cannot be read | `Could not read the daemon token`, with the errno name; the daemon does not start |
+| Empty, blank or shorter than 32 characters | `Invalid daemon token`; the daemon does not start and the file is left as it is |
+| A symbolic link that points at nothing | `Could not read the daemon token: the token file is a symbolic link that points at nothing`; nothing is written through the link |
+| Cannot be created | `Could not create the daemon token`, with the errno name |
+
+To recover from an invalid token file, restore it or delete it. Deleting it
+creates a new token at the next start, and every client must read the file
+again. Two daemons that start together with no token end up with the same one.
+
+The token is the first thing the daemon reads, and the control socket's
+directory is checked when its server starts. `psyche mcp` starts the daemon
+detached, with its output discarded, so either failure reaches the caller
+only as `control_owner_unavailable`. Run the daemon by hand to see the
+message, as [Agent surface control](./AGENT-SURFACE-CONTROL.md) describes.
+
+**The control socket was restricted after it was already listening, and a
+failure to restrict it was ignored.** A Unix socket is created with whatever
+the umask leaves, and `chmod 0600` came after `listen`, with errors swallowed.
+The directory's mode was applied only when the directory was created. Now:
+
+- before the socket exists, `secureControlEndpointParent` checks the directory
+  it will be in: a real directory, not a link, owned by this user. The
+  product's own directory, `~/.psyche/runtime/sockets`, is tightened to `0700`.
+  Any other directory is refused if group or others can write to it, and is
+  never changed;
+- if the socket cannot be set to `0600` the server closes it, removes it and
+  does not start.
+
+With the directory at `0700`, no other user can reach the socket in the moment
+before it is restricted.
+
+**A peer could hold a control-socket connection without ever authenticating.**
+One that has not completed `hello` within `CONTROL_PRE_AUTH_DEADLINE_MS`
+(10 s) is now sent `auth_timeout` and closed, as on the loopback WebSocket.
+The option that sets the deadline can only shorten it.
+
+What this rule does not cover:
+
+- **Code running as the same user.** It can read the token and the control
+  credentials, leave out `Origin`, and connect to the socket. None of this
+  rule is a defence against it.
+- The loopback token is still never rotated or revoked, and open connections
+  are not re-validated. That needs an approved design and is tracked in #506.
+- The token file's own mode is not repaired if it was loosened after it was
+  created, and the token is read through a symbolic link if one is there.
+- A web page can still tell that something is listening on the port. A plain
+  HTTP request from a page is answered with `426 Upgrade Required` by the HTTP
+  server under the WebSocket, and the page can hold such a connection for as
+  long as that server keeps it alive.
+- Only the socket's own directory is examined: not the directories above it,
+  and not access control lists.
+- A directory the caller chose is accepted when others can read and enter it
+  (mode `0755`). With a permissive umask the socket is then reachable by
+  other users between `listen` and `chmod`. The product's own directory is
+  `0700`, and it is the only one the daemon uses.
+- The timeout's message says the `hello` was not received, also when it was
+  received and its verification outlasted the deadline. The connection stays
+  unauthenticated either way.
+- Neither listener caps the number of unauthenticated connections. Each is
+  bounded in time only.
+- The control socket still removes whatever is at its path before it binds,
+  and still sends the text of an unexpected error to an authenticated or
+  unauthenticated local peer in its `internal` and `bad_request` errors.
+- Directory checks are skipped on Windows, where the endpoint is a named pipe.
+  The pipe keeps Windows' default access list; it is not narrowed to this
+  user.
+- A crash while the token is being created can leave a `*.tmp` file beside it.
+- Creating the token needs a file system with hard links. On one without them
+  the daemon reports `Could not create the daemon token` and does not start.
 
 ## Config integrity
 
@@ -335,6 +741,13 @@ The rules above are pinned by:
 | `__tests__/bridge/bridgePreAuthLimits.test.ts` | the same limits over a real TLS WebSocket with test-controlled timers: deadline expiry, cap exhaustion and recovery, frame bound, `hello` rejection, unchanged wire fixtures and pairing budget |
 | `__tests__/bridge/bridgeDaemonHardening.test.ts` | pairing, input validation, v2 pane scope (races, cache), socket errors, frame cap — over a real TLS WebSocket |
 | `__tests__/bridge/legacyPaneScope.test.ts` | every pane v2 `listPanes` advertises passes the v2 pane scope |
+| `__tests__/bridge/bridgeDisclosure.test.ts` | over a real TLS WebSocket: no frame before authentication names the project; a failed request is answered with a fixed message; the host log holds the failure's class only, written on the 1st, 2nd, 4th, 8th… occurrence |
+| `__tests__/bridge/TLSCertificate.test.ts`, `__tests__/bridge/TokenStore.test.ts` | identity files: missing, incomplete, invalid, unreadable and linked files are refused and left as found; failed writes; two processes creating the pair together; the unchanged fingerprint |
+| `__tests__/bridge/bridgeIdentityFailClosed.test.ts` | the same through the daemon over a real TLS WebSocket with the real device store: start, restart, a device list that goes bad while running, and its recovery |
+| `__tests__/bridge/spawnKeyScope.test.ts`, `__tests__/bridge/mobileControlGateway.test.ts` | spawn keys: two paired devices sending one key each get their own pane, over a real TLS WebSocket; replay for one device across connections; concurrent spawns; the per-device and device-count bounds; revocation |
+| `__tests__/controlSocketHardening.test.ts` | control socket over a real Unix socket: a silent or trickling peer is closed at the deadline and an authenticated one is not; the socket and its directory are owner-only; a socket that cannot be restricted is not served; a shared or linked directory is refused and left unchanged |
+| `__tests__/daemon/loopbackPreAuth.test.ts` | loopback WebSocket over a real listener: any `Origin` is answered 403; the token file is created once, and an unreadable, short or uncreatable one is an error that changes nothing |
+| `__tests__/bridge/clientErrors.test.ts` | the length bound applied to kept messages; the reviewed list of places where bridge code reads an error's message |
 | `__tests__/daemon/daemonConnection.test.ts` | auth, project scoping, crash resistance, stream limits |
 | `__tests__/daemon/bridgeConfigIntegrity.test.ts` | config reads, atomic writes, concurrent mutation |
 | `__tests__/securityDocsContract.test.ts` | documentation claim guards; not runtime security or end-to-end acceptance |

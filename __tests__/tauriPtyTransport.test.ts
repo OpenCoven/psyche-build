@@ -1,3 +1,4 @@
+import { createDeferred as deferred } from './utils/deferred.js';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, describe, expect, test, vi } from 'vitest';
@@ -5,6 +6,7 @@ import { readDesktopCommandSurface } from './support/desktopCompositionRoot.js';
 import { desktopSourceDefining } from './support/desktopRustSurface.js';
 import {
   createPtyClient,
+  decodePtyBatchBytes,
   disposePtyClient,
   routePtyBatch,
   type PtyDataBatch,
@@ -256,17 +258,31 @@ describe('Tauri PTY command threading contract', () => {
 
     const openPty = blocking.indexOf('.openpty(');
     const spawnCommand = blocking.indexOf('.spawn_command(');
+    // Each caller chooses its writer, but register_pty_client creates it only
+    // once the spawned process is under its termination guard.
+    const spawnGuard = register.indexOf('PtySpawnTerminationGuard::new(');
     const prepareReader = register.indexOf('prepare_pty_reader(');
-    const takeWriter = register.indexOf('.take_writer()');
+    const takeWriter = register.indexOf('take_writer(pair.master.as_ref())?');
     const installCall = register.indexOf('pending_start.install(PtySession');
     const dataThread = register.indexOf('let data_thread = std::thread::spawn');
 
     expect(openPty).toBeGreaterThan(-1);
     expect(spawnCommand).toBeGreaterThan(openPty);
-    expect(prepareReader).toBeGreaterThan(-1);
+    expect(blocking).toContain('register_pty_client(app, thread_id, pending_start, pair, child, stock_pty_writer)');
+    expect(register).toMatch(/fn register_pty_client\([\s\S]*take_writer: PtyWriterFactory,[\s\S]*\) -> Result/);
+    expect(spawnGuard).toBeGreaterThan(-1);
+    expect(prepareReader).toBeGreaterThan(spawnGuard);
     expect(takeWriter).toBeGreaterThan(prepareReader);
     expect(installCall).toBeGreaterThan(takeWriter);
     expect(dataThread).toBeGreaterThan(installCall);
+
+    // A tmux attach client must never type into its session as it closes, so
+    // it writes through a plain descriptor, not portable-pty's EOF-on-drop
+    // writer.
+    const attach = rustFunctionSource(source, 'pty_attach_blocking');
+    expect(attach).toMatch(/register_pty_client\([\s\S]*attach_client_writer,\s*\)/);
+    expect(attach).not.toContain('take_writer');
+    expect(attach).not.toContain('stock_pty_writer');
     expect(register).toMatch(
       /let\s+data_thread\s*=\s*std::thread::spawn\s*\(\s*move\s*\|\|\s*\{[\s\S]*pump_pty_reader\s*\(/,
     );
@@ -374,20 +390,10 @@ function batch(
   return {
     threadId,
     sequence,
-    bytes,
+    bytesBase64: Buffer.from(bytes).toString('base64'),
     byteCount: bytes.length,
     ...overrides,
   };
-}
-
-function deferred<T>() {
-  let resolve!: (value: T | PromiseLike<T>) => void;
-  let reject!: (reason?: unknown) => void;
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-  return { promise, resolve, reject };
 }
 
 async function flushAsyncWork() {
@@ -405,14 +411,94 @@ afterEach(() => {
 });
 
 describe('typed frontend PTY batch consumer', () => {
-  test('normalizes batch bytes with one owned allocation', () => {
-    const normalize = frontendTransportSource.slice(
-      frontendTransportSource.indexOf('function normalizeBatchBytes'),
-      frontendTransportSource.indexOf('\n}', frontendTransportSource.indexOf('function normalizeBatchBytes')) + 2,
-    );
+  test('decodes base64 batch output once, bounded by its byte count', () => {
+    const output = [...Array(256).keys(), 0x1b, 0x5b, 0x6d, 0x0d, 0x0a];
+    const encoded = batch('thread-a', 1, output);
+    const bytes = decodePtyBatchBytes(encoded);
 
-    expect(normalize).toContain('Uint8Array.from(batch.bytes).subarray(0, count)');
-    expect(normalize).not.toContain('batch.bytes.slice(');
+    expect(bytes).toBeInstanceOf(Uint8Array);
+    expect(Array.from(bytes ?? [])).toEqual(output);
+    // The status bar reads the same view the client accepted, without a second decode.
+    expect(decodePtyBatchBytes(encoded)).toBe(bytes);
+    expect(Array.from(decodePtyBatchBytes(batch('thread-a', 1, [1, 2, 3], { byteCount: 2 })) ?? [])).toEqual([1, 2]);
+    expect(Array.from(decodePtyBatchBytes(batch('thread-a', 1, [], { bytesBase64: '' })) ?? [1])).toEqual([]);
+  });
+
+  test('decodes through atob when WebKit has no Uint8Array.fromBase64', () => {
+    const descriptor = Object.getOwnPropertyDescriptor(Uint8Array, 'fromBase64');
+    const native = vi.fn((value: string) => Uint8Array.from(Buffer.from(value, 'base64')));
+    try {
+      Object.defineProperty(Uint8Array, 'fromBase64', { value: undefined, configurable: true, writable: true });
+      expect(Array.from(decodePtyBatchBytes(batch('thread-a', 1, [0, 127, 128, 255, 10])) ?? [])).toEqual([0, 127, 128, 255, 10]);
+
+      Object.defineProperty(Uint8Array, 'fromBase64', { value: native, configurable: true, writable: true });
+      expect(Array.from(decodePtyBatchBytes(batch('thread-a', 1, [7, 8])) ?? [])).toEqual([7, 8]);
+      expect(native).toHaveBeenCalledWith('Bwg=');
+    } finally {
+      if (descriptor) Object.defineProperty(Uint8Array, 'fromBase64', descriptor);
+      else delete (Uint8Array as unknown as { fromBase64?: unknown }).fromBase64;
+    }
+  });
+
+  test('refuses a batch whose output is missing or not base64 without consuming its sequence', () => {
+    const writes: Array<{ bytes: Uint8Array; callback: () => void }> = [];
+    const invoke = vi.fn(async (_command: string, _args: Record<string, unknown>) => undefined);
+    runtimeThreadIds.add('thread-a');
+    createPtyClient({
+      threadId: 'thread-a',
+      invoke,
+      write(bytes, callback) {
+        writes.push({ bytes, callback });
+      },
+    });
+
+    const legacy = { ...batch('thread-a', 1, [1]), bytes: [1] } as unknown as PtyDataBatch;
+    delete (legacy as Partial<PtyDataBatch>).bytesBase64;
+    expect(decodePtyBatchBytes(legacy)).toBeNull();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      expect(routePtyBatch(legacy)).toBe(false);
+      expect(routePtyBatch(batch('thread-a', 1, [1], { bytesBase64: 'not base64!' }))).toBe(false);
+      // The pane stops here, so each refusal is reported, and without the output itself.
+      const report = ['terminal output batch 1 for thread-a could not be decoded'];
+      expect(warn.mock.calls).toEqual([report, report]);
+    } finally {
+      warn.mockRestore();
+    }
+    expect(writes).toHaveLength(0);
+    expect(invoke).not.toHaveBeenCalled();
+
+    expect(routePtyBatch(batch('thread-a', 1, [1, 2]))).toBe(true);
+    expect(writes).toHaveLength(1);
+    expect(Array.from(writes[0].bytes)).toEqual([1, 2]);
+  });
+
+  test('writes and acknowledges an empty batch, then takes the next sequence', async () => {
+    const lengths: number[] = [];
+    const invoke = vi.fn(async (_command: string, _args: Record<string, unknown>) => undefined);
+    runtimeThreadIds.add('thread-a');
+    createPtyClient({
+      threadId: 'thread-a',
+      invoke,
+      write(bytes, callback) {
+        lengths.push(bytes.length);
+        callback();
+      },
+    });
+
+    expect(routePtyBatch(batch('thread-a', 1, []))).toBe(true);
+    expect(routePtyBatch(batch('thread-a', 2, [65]))).toBe(true);
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(2));
+    expect(lengths).toEqual([0, 1]);
+    expect(invoke.mock.calls.map(([command, args]) => [command, args.sequence])).toEqual([
+      ['pty_ack', 1],
+      ['pty_ack', 2],
+    ]);
+  });
+
+  test('keeps the number-array copy out of the frontend batch path', () => {
+    expect(frontendTransportSource).not.toContain('Uint8Array.from(batch.bytes');
+    expect(frontendTransportSource).not.toMatch(/bytes:\s*number\[\]/);
   });
 
   test('accepts only the exact next sequence for the owning thread', async () => {
@@ -822,6 +908,59 @@ describe('typed frontend PTY batch consumer', () => {
     expect(Array.from(writes[1].bytes)).toEqual([2]);
     expect(routePtyBatch(batch(threadId, 2, [3], { generation: 41 }))).toBe(false);
     expect(routePtyBatch(batch(threadId, 2, [4], { generation: 42 }))).toBe(true);
+  });
+
+  test('explicit delivery stop discards buffered output even before the start response', async () => {
+    const threadId = 'stopped-during-start';
+    runtimeThreadIds.add(threadId);
+    const invoke = vi.fn(async (_command: string, _args: Record<string, unknown>) => undefined);
+    const write = vi.fn((_bytes: Uint8Array, done: () => void) => done());
+    const client = createPtyClient({ threadId, invoke, write });
+    const attempt = client.prepareForPtyStart();
+    expect(routePtyBatch(batch(threadId, 1, [20], { generation: 42 }))).toBe(true);
+    expect(client.markPtyExited(41)).toBe(false);
+    expect(client.markPtyExited()).toBe(false);
+    client.stopPtyDelivery();
+    await expect(client.markPtyStarted(attempt, 42)).resolves.toBe(false);
+    await flushAsyncWork();
+    expect(write).not.toHaveBeenCalled();
+    expect(invoke).not.toHaveBeenCalledWith('pty_ack', expect.anything());
+  });
+
+  test('a replaced attach cannot consume the retry’s first output or its acknowledgements', async () => {
+    const threadId = 'thread-retried-attach';
+    runtimeThreadIds.add(threadId);
+    const writes: number[] = [];
+    const invoke = vi.fn(async (_command: string, _args: Record<string, unknown>) => undefined);
+    const client = createPtyClient({
+      threadId, invoke,
+      write(bytes, done) {
+        writes.push(...bytes);
+        done();
+      },
+    });
+    const attempt = client.prepareForPtyStart();
+    const send = (generation: number, sequence: number, byte: number) =>
+      routePtyBatch(batch(threadId, sequence, [byte], { generation }));
+
+    expect(send(41, 1, 10)).toBe(true);
+    expect(send(41, 2, 11)).toBe(true);
+    expect(send(42, 1, 20)).toBe(true);
+    expect(client.markPtyExited(41)).toBe(false);
+    expect(send(41, 1, 10)).toBe(false);
+    expect(send(41, 2, 11)).toBe(false);
+    expect(send(42, 2, 21)).toBe(true);
+    expect(send(42, 3, 22)).toBe(false);
+    expect(writes).toEqual([]);
+    expect(invoke).not.toHaveBeenCalledWith('pty_ack', expect.anything());
+    await expect(client.markPtyStarted(attempt, 42)).resolves.toBe(true);
+    await flushAsyncWork();
+    expect(send(42, 3, 22)).toBe(true);
+    await flushAsyncWork();
+    expect(writes).toEqual([20, 21, 22]);
+    expect(invoke.mock.calls.filter(([cmd]) => cmd === 'pty_ack').map(([, args]) =>
+      [args.generation, args.sequence],
+    )).toEqual([[42, 1], [42, 2], [42, 3]]);
   });
 
   test('bounds provisional native output to the exact announced generation', async () => {

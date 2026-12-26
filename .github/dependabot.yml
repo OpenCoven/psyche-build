@@ -53,6 +53,15 @@ updates:
     groups:
       cargo-minor-and-patch:
         update-types: [minor, patch]
+    # Cargo.toml holds these three on the line that compiles with the locked
+    # tauri. Cargo builds one version of each for the whole app, and moved alone
+    # they fail to compile, as #684, #698 and #703 did. So each moves by hand in
+    # the same change as tauri, including for a security fix: Dependabot still
+    # raises the alert, but opens no pull request for these crates.
+    ignore:
+      - dependency-name: tauri-runtime
+      - dependency-name: tauri-macros
+      - dependency-name: tauri-codegen
 
   # Workflow and composite-action pins. Dependabot keeps the full commit SHA
   # and refreshes the trailing version comment.

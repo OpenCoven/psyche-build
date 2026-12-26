@@ -49,6 +49,13 @@ pub(super) fn configure_window(_app: &tauri::App) -> Result<(), String> {
     Ok(())
 }
 
+pub(super) fn set_window_controls_visible(
+    _window: &tauri::Window,
+    _visible: bool,
+) -> Result<(), String> {
+    Ok(())
+}
+
 fn find_powershell() -> Option<String> {
     let path = std::env::var_os("PATH").unwrap_or_default();
     for directory in std::env::split_paths(&path) {

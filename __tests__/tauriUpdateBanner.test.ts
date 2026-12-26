@@ -193,9 +193,9 @@ describe('update banner rendering', () => {
     expect(between).toMatch(/^(?:\s|<!--(?:(?!-->)[\s\S])*-->)*$/);
     expect(app.slice(0, banner)).toContain('id="browser-surface-staging"');
     const stylesCss = readFileSync(join(webRoot, 'styles.css'), 'utf8');
-    expect(stylesCss).toMatch(/\.app \{[^}]*grid-template-rows: var\(--titlebar-h\) minmax\(0, 1fr\) auto auto;/s);
-    expect(stylesCss).toContain('.app > .update-banner { grid-row: 3; }');
-    expect(stylesCss).toContain('.app > .footer-stack { grid-row: 4; }');
+    expect(stylesCss).toMatch(/\.app \{[^}]*grid-template-rows: var\(--titlebar-h\) minmax\(0, 1fr\) auto auto auto;/s);
+    expect(stylesCss).toContain('.app > .update-banner { grid-row: 4; }');
+    expect(stylesCss).toContain('.app > .footer-stack { grid-row: 5; }');
     const bannerRule = stylesCss.match(/\n\.update-banner \{([^}]*)\}/)?.[1] ?? '';
     expect(bannerRule).not.toMatch(/position:\s*(absolute|fixed)/);
     // Showing the banner shrinks .detail; this observer then resyncs the

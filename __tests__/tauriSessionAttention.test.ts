@@ -1,3 +1,4 @@
+import { readShellFunction } from './tauriMainHarness.js';
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -18,18 +19,7 @@ const sessionEntry = readFileSync(join(webRoot, 'sessions/session-entry.js'), 'u
 const SETTLE = 2200;
 
 function functionSource(name: string) {
-  const asyncStart = mainJs.indexOf(`async function ${name}(`);
-  const syncStart = mainJs.indexOf(`function ${name}(`);
-  const start = asyncStart === -1 ? syncStart : asyncStart;
-  if (start === -1) throw new Error(`missing function ${name}`);
-  const bodyStart = mainJs.indexOf('{', start);
-  let depth = 0;
-  for (let index = bodyStart; index < mainJs.length; index += 1) {
-    if (mainJs[index] === '{') depth += 1;
-    if (mainJs[index] === '}') depth -= 1;
-    if (depth === 0) return mainJs.slice(start, index + 1);
-  }
-  throw new Error(`unterminated function ${name}`);
+  return readShellFunction(mainJs, name);
 }
 
 function cssDeclarations(selector: string) {
@@ -559,7 +549,7 @@ describe('desktop shell wiring', () => {
 
   it('routes terminal input through the attention-aware sender', () => {
     expect(mainJs).toMatch(
-      /function routeTerminalData\(thread, data\) \{\s*if \(consumeTerminalDataSuppression\(thread, data\)\) return false;\s*sendToThread\(thread, data\);\s*return true;\s*\}/
+      /function routeTerminalData\(thread, data\) \{\s*if \(consumeTerminalDataSuppression\(thread, data\)\) return false;\s*noteShellInput\(thread, data\);\s*sendToThread\(thread, data\);\s*return true;\s*\}/
     );
     expect(mainJs).toMatch(
       /onData: function \(data\) \{\s*routeTerminalData\(thread, data\);\s*\}/
@@ -567,7 +557,7 @@ describe('desktop shell wiring', () => {
     expect(functionSource('localSessionContextActions')).toContain(
       'actions.push({ label: "Interrupt", run: callbacks.interrupt });',
     );
-    expect(functionSource('renderSessionList')).toContain(
+    expect(functionSource('wireLocalRow')).toContain(
       'interrupt: function () { sendToThread(thread, "\\x03"); }',
     );
   });
@@ -578,6 +568,7 @@ describe('desktop shell wiring', () => {
     const ordinary = 'git status\r';
     const sendCalls: Array<[typeof thread, string]> = [];
     const suppressionChecks: Array<[typeof thread, string]> = [];
+    const noted: string[] = [];
     const routeTerminalData = compileFunction<(
       currentThread: typeof thread,
       data: string,
@@ -588,6 +579,9 @@ describe('desktop shell wiring', () => {
       },
       sendToThread(currentThread: typeof thread, data: string) {
         sendCalls.push([currentThread, data]);
+      },
+      noteShellInput(_currentThread: typeof thread, data: string) {
+        noted.push(data);
       },
     });
 
@@ -600,6 +594,7 @@ describe('desktop shell wiring', () => {
       [thread, suppressed],
       [thread, ordinary],
     ]);
+    expect(noted).toEqual([ordinary]);
   });
 
   it('distinguishes interrupts from answers before applying attention state', () => {
@@ -668,14 +663,17 @@ describe('desktop shell wiring', () => {
   });
 
   it('marks the waiting session on the rail, the pane and the minimap', () => {
-    expect(mainJs).toMatch(/rowModel\.needsAttention \? " needs-attention" : ""/);
-    expect(mainJs).toMatch(/attention\.textContent = "!" \+ (?:branchModel|projectModel)\.attentionCount/);
+    const rowSource = readFileSync("native/desktop/psyche-build-tauri/web/sessions/session-row.mjs", "utf8");
+    expect(rowSource).toMatch(/rowModel\.needsAttention \? " needs-attention" : ""/);
+    // The rendered badge text and accessible labels are exercised in
+    // tauriCovenSessionSiderail/discovery with both local and remote sessions.
+    expect(sessionEntry).toContain("export { createProjectGroup } from './session-groups.mjs';");
     expect(mainJs).toContain('label.textContent = status.label;');
     expect(mainJs).toContain('classList.toggle("needs-attention", !!thread.needsAttention)');
     expect(mainJs).toMatch(/thread\.needsAttention \? " attention" : ""/);
     // The group-head counts already existed but only ever saw Coven rows; local
     // panes reaching them is the point of all of the above.
-    expect(mainJs).toContain('rowModel.needsAttention');
+    expect(mainJs).toContain('PsycheSessions.createSessionRow(rowModel');
   });
 
   it('suppresses and restores branch status glow as attention changes', () => {

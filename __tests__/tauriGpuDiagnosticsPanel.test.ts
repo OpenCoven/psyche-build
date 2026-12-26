@@ -1,3 +1,4 @@
+import { createDeferred as deferred } from './utils/deferred.js';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -63,16 +64,6 @@ function installGpuDiagnosticsGlobals(values: Record<string, unknown>): () => vo
       else delete target[entry.key];
     }
   };
-}
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (reason?: unknown) => void;
-  const promise = new Promise<T>((promiseResolve, promiseReject) => {
-    resolve = promiseResolve;
-    reject = promiseReject;
-  });
-  return { promise, resolve, reject };
 }
 
 describe('Tauri GPU diagnostics panel', () => {
@@ -147,7 +138,7 @@ describe('Tauri GPU diagnostics panel', () => {
         return thread.terminalController;
       },
       isLiveThread: () => state.threads.includes(thread), isPersistentThread: () => false,
-      setStatus: () => {}, forgetThreadInSets: () => {}, detachThreadPane: () => {},
+      setStatus: () => {}, detachThreadPane: () => {},
       renderPaneWorkspace: () => {}, refreshSidebar: () => {}, refreshTabs: () => {},
       syncThreadPaneMetadata: () => {}, paneLayouts: new Map(), setSidebarOpen: () => {},
       renderBrowserTabs: () => {}, syncUrlInput: () => {},
@@ -257,7 +248,7 @@ describe('Tauri GPU diagnostics panel', () => {
         }
       },
       syncUrlInput: () => {}, isPersistentThread: () => false, setStatus: () => {},
-      forgetThreadInSets: () => {}, detachThreadPane: () => {},
+      detachThreadPane: () => {},
       ensureBrowserModel: () => browser, browserTabLifecycle: () => lifecycle,
       browserLabelForTab: () => 'diagnostic-label', boundedBrowserError: String,
       installBrowserAutomationForPair: async () => true, invalidateBrowserNavigation: () => {},
@@ -389,7 +380,7 @@ describe('Tauri GPU diagnostics panel', () => {
     const deps = {
       state, invoke, findThread: (id: string) => state.threads.find((t) => t.id === id),
       isPersistentThread: () => false, setStatus: vi.fn(),
-      forgetThreadInSets: vi.fn(), detachThreadPane: vi.fn(),
+      detachThreadPane: vi.fn(),
       renderPaneWorkspace: vi.fn(), refreshSidebar: vi.fn(), refreshTabs: vi.fn(),
       controller,
       gpuDiagnosticsStressResources: resources,
@@ -486,6 +477,8 @@ describe('Tauri GPU diagnostics panel', () => {
       activeWorkspaceRoot: () => '/workspace', discardGpuDiagnosticsStressWorkspace: () => {},
       paneLayouts: new Map(), setSidebarOpen: () => {},
       refreshSidebar: () => {}, renderBrowserTabs: () => {}, syncUrlInput: () => {},
+      // The sidebar file tree repaint is exercised in tauriBranchedTree.test.ts.
+      syncFileTreeSelection: () => {},
     };
     const source = readWebFile('main.js');
     const api = Function(...Object.keys(deps), `
@@ -1637,15 +1630,16 @@ describe('Tauri GPU diagnostics panel', () => {
     expect(browserAdapter).not.toContain('createdPane: !existingPane');
   });
 
-  it('adds a development titlebar action and hidden accessible diagnostics panel', () => {
+  it('opens from a development-only composer command onto a hidden accessible panel', () => {
     const html = readWebFile('index.html');
-    const button = elementHtml(html, 'gpu-diagnostics-toggle');
+    const source = readWebFile('main.js');
     const panel = elementHtml(html, 'gpu-diagnostics-panel');
     const status = elementHtml(html, 'gpu-diagnostics-status');
 
-    expect(button).toContain('aria-controls="gpu-diagnostics-panel"');
-    expect(button).toContain('aria-expanded="false"');
-    expect(button).toContain('GPU diagnostics');
+    expect(html).not.toContain('gpu-diagnostics-toggle');
+    expect(source).toMatch(
+      /cmd: "\/gpu-diagnostics",[\s\S]{0,120}available: function \(\) \{ return !!gpuDiagnosticsReport && gpuDiagnosticsReport\.debugBuild === true; \},\s*run: runGpuDiagnosticsCommand,/,
+    );
     expect(panel).toContain('hidden');
     expect(panel).toContain('role="dialog"');
     expect(status).toContain('role="status"');
@@ -1696,11 +1690,30 @@ describe('Tauri GPU diagnostics panel', () => {
       .toBeLessThan(source.indexOf('"Diagnostics JSON copied."'));
   });
 
-  it('restores focus to the titlebar toggle when the diagnostics panel closes', () => {
+  it('returns focus to wherever it was when the diagnostics panel closes', () => {
     const source = readWebFile('main.js');
+    const body = source.slice(
+      source.indexOf('function setGpuDiagnosticsOpen(open)'),
+      source.indexOf('async function copyGpuDiagnosticsJson()'),
+    );
+    const opener = { focus: vi.fn() };
+    const closeButton = { focus: vi.fn() };
+    const panel = { hidden: true };
+    const setOpen = Function(
+      'gpuDiagnosticsPanelEl', 'gpuDiagnosticsCloseEl', 'document',
+      'beginCompositorTransition', 'renderGpuDiagnostics',
+      `"use strict"; var gpuDiagnosticsReturnFocusEl = null; ${body}; return setGpuDiagnosticsOpen;`,
+    )(panel, closeButton, { activeElement: opener }, vi.fn(), vi.fn()) as (open: boolean) => void;
 
-    expect(source).toContain('} else if (gpuDiagnosticsToggleEl.focus) {');
-    expect(source).toContain('gpuDiagnosticsToggleEl.focus();');
+    setOpen(false);
+    expect(opener.focus).not.toHaveBeenCalled();
+    setOpen(true);
+    expect(panel.hidden).toBe(false);
+    expect(closeButton.focus).toHaveBeenCalledOnce();
+    setOpen(false);
+    expect(panel.hidden).toBe(true);
+    expect(opener.focus).toHaveBeenCalledOnce();
+
     expect(source).toContain('if (gpuDiagnosticsPanelEl && !gpuDiagnosticsPanelEl.hidden) { setGpuDiagnosticsOpen(false); return; }');
   });
 
@@ -1711,12 +1724,5 @@ describe('Tauri GPU diagnostics panel', () => {
     expect(source).toMatch(/beginCompositorTransition\(gpuDiagnosticsPanelEl\)/);
     expect(css).toMatch(/\.gpu-diagnostics-panel[\s\S]*transition-property:\s*opacity, transform/);
     expect(css).not.toMatch(/gpu-diagnostics[\s\S]{0,120}transition:\s*(?:all|height|width|top|left|right|bottom|margin|padding)/);
-  });
-
-  it('keeps the diagnostics titlebar label unclipped by the chrome button base width', () => {
-    const css = readWebFile('styles.css');
-
-    expect(css).toMatch(/\.chrome-btn\.agent-control-toggle\s*\{\s*width:\s*auto;\s*padding-inline:\s*9px;\s*\}/);
-    expect(css).toMatch(/\.chrome-btn\.gpu-diagnostics-toggle\s*\{\s*width:\s*auto;\s*padding-inline:\s*9px;\s*\}/);
   });
 });

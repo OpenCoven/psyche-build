@@ -1,5 +1,7 @@
 <h1 align="center">Psyche Build ✨</h1>
 
+<img src="https://raw.githubusercontent.com/OpenCoven/.github/93d44fab673718401cf8374d1a579813c163db1b/profile/assets/readme-kit/workspace.svg" width="100%" alt="" />
+
 <h3 align="center">Multiagent coding harness for parallel agent lanes</h3>
 
 <p align="center">
@@ -316,7 +318,7 @@ For optional agent and local-session boundaries, see
 
 ## Contributing
 
-See **[CONTRIBUTING.md](./CONTRIBUTING.md)** for the recommended local "Psyche-on-Psyche" development loop, hook setup, and PR workflow.
+Start with the [contributor guide](./CONTRIBUTING.md) for setup, local checks and PR workflow. To change a product behavior, [trace it to the owning code](https://github.com/OpenCoven/psyche-build/blob/main/docs/REPOSITORY-MAP.md#follow-a-user-action) and choose a [focused test](https://github.com/OpenCoven/psyche-build/blob/main/__tests__/README.md).
 
 ## License
 

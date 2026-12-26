@@ -46,7 +46,7 @@ pub(crate) fn session_name(id: &str) -> Result<String, String> {
     Ok(format!("psyche-{encoded}"))
 }
 
-fn session_id_from_name(name: &str) -> Option<String> {
+pub(crate) fn session_id_from_name(name: &str) -> Option<String> {
     let encoded = name.strip_prefix("psyche-")?;
     if encoded.is_empty() || encoded.len() % 2 != 0 {
         return None;
@@ -165,7 +165,7 @@ pub(crate) fn build_attach_args(socket: &Path, id: &str) -> Result<Vec<String>, 
     ])
 }
 
-fn ensure_trusted_caller(label: &str) -> Result<(), String> {
+pub(crate) fn ensure_trusted_caller(label: &str) -> Result<(), String> {
     if label == "main" {
         return Ok(());
     }
@@ -174,7 +174,7 @@ fn ensure_trusted_caller(label: &str) -> Result<(), String> {
     ))
 }
 
-fn tmux_output(args: Vec<String>) -> Result<Output, String> {
+pub(crate) fn tmux_output(args: Vec<String>) -> Result<Output, String> {
     let tmux = crate::which_on_path("tmux")
         .ok_or_else(|| "tmux is unavailable; install tmux and restart Psyche".to_string())?;
     let mut command = Command::new(tmux);
@@ -228,10 +228,42 @@ pub(crate) fn native_session_create(
     }
 }
 
+/// Session reads wait on tmux, which can stall for seconds (it pauses for
+/// each attach client it is hanging up), and one capture held the main thread
+/// for 1.6 s during a restore (#649). They run on a worker thread instead; the
+/// page awaits each one, so the order of its requests does not change.
+pub(crate) async fn tmux_off_main_thread<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(work)
+        .await
+        .map_err(|error| format!("tmux request stopped: {error}"))?
+}
+
 #[tauri::command]
-pub(crate) fn native_session_list(webview: tauri::Webview) -> Result<Vec<String>, String> {
+pub(crate) async fn native_session_list(webview: tauri::Webview) -> Result<Vec<String>, String> {
     ensure_trusted_caller(webview.label())?;
-    let output = tmux_output(build_list_args(&native_socket_path()?))?;
+    tmux_off_main_thread(list_native_sessions).await
+}
+
+fn list_native_sessions() -> Result<Vec<String>, String> {
+    list_native_sessions_at(&native_socket_path()?)
+}
+
+/// tmux is reached only through its socket file. Without the file there is no
+/// server to ask, but tmux says so as "error connecting to <path> (No such file
+/// or directory)", which is not one of its "no server" messages. Reporting that
+/// as a failed lookup would leave every restored pane unable to Retry or close.
+/// A link at that path is not treated as missing.
+fn native_socket_missing(socket: &Path) -> bool {
+    matches!(std::fs::symlink_metadata(socket), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+}
+
+fn list_native_sessions_at(socket: &Path) -> Result<Vec<String>, String> {
+    if native_socket_missing(socket) {
+        return Ok(Vec::new());
+    }
+    let output = tmux_output(build_list_args(socket))?;
     if !output.status.success() {
         let stderr = tmux_error(&output);
         if stderr.contains("no server running") || stderr.contains("failed to connect") {
@@ -248,7 +280,15 @@ pub(crate) fn native_session_list(webview: tauri::Webview) -> Result<Vec<String>
 #[tauri::command]
 pub(crate) fn native_session_stop(webview: tauri::Webview, id: String) -> Result<(), String> {
     ensure_trusted_caller(webview.label())?;
-    let output = tmux_output(build_stop_args(&native_socket_path()?, &id)?)?;
+    stop_native_session_at(&native_socket_path()?, &id)
+}
+
+fn stop_native_session_at(socket: &Path, id: &str) -> Result<(), String> {
+    let args = build_stop_args(socket, id)?;
+    if native_socket_missing(socket) {
+        return Ok(());
+    }
+    let output = tmux_output(args)?;
     if output.status.success() {
         return Ok(());
     }
@@ -260,12 +300,16 @@ pub(crate) fn native_session_stop(webview: tauri::Webview, id: String) -> Result
 }
 
 #[tauri::command]
-pub(crate) fn native_session_capture(
+pub(crate) async fn native_session_capture(
     webview: tauri::Webview,
     id: String,
 ) -> Result<Vec<u8>, String> {
     ensure_trusted_caller(webview.label())?;
-    let output = tmux_output(build_capture_args(&native_socket_path()?, &id)?)?;
+    tmux_off_main_thread(move || capture_native_session(&id)).await
+}
+
+fn capture_native_session(id: &str) -> Result<Vec<u8>, String> {
+    let output = tmux_output(build_capture_args(&native_socket_path()?, id)?)?;
     if !output.status.success() {
         return Err(tmux_error(&output));
     }
@@ -279,8 +323,8 @@ pub(crate) fn native_session_capture(
 mod tests {
     use super::{
         build_attach_args, build_capture_args, build_create_args, build_list_args, build_stop_args,
-        claim_native_session_submission, session_name, shell_quote, NativeLaunchKind,
-        NativeSessionCreate,
+        claim_native_session_submission, list_native_sessions_at, native_socket_missing,
+        session_name, shell_quote, stop_native_session_at, NativeLaunchKind, NativeSessionCreate,
     };
     use std::path::Path;
 
@@ -314,6 +358,34 @@ mod tests {
                 [0..2],
             ["-S", "/tmp/psyche-native.sock"]
         );
+    }
+
+    #[test]
+    fn a_missing_socket_file_means_no_server_for_list_and_stop() {
+        let tree = tempfile::TempDir::new().unwrap();
+        let socket = tree.path().join("native-sessions.sock");
+        assert!(native_socket_missing(&socket));
+        assert_eq!(list_native_sessions_at(&socket), Ok(Vec::new()));
+        assert_eq!(stop_native_session_at(&socket, "session-1"), Ok(()));
+        // An invalid id is still refused before anything else.
+        assert!(stop_native_session_at(&socket, "../bad").is_err());
+    }
+
+    #[test]
+    fn a_present_socket_path_is_not_missing() {
+        let tree = tempfile::TempDir::new().unwrap();
+        let file = tree.path().join("native-sessions.sock");
+        std::fs::write(&file, b"").unwrap();
+        assert!(!native_socket_missing(&file));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_at_the_socket_path_is_not_missing_even_when_dangling() {
+        let tree = tempfile::TempDir::new().unwrap();
+        let link = tree.path().join("linked.sock");
+        std::os::unix::fs::symlink(tree.path().join("absent"), &link).unwrap();
+        assert!(!native_socket_missing(&link));
     }
 
     #[test]

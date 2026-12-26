@@ -29,8 +29,10 @@ describe('bridge security documentation truthfulness', () => {
     assert.match(security, /trusted-test-only.*not a production workaround/);
   });
   it('limits the timing-safe claim to implementations that actually use it', () => {
-    assert.match(security, /TokenStore\.validate/);
-    assert.match(security, /ordinary JavaScript string equality/);
+    // This pinned a stated gap: the device store compared tokens with `===`.
+    // #506 item 4 closed it, so the statement it pins is now what the store does.
+    assert.match(security, /The LAN `TokenStore` finds a device by comparing SHA-256 digests/);
+    assert.match(security, /in `validate`,\s+`touch` and `revoke`/);
     assert.doesNotMatch(security, /Code and\ntoken comparisons use `timingSafeEqual`/);
   });
   it('distinguishes first-pair TOFU from authenticated identity binding', () => {
@@ -50,5 +52,66 @@ describe('bridge security documentation truthfulness', () => {
     assert.doesNotMatch(security, /no application-level idle authentication deadline/);
     assert.doesNotMatch(security, /no pre-authentication connection cap/);
     assert.match(security, /4 MiB.*128 frames.*8 MiB/);
+  });
+  it('states what a LAN peer is told, and what that leaves uncovered', () => {
+    // #506 items 2 and 3. The claims are bounded to what the code does: the
+    // welcome's project name and the error messages, not every string sent.
+    assert.match(security, /fills the\s+field for an authenticated session only/);
+    assert.match(security, /One welcome still carries the name/);
+    assert.match(security, /\| A v3 control request failed outside the gateway's own checks \| `internal_error` \| `control request failed` \|/);
+    assert.match(security, /\| A v2 handler threw \| `parse_failed` \| `request could not be handled` \|/);
+    assert.match(security, /`CLIENT_ERROR_MESSAGE_MAX_CHARS`/);
+    assert.match(security, /It never sends `String\(err\)` or\s+`err\.message` of an error whose wording it does not own/);
+    assert.match(security, /The host log gets the class of the failure, not its text/);
+    assert.match(security, /A kind is also written whenever its last\s+entry is a minute old/);
+    assert.match(security, /A transport error on the listener is still logged with the message `ws` or\s+Node gave it/);
+    assert.match(security, /It is honoured\s+on the ritual launch path only/);
+    assert.match(security, /Text inside successful answers is not filtered/);
+    assert.match(security, /under the label `request before authentication`/);
+    assert.match(security, /loopback daemon and the canonical control socket have their own error\s+paths/);
+    assert.doesNotMatch(security, /no error text (ever )?reaches a client/i);
+    assert.doesNotMatch(security, /caught text goes to the host log/);
+  });
+  it('states what the bridge does with identity files it cannot use, and how to recover', () => {
+    // #506 items 6 and 7. The recovery steps are part of the claim: a bridge
+    // that refuses to regenerate must say what the user is to do instead.
+    assert.match(security, /A missing file is the only empty state/);
+    assert.match(security, /\| One of the two without the other \| `Incomplete bridge TLS material`; the bridge does not start \|/);
+    assert.match(security, /\| `devices\.json` is not version 1 with a list of complete device records \| `Invalid bridge device store` \|/);
+    assert.match(security, /nothing is regenerated, replaced\s+or rewritten/);
+    assert.match(security, /delete both `cert\.pem` and `key\.pem`/);
+    assert.match(security, /every paired device must be removed and paired again/);
+    assert.match(security, /without a lock between processes/);
+    assert.match(security, /loopback daemon's token had the same fault and is covered by\s+rule 11/);
+    assert.match(security, /Its contents are not signed/);
+    assert.doesNotMatch(security, /device list is tamper-proof|cannot be modified/i);
+  });
+  it('states that a spawn key is scoped to a device, and what that does not give', () => {
+    // #506 item 8.
+    assert.match(security, /A spawn key belongs to the device that sent it/);
+    assert.match(security, /Keys are now remembered per device/);
+    assert.match(security, /a SHA-256 digest of the device's\s+token under a fixed prefix/);
+    assert.match(security, /remembers 128 keys for each paired device, for\s+at most 64 devices/);
+    assert.match(security, /Keys are held in memory\. After the cockpit restarts, a retry of a spawn that\s+succeeded before the restart opens a second pane/);
+    assert.match(security, /Only `panes\.spawn` has an idempotency key/);
+    assert.doesNotMatch(security, /exactly[- ]once/i);
+  });
+  it('states how device tokens are compared without claiming a constant-time lookup', () => {
+    // #506 item 4.
+    assert.match(security, /comparing SHA-256 digests of the\s+presented token and of each stored one with `timingSafeEqual`/);
+    assert.match(security, /"constant-time lookup", which is not claimed/);
+    assert.match(security, /the tokens are still stored as they are issued/);
+    assert.doesNotMatch(security, /ordinary JavaScript string equality to search device/);
+  });
+  it('states what the local listeners do before authentication, and that same-user code is not kept out', () => {
+    // #506 items 9, 10 and 11, and the loopback token file.
+    assert.match(security, /answers 403 to any upgrade request that\s+carries an `Origin` header, whatever its value/);
+    assert.match(security, /\| Empty, blank or shorter than 32 characters \| `Invalid daemon token`; the daemon does not start and the file is left as it is \|/);
+    assert.match(security, /if the socket cannot be set to `0600` the server closes it, removes it and\s+does not start/);
+    assert.match(security, /Any other directory is refused if group or others can write to it, and is\s+never changed/);
+    assert.match(security, /`CONTROL_PRE_AUTH_DEADLINE_MS`\s+\(10 s\) is now sent `auth_timeout` and closed/);
+    assert.match(security, /\*\*Code running as the same user\.\*\*/);
+    assert.match(security, /still never rotated or revoked/);
+    assert.match(security, /Neither listener caps the number of unauthenticated connections/);
   });
 });

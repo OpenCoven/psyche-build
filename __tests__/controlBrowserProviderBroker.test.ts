@@ -331,7 +331,9 @@ async function startProviderServer(): Promise<{
   broker: BrowserProviderBroker;
 }> {
   const root = await mkdtemp(path.join(tmpdir(), 'psyche-provider-server-'));
-  const endpoint = `/tmp/psyche-p-${process.pid}-${Date.now()}.sock`;
+  // In the private directory made above: the server refuses to bind in one
+  // that other users can write to, such as /tmp.
+  const endpoint = path.join(root, 'c.sock');
   const broker = new BrowserProviderBroker();
   const credentials: ControlCredentialStore = {
     authenticate: async (token) => token === 'operator-token'
@@ -362,7 +364,7 @@ async function startProviderServer(): Promise<{
 describe('ControlServer provider mode', () => {
   it('rejects bearer-token provider registration when no native authority broker opts in', async () => {
     const root = await mkdtemp(path.join(tmpdir(), 'psyche-provider-disabled-'));
-    const endpoint = `/tmp/psyche-pd-${process.pid}-${Date.now()}.sock`;
+    const endpoint = path.join(root, 'c.sock');
     const credentials: ControlCredentialStore = {
       authenticate: async (token) => token === 'operator-token'
         ? { principal: { id: 'operator', kind: 'operator', capabilities: ['read', 'mutate', 'delegate'] } }
@@ -432,7 +434,7 @@ describe('ControlServer provider mode', () => {
 
   it('locks a registered operator socket into provider-only mode', async () => {
     const root = await mkdtemp(path.join(tmpdir(), 'psyche-provider-mode-'));
-    const endpoint = `/tmp/psyche-pm-${process.pid}-${Date.now()}.sock`;
+    const endpoint = path.join(root, 'c.sock');
     const broker = new BrowserProviderBroker();
     const credentials: ControlCredentialStore = {
       authenticate: async (token) => token === 'operator-token'

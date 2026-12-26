@@ -1033,52 +1033,16 @@ export class WorktreeCleanupService {
       job.pane.id
     );
 
-    let allWorktreesRemoved = false;
     await this.withProjectLifecycleLease(
       job.mainRepoPath,
       job.canonicalWorktreePath,
       'cleanup',
       async (projectLifecycleLease) => {
-        allWorktreesRemoved = await this.withWorktreeLifecycleLock(
+        const allWorktreesRemoved = await this.withWorktreeLifecycleLock(
           job.canonicalWorktreePath,
           job.mainRepoPath,
           'cleanup',
-          async (rootWorktreeLease) => {
-            if (
-              !this.canRunDestructiveCleanup(job)
-              || !this.haveUnchangedQueuedBranchOids(job)
-            ) {
-              return false;
-            }
-
-            for (const target of job.worktreeTargets) {
-              const removeTarget = (worktreeLease: WorktreeOperationLease) => (
-                this.removeValidatedWorktreeTarget(
-                  job,
-                  target,
-                  [projectLifecycleLease, worktreeLease],
-                )
-              );
-              const removed = target.canonicalWorktreePath === job.canonicalWorktreePath
-                ? await removeTarget(rootWorktreeLease)
-                : await this.withWorktreeLifecycleLock(
-                  target.canonicalWorktreePath,
-                  target.repoPath,
-                  'cleanup',
-                  removeTarget,
-                  projectLifecycleLease,
-                );
-
-              // Nested worktree removal must succeed before the parent can be
-              // removed; otherwise a reused nested worktree could be deleted with
-              // its parent directory.
-              if (!removed) {
-                return false;
-              }
-            }
-
-            return true;
-          },
+          (rootLease) => this.removeQueuedWorktrees(job, projectLifecycleLease, rootLease),
           projectLifecycleLease,
         );
 
@@ -1087,57 +1051,15 @@ export class WorktreeCleanupService {
             job.canonicalWorktreePath,
             job.mainRepoPath,
             'cleanup',
-            async (worktreeLease) => {
-            for (const target of job.branchTargets) {
-              if (!this.canRunDestructiveCleanup(job)) {
-                continue;
-              }
-
-              if (!this.areAllWorktreesRemoved(job)) {
-                this.logger.warn(
-                  `Skipping branch deletion for ${job.pane.slug}: worktree removal is no longer confirmed`,
-                  'paneActions',
-                  job.pane.id
-                );
-                break;
-              }
-
-              const currentOid = this.getBranchOid(target.repoPath, target.branchName);
-              if (!currentOid.success || currentOid.output !== target.branchOid) {
-                this.logger.warn(
-                  `Skipping branch deletion for ${job.pane.slug}: branch OID changed for ${target.branchName} in ${target.repoPath}`,
-                  'paneActions',
-                  job.pane.id
-                );
-                continue;
-              }
-
-              const deleteBranchResult = await this.runGitCommand(
-                [
-                  'update-ref',
-                  '-d',
-                  `refs/heads/${target.branchName}`,
-                  target.branchOid,
-                ],
-                target.repoPath,
-                [projectLifecycleLease, worktreeLease],
-              );
-              if (!deleteBranchResult.success) {
-                this.logger.warn(
-                  `Branch deletion reported an error for ${job.pane.slug} in ${target.repoPath}: ${deleteBranchResult.error}`,
-                  'paneActions',
-                  job.pane.id
-                );
-              }
-            }
-            },
+            (rootLease) => this.deleteQueuedBranches(job, projectLifecycleLease, rootLease),
             projectLifecycleLease,
           );
         }
       },
     );
 
-    // The hook should run after deletion is attempted, regardless of outcome.
+    // A resolved attempt reaches the hook even when a guard prevented removal.
+    // A rejected lease operation exits before the hook runs.
     await triggerHook('worktree_removed', job.paneProjectRoot, job.pane);
 
     this.logger.debug(
@@ -1145,6 +1067,100 @@ export class WorktreeCleanupService {
       'paneActions',
       job.pane.id
     );
+  }
+
+  // Captured identities describe the queued request. Recheck them while
+  // holding the project and root leases, then take nested leases in turn.
+  private async removeQueuedWorktrees(
+    job: QueuedWorktreeCleanupJob,
+    projectLifecycleLease: ProjectWorktreeLifecycleLease,
+    rootWorktreeLease: WorktreeOperationLease,
+  ): Promise<boolean> {
+    if (
+      !this.canRunDestructiveCleanup(job)
+      || !this.haveUnchangedQueuedBranchOids(job)
+    ) {
+      return false;
+    }
+
+    for (const target of job.worktreeTargets) {
+      const removeTarget = (worktreeLease: WorktreeOperationLease) => (
+        this.removeValidatedWorktreeTarget(
+          job,
+          target,
+          [projectLifecycleLease, worktreeLease],
+        )
+      );
+      const removed = target.canonicalWorktreePath === job.canonicalWorktreePath
+        ? await removeTarget(rootWorktreeLease)
+        : await this.withWorktreeLifecycleLock(
+          target.canonicalWorktreePath,
+          target.repoPath,
+          'cleanup',
+          removeTarget,
+          projectLifecycleLease,
+        );
+
+      // Nested worktree removal must succeed before the parent can be
+      // removed; otherwise a reused nested worktree could be deleted with
+      // its parent directory.
+      if (!removed) {
+        return false;
+      }
+    }
+
+    return true;
+  }
+
+  // The root lease was released and reacquired between phases. Verify the
+  // removal again for each target before deleting its captured branch OID.
+  private async deleteQueuedBranches(
+    job: QueuedWorktreeCleanupJob,
+    projectLifecycleLease: ProjectWorktreeLifecycleLease,
+    worktreeLease: WorktreeOperationLease,
+  ): Promise<void> {
+    for (const target of job.branchTargets) {
+      if (!this.canRunDestructiveCleanup(job)) {
+        continue;
+      }
+
+      if (!this.areAllWorktreesRemoved(job)) {
+        this.logger.warn(
+          `Skipping branch deletion for ${job.pane.slug}: worktree removal is no longer confirmed`,
+          'paneActions',
+          job.pane.id
+        );
+        break;
+      }
+
+      const currentOid = this.getBranchOid(target.repoPath, target.branchName);
+      if (!currentOid.success || currentOid.output !== target.branchOid) {
+        this.logger.warn(
+          `Skipping branch deletion for ${job.pane.slug}: branch OID changed for ${target.branchName} in ${target.repoPath}`,
+          'paneActions',
+          job.pane.id
+        );
+        continue;
+      }
+
+      const deleteBranchResult = await this.runGitCommand(
+        [
+          'update-ref',
+          '-d',
+          `refs/heads/${target.branchName}`,
+          target.branchOid,
+        ],
+        target.repoPath,
+        [projectLifecycleLease, worktreeLease],
+      );
+      if (!deleteBranchResult.success) {
+        this.logger.warn(
+          `Branch deletion reported an error for ${job.pane.slug} in ${target.repoPath}: ${deleteBranchResult.error}`,
+          'paneActions',
+          job.pane.id
+        );
+      }
+    }
   }
 
   private incrementCleanupGeneration(canonicalWorktreePath: string): number {

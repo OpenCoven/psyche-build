@@ -1,60 +1,30 @@
 import { useEffect, useRef, type Dispatch, type SetStateAction } from "react"
 import path from "path"
-import { randomUUID } from "node:crypto"
+import { cardDirection, editColonCommand } from "./inputModes.js"
 import { useInput } from "ink"
+import type { PairBannerState } from "../components/ui/PairBanner.js"
 import { runPairAction } from "../actions/implementations/pairAction.js"
 import { runDevicesAction } from "../actions/implementations/devicesAction.js"
 import type { PsychePane, SavePanes, SidebarProject } from "../types.js"
 import type { TrackProjectActivity } from "../types/activity.js"
 import { StateManager } from "../shared/StateManager.js"
-import { TmuxService } from "../services/TmuxService.js"
-import {
-  STATUS_MESSAGE_DURATION_SHORT,
-  STATUS_MESSAGE_DURATION_LONG,
-} from "../constants/timing.js"
-import {
-  isPaneAction,
-  PaneAction,
-  TOGGLE_PANE_VISIBILITY_ACTION,
-} from "../actions/index.js"
+import { STATUS_MESSAGE_DURATION_SHORT, STATUS_MESSAGE_DURATION_LONG } from "../constants/timing.js"
+import { isPaneAction, PaneAction, TOGGLE_PANE_VISIBILITY_ACTION } from "../actions/index.js"
 import { getMainBranch } from "../utils/git.js"
-import {
-  getResumableBranches,
-  type ResumableBranchCandidate,
-} from "../utils/resumeBranches.js"
+import { getResumableBranches, type ResumableBranchCandidate } from "../utils/resumeBranches.js"
 import { enforceControlPaneSize } from "../utils/tmux.js"
 import { SIDEBAR_WIDTH } from "../utils/layoutManager.js"
 import { suggestCommand } from "../utils/commands.js"
 import type { PopupManager } from "../services/PopupManager.js"
-import { getPaneProjectName, getPaneProjectRoot } from "../utils/paneProject.js"
-import {
-  buildManagedPaneTitle,
-  getPaneDisplayName,
-  getPaneTmuxTitle,
-  sanitizePaneDisplayName,
-} from "../utils/paneTitle.js"
+import { getPaneProjectRoot } from "../utils/paneProject.js"
+import { getPaneDisplayName } from "../utils/paneTitle.js"
 import {
   buildProjectActionLayout,
   getProjectActionByIndex,
   type ProjectActionItem,
 } from "../utils/projectActions.js"
-import { createShellPane, getNextPsycheId } from "../utils/shellPaneDetection.js"
-import { createPsychePaneId } from "../utils/paneIdentity.js"
 import type { AgentName } from "../utils/agentLaunch.js"
 import {
-  getBulkVisibilityAction,
-  getProjectVisibilityAction,
-  partitionPanesByProject,
-} from "../utils/paneVisibility.js"
-import { buildFilesOnlyCommand } from "../utils/psycheCommand.js"
-import {
-  addSidebarProject,
-  getAutoSidebarProjectColorTheme,
-  getSidebarProjectColorTheme,
-  getSidebarProjectDisplayName,
-  hasSidebarProject,
-  removeSidebarProject,
-  setSidebarProjectName,
   setSidebarProjectColorThemeSettingValue,
   sameSidebarProjectRoot,
   SIDEBAR_PROJECT_COLOR_THEME_SETTING_KEY,
@@ -64,24 +34,9 @@ import {
   getCurrentTmuxSessionName,
   type RemotePaneActionShortcut,
 } from "../utils/remotePaneActions.js"
-import {
-  DEFAULT_COLOR_THEME_SETTING_KEY,
-  SettingsManager,
-} from "../utils/settingsManager.js"
-import {
-  captureRitualFromSession,
-  getProjectDefaultRitualId,
-  listAvailableRituals,
-  loadRitual,
-  saveProjectRitual,
-  setProjectDefaultRitualId,
-  type RitualDefinition,
-} from "../utils/rituals.js"
-import {
-  resolveProjectColorTheme,
-  syncPaneColorThemes,
-} from "../utils/paneColors.js"
-import { syncWelcomePaneVisibility } from "../utils/welcomePaneManager.js"
+import { DEFAULT_COLOR_THEME_SETTING_KEY, SettingsManager } from "../utils/settingsManager.js"
+import { type RitualDefinition } from "../utils/rituals.js"
+import { syncPaneColorThemes } from "../utils/paneColors.js"
 import {
   isPrimaryMousePress,
   parseSgrMouseEvent,
@@ -89,37 +44,15 @@ import {
   type SidebarMouseTarget,
 } from "../utils/sidebarMouse.js"
 import { SIDE_PANEL_COLLAPSED_WIDTH } from "../utils/sidePanel.js"
-import {
-  MAX_INLINE_NAME_LENGTH,
-  type InlineRenameState,
-} from "../utils/inlineRename.js"
-import {
-  readWorktreeMetadata,
-  writeWorktreeMetadata,
-} from "../utils/worktreeMetadata.js"
-import {
-  buildCovenAttachCommand,
-  createCovenClient,
-  type CovenClient,
-  launchProjectCovenSession,
-  openProjectCovenSession,
-} from "../daemon/bridge.js"
-import type { CovenSessionSummary } from "../daemon/protocol.js"
-import {
-  pickCovenSessionToOpen,
-  type CovenSessionsLoadState,
-} from "../utils/covenSessions.js"
-import {
-  buildDesktopUseQuickInput,
-  buildInitialDesktopUsePrompt,
-  getDesktopUseSessionId,
-  isDesktopUsePane,
-  type DesktopUseQuickAction,
-} from "../utils/covenDesktopUse.js"
-import { createTransactionalPane } from "../utils/transactionalPaneCreation.js"
-import { withWorktreePaneCreationReservation } from "../utils/worktreePaneCreationReservation.js"
-import { summarizeOrchestrationWarnings } from "../orchestration/warnings.js"
-import { summarizeDurableEffectWarnings } from "../utils/durableEffectWarnings.js"
+import { type InlineRenameState } from "../utils/inlineRename.js"
+import { type CovenSessionsLoadState } from "../utils/covenSessions.js"
+import { isDesktopUsePane, type DesktopUseQuickAction } from "../utils/covenDesktopUse.js"
+import { createProjectSelectionActions } from "./inputProjectSelection.js"
+import { createPaneLaunchActions } from "./inputPaneLaunch.js"
+import { createInlineRenameActions } from "./inputInlineRename.js"
+import { createRitualMenuActions } from "./inputRitualMenu.js"
+import { createPaneVisibilityActions } from "./inputPaneVisibility.js"
+import { createAgentAttachmentActions } from "./inputAgentAttachment.js"
 
 // Type for the action system returned by useActionSystem hook
 interface ActionSystem {
@@ -131,7 +64,7 @@ interface ActionSystem {
   setActionState: (state: any) => void
 }
 
-interface UseInputHandlingParams {
+export interface UseInputHandlingParams {
   // State
   panes: PsychePane[]
   selectedIndex: number
@@ -204,16 +137,12 @@ interface UseInputHandlingParams {
 
   // Bridge daemon (optional, progressive enhancement)
   bridgeDaemon?: any
-  showPairBanner?: (opts: { code: string; expiresAt: Date }) => void
+  showPairBanner?: (opts: PairBannerState) => void
   sidePanelCollapsed?: boolean
   sidePanelWidth?: number
   onToggleSidePanel?: () => void
 }
 
-/**
- * Hook that handles all keyboard input for the TUI
- * Extracted from PsycheApp.tsx to reduce component complexity
- */
 const SIDEBAR_DOUBLE_CLICK_INTERVAL_MS = 800
 
 export function useInputHandling(params: UseInputHandlingParams) {
@@ -222,7 +151,6 @@ export function useInputHandling(params: UseInputHandlingParams) {
     selectedIndex,
     setSelectedIndex,
     isCreatingPane,
-    setIsCreatingPane,
     runningCommand,
     isUpdating,
     isLoading,
@@ -240,7 +168,6 @@ export function useInputHandling(params: UseInputHandlingParams) {
     setCurrentCommandType,
     projectSettings,
     saveSettings,
-    settingsManager,
     refreshPsycheSettings,
     popupManager,
     actionSystem,
@@ -250,24 +177,18 @@ export function useInputHandling(params: UseInputHandlingParams) {
     copyNonGitFiles,
     runCommandInternal,
     handlePaneCreationWithAgent,
-    openRitual,
     handleCreateChildWorktree,
     handleReopenWorktree,
     setDevSourceFromPane,
     savePanes,
     sidebarProjects,
     saveSidebarProjects,
-    loadPanes,
     cleanExit,
-    getAvailableAgentsForProject,
-    panesFile,
     projectRoot,
     projectActionItems,
-    covenSessionsState,
     completeStartupPrimer,
     showStartupPrimer,
     inlineRename,
-    setInlineRename,
     findCardInDirection,
     bridgeDaemon,
     showPairBanner,
@@ -318,825 +239,34 @@ export function useInputHandling(params: UseInputHandlingParams) {
     }, 250)
   }
 
-  const handleCreateAgentPane = async (targetProjectRoot: string) => {
-    const promptValue = await popupManager.launchNewPanePopup(targetProjectRoot)
-    if (promptValue) {
-      await handlePaneCreationWithAgent(promptValue, targetProjectRoot)
-    }
-  }
-
-  const handleCreateTerminalPane = async (targetProjectRoot: string) => {
-    try {
-      setIsCreatingPane(true)
-      setStatusMessage("Creating terminal pane...")
-
-      const tmuxService = TmuxService.getInstance()
-      const nextId = getNextPsycheId(panes)
-      const createdPane = await createTransactionalPane({
-        projectRoot: targetProjectRoot,
-        sessionProjectRoot: projectRoot,
-        operation: "terminal-pane",
-        slugBase: `shell-${nextId}`,
-        tmuxService,
-        allocate: () => tmuxService.splitPane({ cwd: targetProjectRoot }),
-        createPane: async ({ paneId, tmuxServerIdentity }) => {
-          const pane = await createShellPane(
-            paneId,
-            nextId,
-            undefined,
-            { tmuxServerIdentity, setPaneTitle: false },
-          )
-          pane.projectRoot = targetProjectRoot
-          pane.projectName = getSidebarProjectDisplayName(
-            sidebarProjects,
-            targetProjectRoot,
-          )
-          pane.colorTheme = resolveProjectColorTheme(targetProjectRoot, sidebarProjects)
-          return pane
-        },
-        persist: (pane) => savePanes([...panes, pane], panes),
-        activate: async (pane) => {
-          try {
-            await tmuxService.setPaneTitle(pane.paneId, pane.slug)
-          } catch {
-            // The durable record remains available for later title repair.
-          }
-        },
-      })
-
-      setIsCreatingPane(false)
-      setStatusMessage(
-        summarizeDurableEffectWarnings(createdPane.recoveryWarnings)
-          || "Terminal pane created"
-      )
-      setTimeout(
-        () => setStatusMessage(""),
-        createdPane.recoveryWarnings?.length
-          ? STATUS_MESSAGE_DURATION_LONG
-          : STATUS_MESSAGE_DURATION_SHORT
-      )
-
-      // Force a reload to ensure tmux metadata and pane IDs are in sync
-      await loadPanes()
-    } catch (error: any) {
-      setIsCreatingPane(false)
-      setStatusMessage(`Failed to create terminal pane: ${error.message}`)
-      setTimeout(() => setStatusMessage(""), STATUS_MESSAGE_DURATION_LONG)
-    }
-  }
-
-  const handleCreateDesktopUsePane = async (targetProjectRoot: string) => {
-    const projectDisplayName = getProjectDisplayName(targetProjectRoot)
-    const prompt = buildInitialDesktopUsePrompt(projectDisplayName)
-    const title = "desktop-use"
-
-    try {
-      setIsCreatingPane(true)
-      setStatusMessage("Launching Coven desktop-use session...")
-
-      const client = createCovenClient()
-      const session = await launchProjectCovenSession(targetProjectRoot, {
-        harness: "codex",
-        prompt,
-        title,
-        cwd: targetProjectRoot,
-      }, client)
-
-      const tmuxService = TmuxService.getInstance()
-      const nextId = getNextPsycheId(panes)
-      const createdPane = await createTransactionalPane({
-        projectRoot: targetProjectRoot,
-        sessionProjectRoot: projectRoot,
-        operation: "desktop-use-pane",
-        slugBase: `desktop-use-${nextId}`,
-        tmuxService,
-        allocate: () => tmuxService.splitPane({ cwd: targetProjectRoot }),
-        createPane: ({ paneId, tmuxServerIdentity, slug }) => ({
-          id: createPsychePaneId(),
-          slug,
-          displayName: buildManagedPaneTitle(title, slug),
-          prompt,
-          paneId,
-          ...(tmuxServerIdentity ? { tmuxServerIdentity } : {}),
-          projectRoot: targetProjectRoot,
-          projectName: projectDisplayName,
-          colorTheme: resolveProjectColorTheme(targetProjectRoot, sidebarProjects),
-          type: "desktop-use",
-          shellType: "computer-control",
-          covenSession: {
-            id: session.id,
-            harness: session.harness,
-            status: session.status,
-            projectRoot: session.projectRoot,
-          },
-          desktopUse: {
-            sessionId: session.id,
-            status: session.status,
-            currentAction: "inspect",
-            updatedAt: new Date().toISOString(),
-          },
-        }),
-        persist: (pane) => savePanes([...panes, pane], panes),
-        activate: async (pane) => {
-          await tmuxService.setPaneTitle(
-            pane.paneId,
-            getPaneTmuxTitle(pane, projectRoot),
-          )
-          await tmuxService.sendShellCommand(
-            pane.paneId,
-            buildCovenAttachCommand(session.id),
-          )
-          await tmuxService.sendTmuxKeys(pane.paneId, "Enter")
-          await client.sendInput?.(session.id, buildDesktopUseQuickInput("test"))
-        },
-      })
-      await loadPanes()
-
-      setStatusMessage(
-        summarizeDurableEffectWarnings((createdPane as PsychePane).recoveryWarnings)
-          || "Desktop-use pane connected to Coven"
-      )
-      setTimeout(
-        () => setStatusMessage(""),
-        (createdPane as PsychePane).recoveryWarnings?.length
-          ? STATUS_MESSAGE_DURATION_LONG
-          : STATUS_MESSAGE_DURATION_SHORT
-      )
-    } catch (error: any) {
-      setStatusMessage(`Failed to create desktop-use pane: ${error?.message || String(error)}`)
-      setTimeout(() => setStatusMessage(""), STATUS_MESSAGE_DURATION_LONG)
-    } finally {
-      setIsCreatingPane(false)
-    }
-  }
-
-  const handleOpenCovenSession = async (targetProjectRoot: string) => {
-    if (!covenSessionsState) {
-      setStatusMessage("Coven sessions are not loaded yet")
-      setTimeout(() => setStatusMessage(""), STATUS_MESSAGE_DURATION_SHORT)
-      return
-    }
-
-    if (covenSessionsState.status === "unavailable") {
-      setStatusMessage("Coven not running — start it with: coven start")
-      setTimeout(() => setStatusMessage(""), STATUS_MESSAGE_DURATION_LONG)
-      return
-    }
-
-    const session = pickCovenSessionToOpen(targetProjectRoot, covenSessionsState.sessions)
-    if (!session) {
-      setStatusMessage("No Coven sessions for this project")
-      setTimeout(() => setStatusMessage(""), STATUS_MESSAGE_DURATION_SHORT)
-      return
-    }
-
-    const sessionName = getCurrentTmuxSessionName()
-    if (!sessionName) {
-      setStatusMessage("Cannot open Coven session: tmux session unknown")
-      setTimeout(() => setStatusMessage(""), STATUS_MESSAGE_DURATION_LONG)
-      return
-    }
-
-    try {
-      setIsCreatingPane(true)
-      setStatusMessage(`Opening Coven session ${session.title || session.id}...`)
-      const opened = await openProjectCovenSession(
-        {
-          sessionProjectRoot: projectRoot,
-          targetProjectRoot,
-          sessionName,
-          sessionId: session.id,
-        },
-        createKnownCovenSessionClient(covenSessionsState)
-      )
-      await loadPanes()
-      setStatusMessage(
-        summarizeDurableEffectWarnings(opened.warnings)
-          || `Opened Coven session ${session.title || session.id}`
-      )
-      setTimeout(
-        () => setStatusMessage(""),
-        opened.warnings?.length
-          ? STATUS_MESSAGE_DURATION_LONG
-          : STATUS_MESSAGE_DURATION_SHORT
-      )
-    } catch (error: any) {
-      setStatusMessage(`Failed to open Coven session: ${error?.message || String(error)}`)
-      setTimeout(() => setStatusMessage(""), STATUS_MESSAGE_DURATION_LONG)
-    } finally {
-      setIsCreatingPane(false)
-    }
-  }
-
-  const createKnownCovenSessionClient = (
-    state: Exclude<CovenSessionsLoadState, { status: "unavailable" }>
-  ): CovenClient => ({
-    listSessions: async () => state.sessions.map((candidate) => ({
-      id: candidate.id,
-      projectRoot: candidate.projectRoot,
-      harness: candidate.harness || "coven",
-      title: candidate.title || candidate.id,
-      status: (candidate.status || "created") as CovenSessionSummary["status"],
-      createdAt: candidate.createdAt || "",
-      updatedAt: candidate.updatedAt || candidate.archivedAt || candidate.createdAt || "",
-      archivedAt: candidate.archivedAt,
-    })),
-  })
-
-  const sendDesktopUseQuickAction = async (pane: PsychePane, action: DesktopUseQuickAction) => {
-    const sessionId = getDesktopUseSessionId(pane)
-    if (!sessionId) {
-      setStatusMessage("Desktop-use pane has no Coven session")
-      setTimeout(() => setStatusMessage(""), STATUS_MESSAGE_DURATION_SHORT)
-      return
-    }
-
-    try {
-      await createCovenClient().sendInput?.(sessionId, buildDesktopUseQuickInput(action))
-      setStatusMessage(`Sent desktop-use ${action}`)
-      setTimeout(() => setStatusMessage(""), STATUS_MESSAGE_DURATION_SHORT)
-    } catch (error: any) {
-      setStatusMessage(`Failed to send desktop-use ${action}: ${error?.message || String(error)}`)
-      setTimeout(() => setStatusMessage(""), STATUS_MESSAGE_DURATION_LONG)
-    }
-  }
-
-  const selectProjectAction = (
-    targetProjectRoot: string,
-    projectsToRender: SidebarProject[] = sidebarProjects
-  ) => {
-    const actionLayout = buildProjectActionLayout(
-      panes,
-      projectsToRender,
-      projectRoot,
-      path.basename(projectRoot)
-    )
-    const selectedAction = actionLayout.actionItems.find(
-      (action) =>
-        action.kind === "new-agent" &&
-        sameSidebarProjectRoot(action.projectRoot, targetProjectRoot)
-    )
-    if (selectedAction) {
-      setSelectedIndex(selectedAction.index)
-    }
-  }
-
-  const openTerminalInWorktree = async (selectedPane: PsychePane) => {
-    if (!selectedPane.worktreePath) {
-      setStatusMessage("Cannot open terminal: this pane has no worktree")
-      setTimeout(() => setStatusMessage(""), STATUS_MESSAGE_DURATION_SHORT)
-      return
-    }
-
-    const targetProjectRoot = getPaneProjectRoot(selectedPane, projectRoot)
-
-    try {
-      setIsCreatingPane(true)
-      setStatusMessage(`Opening terminal in ${getPaneDisplayName(selectedPane)}...`)
-
-      const tmuxService = TmuxService.getInstance()
-      const nextId = getNextPsycheId(panes)
-      const createdPane = await withWorktreePaneCreationReservation({
-        worktreePath: selectedPane.worktreePath,
-        projectRoot: targetProjectRoot,
-        operation: (canonicalWorktreePath, reservation) => createTransactionalPane({
-          projectRoot: targetProjectRoot,
-          sessionProjectRoot: projectRoot,
-          operation: "worktree-terminal-pane",
-          slugBase: `shell-${nextId}`,
-          worktreePath: canonicalWorktreePath,
-          tmuxService,
-          reservation,
-          allocate: () => tmuxService.splitPane({ cwd: canonicalWorktreePath }),
-          createPane: async ({ paneId, tmuxServerIdentity }) => {
-            const pane = await createShellPane(
-              paneId,
-              nextId,
-              undefined,
-              { tmuxServerIdentity, setPaneTitle: false },
-            )
-            pane.projectRoot = targetProjectRoot
-            pane.projectName = getSidebarProjectDisplayName(
-              sidebarProjects,
-              targetProjectRoot,
-            )
-            pane.colorTheme = resolveProjectColorTheme(targetProjectRoot, sidebarProjects)
-            return pane
-          },
-          persist: (pane) => savePanes([...panes, pane], panes),
-          activate: async (pane) => {
-            try {
-              await tmuxService.setPaneTitle(pane.paneId, pane.slug)
-            } catch {
-              // The durable record remains available for later title repair.
-            }
-          },
-        }),
-      })
-
-      setStatusMessage(
-        summarizeDurableEffectWarnings(createdPane.recoveryWarnings)
-          || `Opened terminal in ${getPaneDisplayName(selectedPane)}`
-      )
-      setTimeout(
-        () => setStatusMessage(""),
-        createdPane.recoveryWarnings?.length
-          ? STATUS_MESSAGE_DURATION_LONG
-          : STATUS_MESSAGE_DURATION_SHORT
-      )
-
-      // Force a reload to ensure tmux metadata and pane IDs are in sync
-      await loadPanes()
-    } catch (error: any) {
-      setStatusMessage(`Failed to open terminal in worktree: ${error.message}`)
-      setTimeout(() => setStatusMessage(""), STATUS_MESSAGE_DURATION_LONG)
-    } finally {
-      setIsCreatingPane(false)
-    }
-  }
-
-  const openFileBrowserInWorktree = async (selectedPane: PsychePane) => {
-    if (!selectedPane.worktreePath) {
-      setStatusMessage("Cannot open file browser: this pane has no worktree")
-      setTimeout(() => setStatusMessage(""), STATUS_MESSAGE_DURATION_SHORT)
-      return
-    }
-
-    const existingBrowserPane = panes.find((pane) =>
-      pane.browserPath === selectedPane.worktreePath && !pane.hidden
-    )
-
-    if (existingBrowserPane) {
-      try {
-        await TmuxService.getInstance().selectPane(existingBrowserPane.paneId)
-        setStatusMessage(`File browser already open for ${getPaneDisplayName(selectedPane)}`)
-        setTimeout(() => setStatusMessage(""), STATUS_MESSAGE_DURATION_SHORT)
-      } catch (error: any) {
-        setStatusMessage(`Failed to focus file browser: ${error?.message || String(error)}`)
-        setTimeout(() => setStatusMessage(""), STATUS_MESSAGE_DURATION_LONG)
-      }
-      return
-    }
-
-    const targetProjectRoot = getPaneProjectRoot(selectedPane, projectRoot)
-    const targetProjectName = path.basename(targetProjectRoot)
-
-    try {
-      setIsCreatingPane(true)
-      setStatusMessage(`Opening file browser for ${getPaneDisplayName(selectedPane)}...`)
-
-      const tmuxService = TmuxService.getInstance()
-      const slugBase = `files-${path.basename(selectedPane.worktreePath)}`
-
-      const createdPane = await withWorktreePaneCreationReservation({
-        worktreePath: selectedPane.worktreePath,
-        projectRoot: targetProjectRoot,
-        operation: (canonicalWorktreePath, reservation) => createTransactionalPane({
-          projectRoot: targetProjectRoot,
-          sessionProjectRoot: projectRoot,
-          operation: "file-browser-pane",
-          slugBase,
-          worktreePath: canonicalWorktreePath,
-          tmuxService,
-          reservation,
-          // Do not pass a command to split-window: the browser must not start
-          // until its exact record and generation are durable.
-          allocate: () => tmuxService.splitPane({
-            cwd: canonicalWorktreePath,
-          }),
-          createPane: ({ paneId, tmuxServerIdentity }) => ({
-            id: createPsychePaneId(),
-            slug: slugBase,
-            prompt: "",
-            paneId,
-            ...(tmuxServerIdentity ? { tmuxServerIdentity } : {}),
-            projectRoot: targetProjectRoot,
-            projectName: targetProjectName,
-            colorTheme: resolveProjectColorTheme(targetProjectRoot, sidebarProjects),
-            type: "shell",
-            shellType: "fb",
-            browserPath: canonicalWorktreePath,
-          }),
-          persist: (pane) => savePanes([...panes, pane], panes),
-          activate: async (pane) => {
-            await tmuxService.setPaneTitle(pane.paneId, pane.slug)
-            await tmuxService.sendShellCommand(pane.paneId, buildFilesOnlyCommand())
-            await tmuxService.sendTmuxKeys(pane.paneId, "Enter")
-          },
-        }),
-      })
-      await loadPanes()
-
-      setStatusMessage(
-        summarizeDurableEffectWarnings((createdPane as PsychePane).recoveryWarnings)
-          || `Opened file browser for ${getPaneDisplayName(selectedPane)}`
-      )
-      setTimeout(
-        () => setStatusMessage(""),
-        (createdPane as PsychePane).recoveryWarnings?.length
-          ? STATUS_MESSAGE_DURATION_LONG
-          : STATUS_MESSAGE_DURATION_SHORT
-      )
-    } catch (error: any) {
-      setStatusMessage(`Failed to open file browser: ${error?.message || String(error)}`)
-      setTimeout(() => setStatusMessage(""), STATUS_MESSAGE_DURATION_LONG)
-    } finally {
-      setIsCreatingPane(false)
-    }
-  }
-
-  const handleAddProjectToSidebar = async () => {
-    const selectedAction = getProjectActionByIndex(projectActionItems, selectedIndex)
-    const selectedPane = selectedIndex < panes.length ? panes[selectedIndex] : undefined
-    const defaultProjectPath = selectedPane
-      ? getPaneProjectRoot(selectedPane, projectRoot)
-      : (selectedAction?.projectRoot || projectRoot)
-
-    const requestedProjectPath = await popupManager.launchProjectSelectPopup(
-      defaultProjectPath,
-      defaultProjectPath
-    )
-
-    if (!requestedProjectPath) {
-      return
-    }
-
-    const resolveProjectTheme = (targetProjectRoot: string) =>
-      getSidebarProjectColorTheme(sidebarProjects, targetProjectRoot)
-      || new SettingsManager(targetProjectRoot).getSettings().colorTheme
-
-    try {
-      const { resolveProjectRootFromPath } = await import("../utils/projectRoot.js")
-      const resolved = resolveProjectRootFromPath(requestedProjectPath, projectRoot)
-      const nextProjects = addSidebarProject(sidebarProjects, {
-        ...resolved,
-        colorTheme: getAutoSidebarProjectColorTheme(
-          sidebarProjects,
-          resolved,
-          resolveProjectTheme
-        ),
-        colorThemeSource: 'auto',
-      })
-
-      if (nextProjects === sidebarProjects) {
-        selectProjectAction(resolved.projectRoot)
-        setStatusMessage(`${resolved.projectName} is already in the sidebar`)
-        setTimeout(() => setStatusMessage(""), STATUS_MESSAGE_DURATION_SHORT)
-        return
-      }
-
-      const savedProjects = await saveSidebarProjects(nextProjects)
-      selectProjectAction(resolved.projectRoot, savedProjects)
-      setStatusMessage(`Added ${resolved.projectName} to the sidebar`)
-      setTimeout(() => setStatusMessage(""), STATUS_MESSAGE_DURATION_SHORT)
-    } catch (error: any) {
-      const {
-        createEmptyGitProject,
-        inspectProjectCreationTarget,
-      } = await import("../utils/projectRoot.js")
-      const target = inspectProjectCreationTarget(requestedProjectPath, projectRoot)
-
-      if (target.state !== "missing" && target.state !== "empty_directory") {
-        const message = target.state === "directory_not_empty"
-          ? `Directory is not a git repository and is not empty: ${target.absolutePath}. New projects can only be created in a missing or empty directory.`
-          : (error?.message || "Invalid project path")
-        setStatusMessage(message)
-        setTimeout(() => setStatusMessage(""), STATUS_MESSAGE_DURATION_LONG)
-        return
-      }
-
-      const confirmMessage = target.state === "missing"
-        ? `This project does not exist yet:\n${target.absolutePath}\n\nCreate a new empty git repository here?`
-        : `This directory is not a git repository:\n${target.absolutePath}\n\nInitialize a new empty git repository here?`
-      const shouldCreateProject = await popupManager.launchConfirmPopup(
-        "Create Project",
-        confirmMessage,
-        "Create Project",
-        "Cancel",
-        projectRoot
-      )
-
-      if (!shouldCreateProject) {
-        return
-      }
-
-      try {
-        setStatusMessage(`Creating ${path.basename(target.absolutePath) || "project"}...`)
-        const createdProject = createEmptyGitProject(requestedProjectPath, projectRoot)
-        const nextProjects = addSidebarProject(sidebarProjects, {
-          ...createdProject,
-          colorTheme: getAutoSidebarProjectColorTheme(
-            sidebarProjects,
-            createdProject,
-            resolveProjectTheme
-          ),
-          colorThemeSource: 'auto',
-        })
-
-        if (nextProjects === sidebarProjects) {
-          selectProjectAction(createdProject.projectRoot)
-          setStatusMessage(`${createdProject.projectName} is already in the sidebar`)
-          setTimeout(() => setStatusMessage(""), STATUS_MESSAGE_DURATION_SHORT)
-          return
-        }
-
-        const savedProjects = await saveSidebarProjects(nextProjects)
-        selectProjectAction(createdProject.projectRoot, savedProjects)
-        setStatusMessage(`Created ${createdProject.projectName} and added it to the sidebar`)
-        setTimeout(() => setStatusMessage(""), STATUS_MESSAGE_DURATION_SHORT)
-      } catch (creationError: any) {
-        setStatusMessage(creationError?.message || "Failed to create project")
-        setTimeout(() => setStatusMessage(""), STATUS_MESSAGE_DURATION_LONG)
-      }
-    }
-  }
-
-  const handleRemoveProjectFromSidebar = async (targetProjectRoot: string) => {
-    if (sameSidebarProjectRoot(targetProjectRoot, projectRoot)) {
-      setStatusMessage("The session project cannot be removed from the sidebar")
-      setTimeout(() => setStatusMessage(""), STATUS_MESSAGE_DURATION_SHORT)
-      return
-    }
-
-    const projectHasPanes = panes.some((pane) =>
-      sameSidebarProjectRoot(getPaneProjectRoot(pane, projectRoot), targetProjectRoot)
-    )
-    if (projectHasPanes) {
-      setStatusMessage("Close this project's panes before removing it from the sidebar")
-      setTimeout(() => setStatusMessage(""), STATUS_MESSAGE_DURATION_LONG)
-      return
-    }
-
-    if (!hasSidebarProject(sidebarProjects, targetProjectRoot)) {
-      setStatusMessage("Project is not in the sidebar")
-      setTimeout(() => setStatusMessage(""), STATUS_MESSAGE_DURATION_SHORT)
-      return
-    }
-
-    const updatedProjects = removeSidebarProject(sidebarProjects, targetProjectRoot)
-    const savedProjects = await saveSidebarProjects(updatedProjects)
-    selectProjectAction(projectRoot, savedProjects)
-    setStatusMessage(`Removed ${path.basename(targetProjectRoot)} from the sidebar`)
-    setTimeout(() => setStatusMessage(""), STATUS_MESSAGE_DURATION_SHORT)
-  }
-
-  const getActiveProjectRoot = (): string => {
-    const selectedPane = selectedIndex < panes.length ? panes[selectedIndex] : undefined
-    if (selectedPane) {
-      return getPaneProjectRoot(selectedPane, projectRoot)
-    }
-
-    const selectedAction = getProjectActionByIndex(projectActionItems, selectedIndex)
-    return selectedAction?.projectRoot || projectRoot
-  }
-
-  const getProjectDisplayName = (targetProjectRoot: string): string => {
-    const sidebarProject = sidebarProjects.find((project) =>
-      sameSidebarProjectRoot(project.projectRoot, targetProjectRoot)
-    )
-    if (sidebarProject?.projectName) {
-      return sidebarProject.projectName
-    }
-
-    const pane = panes.find((candidate) =>
-      sameSidebarProjectRoot(getPaneProjectRoot(candidate, projectRoot), targetProjectRoot)
-    )
-    if (pane) {
-      return getPaneProjectName(pane, projectRoot)
-    }
-
-    const action = projectActionItems.find((candidate) =>
-      sameSidebarProjectRoot(candidate.projectRoot, targetProjectRoot)
-    )
-    return action?.projectName || path.basename(targetProjectRoot) || "project"
-  }
-
-  const startPaneInlineRename = (pane: PsychePane) => {
-    if (!setInlineRename) {
-      return
-    }
-
-    const value = getPaneDisplayName(pane)
-    setInlineRename({
-      target: { kind: "pane", paneId: pane.id },
-      value,
-      cursor: value.length,
-    })
-    setStatusMessage(`Editing ${value}`)
-  }
-
-  const startProjectInlineRename = (targetProjectRoot: string) => {
-    if (!setInlineRename) {
-      return
-    }
-
-    const value = getProjectDisplayName(targetProjectRoot)
-    setInlineRename({
-      target: { kind: "project", projectRoot: targetProjectRoot },
-      value,
-      cursor: value.length,
-    })
-    setStatusMessage(`Editing ${value}`)
-  }
-
-  const startInlineRenameForSelection = () => {
-    const selectedPane = selectedIndex < panes.length ? panes[selectedIndex] : undefined
-    if (selectedPane) {
-      startPaneInlineRename(selectedPane)
-      return
-    }
-
-    startProjectInlineRename(getActiveProjectRoot())
-  }
-
-  const persistWorktreeDisplayName = (pane: PsychePane, displayName?: string) => {
-    if (!pane.worktreePath) {
-      return
-    }
-
-    const existingMetadata = readWorktreeMetadata(pane.worktreePath) || {}
-    writeWorktreeMetadata(pane.worktreePath, {
-      ...existingMetadata,
-      displayName,
-    })
-  }
-
-  const commitInlineRename = async (state: InlineRenameState) => {
-    const normalizedName = sanitizePaneDisplayName(state.value)
-    if (normalizedName.length > MAX_INLINE_NAME_LENGTH) {
-      setStatusMessage(`Names must be ${MAX_INLINE_NAME_LENGTH} characters or fewer`)
-      setTimeout(() => setStatusMessage(""), STATUS_MESSAGE_DURATION_SHORT)
-      return
-    }
-
-    if (state.target.kind === "pane") {
-      const paneId = state.target.paneId
-      const pane = panes.find((candidate) => candidate.id === paneId)
-      if (!pane) {
-        setInlineRename?.(null)
-        return
-      }
-
-      const nextDisplayName = normalizedName && normalizedName !== pane.slug
-        ? normalizedName
-        : undefined
-      const currentDisplayName = sanitizePaneDisplayName(pane.displayName || "") || undefined
-      if (currentDisplayName === nextDisplayName) {
-        setInlineRename?.(null)
-        setStatusMessage(`Pane name unchanged: ${getPaneDisplayName(pane)}`)
-        setTimeout(() => setStatusMessage(""), STATUS_MESSAGE_DURATION_SHORT)
-        return
-      }
-
-      const updatedPane: PsychePane = { ...pane, displayName: nextDisplayName }
-      const updatedPanes = panes.map((candidate) =>
-        candidate.id === pane.id ? updatedPane : candidate
-      )
-
-      persistWorktreeDisplayName(pane, nextDisplayName)
-      await savePanes(updatedPanes, panes)
-      try {
-        const sessionProjectRoot = StateManager.getInstance().getState().projectRoot
-        await TmuxService.getInstance().setPaneTitle(
-          pane.paneId,
-          getPaneTmuxTitle(updatedPane, sessionProjectRoot || projectRoot)
-        )
-      } catch {
-        // Periodic title enforcement will reconcile transient tmux failures.
-      }
-
-      setInlineRename?.(null)
-      const savedName = getPaneDisplayName(updatedPane)
-      setStatusMessage(nextDisplayName
-        ? `Renamed pane to "${savedName}"`
-        : `Reset pane name to "${savedName}"`)
-      setTimeout(() => setStatusMessage(""), STATUS_MESSAGE_DURATION_SHORT)
-      return
-    }
-
-    const targetProjectRoot = state.target.projectRoot
-    const nextProjectName = normalizedName || path.basename(targetProjectRoot) || "project"
-    const updatedProjects = setSidebarProjectName(
-      sidebarProjects,
-      targetProjectRoot,
-      nextProjectName
-    )
-    const updatedPanes = panes.map((pane) =>
-      sameSidebarProjectRoot(getPaneProjectRoot(pane, projectRoot), targetProjectRoot)
-        ? { ...pane, projectName: nextProjectName }
-        : pane
-    )
-    const panesChanged = updatedPanes.some((pane, index) =>
-      pane.projectName !== panes[index]?.projectName
-    )
-    const projectsChanged = updatedProjects !== sidebarProjects
-
-    if (!panesChanged && !projectsChanged) {
-      setInlineRename?.(null)
-      setStatusMessage(`Project name unchanged: ${nextProjectName}`)
-      setTimeout(() => setStatusMessage(""), STATUS_MESSAGE_DURATION_SHORT)
-      return
-    }
-
-    if (projectsChanged) {
-      await saveSidebarProjects(updatedProjects)
-    }
-    if (panesChanged) {
-      await savePanes(updatedPanes, panes)
-    }
-
-    setInlineRename?.(null)
-    setStatusMessage(`Renamed project to "${nextProjectName}"`)
-    setTimeout(() => setStatusMessage(""), STATUS_MESSAGE_DURATION_SHORT)
-  }
-
-  const updateInlineRename = (updater: (state: InlineRenameState) => InlineRenameState) => {
-    setInlineRename?.((current) => current ? updater(current) : current)
-  }
-
-  const insertInlineRenameText = (value: string) => {
-    const cleaned = value.replace(/[\x00-\x1f\x7f]/g, " ")
-    if (!cleaned) {
-      return
-    }
-
-    updateInlineRename((state) => {
-      const before = state.value.slice(0, state.cursor)
-      const after = state.value.slice(state.cursor)
-      const nextValue = `${before}${cleaned}${after}`.slice(0, MAX_INLINE_NAME_LENGTH)
-      const nextCursor = Math.min(
-        MAX_INLINE_NAME_LENGTH,
-        state.cursor + cleaned.length
-      )
-      return { ...state, value: nextValue, cursor: nextCursor }
-    })
-  }
-
-  const handleInlineRenameInput = async (input: string, key: any): Promise<boolean> => {
-    if (!inlineRename) {
-      return false
-    }
-
-    if (key.escape || (key.ctrl && input === "c")) {
-      setInlineRename?.(null)
-      setStatusMessage("Rename cancelled")
-      setTimeout(() => setStatusMessage(""), STATUS_MESSAGE_DURATION_SHORT)
-      return true
-    }
-
-    if (key.return) {
-      await commitInlineRename(inlineRename)
-      return true
-    }
-
-    if (key.leftArrow) {
-      updateInlineRename((state) => ({
-        ...state,
-        cursor: Math.max(0, state.cursor - 1),
-      }))
-      return true
-    }
-
-    if (key.rightArrow) {
-      updateInlineRename((state) => ({
-        ...state,
-        cursor: Math.min(state.value.length, state.cursor + 1),
-      }))
-      return true
-    }
-
-    if (key.ctrl && input === "a") {
-      updateInlineRename((state) => ({ ...state, cursor: 0 }))
-      return true
-    }
-
-    if (key.ctrl && input === "e") {
-      updateInlineRename((state) => ({ ...state, cursor: state.value.length }))
-      return true
-    }
-
-    if (key.backspace || key.delete || input === "\x7f" || input === "\x08") {
-      updateInlineRename((state) => {
-        if (state.cursor <= 0) {
-          return state
-        }
-
-        return {
-          ...state,
-          value: state.value.slice(0, state.cursor - 1) + state.value.slice(state.cursor),
-          cursor: state.cursor - 1,
-        }
-      })
-      return true
-    }
-
-    if (input && !key.ctrl && !key.meta && !input.startsWith("\x1b")) {
-      insertInlineRenameText(input)
-      return true
-    }
-
-    return true
-  }
+  const {
+    handleAddProjectToSidebar,
+    handleRemoveProjectFromSidebar,
+    getActiveProjectRoot,
+    getProjectDisplayName,
+  } = createProjectSelectionActions(params)
+  const {
+    handleCreateAgentPane,
+    handleCreateTerminalPane,
+    handleCreateDesktopUsePane,
+    handleOpenCovenSession,
+    sendDesktopUseQuickAction,
+    openTerminalInWorktree,
+    openFileBrowserInWorktree,
+  } = createPaneLaunchActions(params, getProjectDisplayName)
+  const {
+    startPaneInlineRename,
+    startProjectInlineRename,
+    startInlineRenameForSelection,
+    handleInlineRenameInput,
+  } = createInlineRenameActions(params, getProjectDisplayName, getActiveProjectRoot)
+  const { handleRitualMenu } = createRitualMenuActions(params, completeStartupPrimerAfterAction, getActiveProjectRoot)
+  const {
+    togglePaneVisibility,
+    toggleOtherPanesVisibility,
+    toggleProjectPanesVisibility,
+  } = createPaneVisibilityActions(params, getActiveProjectRoot)
+  const { attachAgentsToPane } = createAgentAttachmentActions(params)
 
   const getSidebarMouseTargetKey = (target: SidebarMouseTarget): string => {
     if (target.kind === "project-header") {
@@ -1217,174 +347,6 @@ export function useInputHandling(params: UseInputHandlingParams) {
     return true
   }
 
-  const formatRitualDescription = (ritual: RitualDefinition): string => {
-    const paneCount = ritual.projects.reduce(
-      (count, project) => count + project.panes.length,
-      0
-    )
-    const scopeLabel = ritual.scope === "builtin" ? "built-in" : "project"
-    const paneLabel = `${paneCount} pane${paneCount === 1 ? "" : "s"}`
-    return ritual.description
-      ? `${ritual.description} (${scopeLabel}, ${paneLabel})`
-      : `${scopeLabel}, ${paneLabel}`
-  }
-
-  const chooseRitual = async (
-    title: string,
-    message: string,
-    activeProjectRoot: string,
-    defaultRitualId?: string
-  ): Promise<RitualDefinition | null> => {
-    const rituals = listAvailableRituals(activeProjectRoot)
-    if (rituals.length === 0) {
-      setStatusMessage("No rituals available")
-      setTimeout(() => setStatusMessage(""), STATUS_MESSAGE_DURATION_SHORT)
-      return null
-    }
-
-    const selectedRitualId = await popupManager.launchChoicePopup(
-      title,
-      message,
-      rituals.map((ritual) => ({
-        id: ritual.id,
-        label: ritual.id === defaultRitualId
-          ? `${ritual.name} (default)`
-          : ritual.name,
-        description: formatRitualDescription(ritual),
-        default: ritual.id === defaultRitualId,
-      })),
-      undefined,
-      activeProjectRoot
-    )
-
-    if (!selectedRitualId) {
-      return null
-    }
-
-    return loadRitual(activeProjectRoot, selectedRitualId)
-  }
-
-  const handleSaveCurrentSetupAsRitual = async (activeProjectRoot: string) => {
-    const ritualName = await popupManager.launchInputPopup(
-      "Save Ritual",
-      "Name this reusable setup. psyche will save projects, pane kinds, prompts, and agent preferences.",
-      "Review Stack",
-      "",
-      activeProjectRoot
-    )
-
-    if (!ritualName?.trim()) {
-      return
-    }
-
-    try {
-      const ritual = captureRitualFromSession({
-        name: ritualName,
-        projectRoot: activeProjectRoot,
-        panes,
-        sidebarProjects,
-      })
-      const saved = saveProjectRitual(activeProjectRoot, ritual)
-      setStatusMessage(`Saved ritual: ${saved.name}`)
-      setTimeout(() => setStatusMessage(""), STATUS_MESSAGE_DURATION_SHORT)
-    } catch (error: any) {
-      setStatusMessage(error?.message || "Failed to save ritual")
-      setTimeout(() => setStatusMessage(""), STATUS_MESSAGE_DURATION_LONG)
-    }
-  }
-
-  const handleAttachDefaultRitual = async (activeProjectRoot: string) => {
-    const ritual = await chooseRitual(
-      "Attach Default Ritual",
-      "Choose the ritual this project should offer by default.",
-      activeProjectRoot,
-      getProjectDefaultRitualId(activeProjectRoot)
-    )
-
-    if (!ritual) {
-      return
-    }
-
-    setProjectDefaultRitualId(activeProjectRoot, ritual.id)
-    setStatusMessage(`Default ritual set: ${ritual.name}`)
-    setTimeout(() => setStatusMessage(""), STATUS_MESSAGE_DURATION_SHORT)
-  }
-
-  const handleRitualMenu = async () => {
-    const activeProjectRoot = getActiveProjectRoot()
-    const defaultRitualId = getProjectDefaultRitualId(activeProjectRoot)
-    const rituals = listAvailableRituals(activeProjectRoot)
-    const selected = await popupManager.launchChoicePopup(
-      "Rituals",
-      "Open or manage reusable project setups. Rituals create fresh panes and worktrees; they do not restore stale tmux snapshots.",
-      [
-        ...rituals.map((ritual) => ({
-          id: `open:${ritual.id}`,
-          label: ritual.id === defaultRitualId
-            ? `${ritual.name} (default)`
-            : ritual.name,
-          description: formatRitualDescription(ritual),
-          default: ritual.id === defaultRitualId,
-        })),
-        {
-          id: "save-current",
-          label: "Save current setup as ritual",
-          description: "Capture the current projects, pane kinds, prompts, and agents.",
-        },
-        {
-          id: "attach-default",
-          label: "Attach default ritual to project",
-          description: "Set which ritual this project should offer first.",
-        },
-        {
-          id: "clear-default",
-          label: "Clear project default ritual",
-          description: "Keep rituals saved, but remove this project's default attachment.",
-        },
-      ],
-      undefined,
-      activeProjectRoot
-    )
-
-    if (!selected) {
-      return
-    }
-
-    if (selected.startsWith("open:")) {
-      const ritualId = selected.slice("open:".length)
-      const ritual = loadRitual(activeProjectRoot, ritualId)
-      if (!ritual) {
-        setStatusMessage("Ritual no longer exists")
-        setTimeout(() => setStatusMessage(""), STATUS_MESSAGE_DURATION_SHORT)
-        return
-      }
-
-      completeStartupPrimerAfterAction()
-      await openRitual(ritual, activeProjectRoot)
-      return
-    }
-
-    if (selected === "save-current") {
-      await handleSaveCurrentSetupAsRitual(activeProjectRoot)
-      return
-    }
-
-    if (selected === "attach-default") {
-      await handleAttachDefaultRitual(activeProjectRoot)
-      return
-    }
-
-    if (selected === "clear-default") {
-      setProjectDefaultRitualId(activeProjectRoot)
-      setStatusMessage("Project default ritual cleared")
-      setTimeout(() => setStatusMessage(""), STATUS_MESSAGE_DURATION_SHORT)
-    }
-  }
-
-  // ---------------------------------------------------------------------------
-  // Bridge daemon handlers (:pair and :devices colon commands)
-  // ---------------------------------------------------------------------------
-
   const handlePair = async () => {
     await runPairAction({
       bridgeDaemon,
@@ -1415,269 +377,6 @@ export function useInputHandling(params: UseInputHandlingParams) {
     const prompt =
       "I would like to create or edit my psyche hooks in .psyche-hooks. Please read AGENTS.md or CLAUDE.md first, then ask me what I want to create or modify."
     await handlePaneCreationWithAgent(prompt, hooksProjectRoot)
-  }
-
-  const refreshPaneLayout = async () => {
-    if (!controlPaneId) {
-      return
-    }
-
-    await enforceControlPaneSize(controlPaneId, sidePanelWidth, {
-      forceLayout: true,
-      suppressLayoutLogs: true,
-    })
-  }
-
-  const syncWelcomePaneForPanes = async (
-    nextPanes: PsychePane[],
-    targetProjectRoot: string = getActiveProjectRoot()
-  ) => {
-    if (!controlPaneId) {
-      return
-    }
-
-    const hasVisiblePanes = nextPanes.some((pane) => !pane.hidden)
-    const themeName = resolveProjectColorTheme(targetProjectRoot, sidebarProjects)
-
-    await syncWelcomePaneVisibility(
-      projectRoot,
-      controlPaneId,
-      !hasVisiblePanes,
-      themeName
-    )
-  }
-
-  const getPaneShowTarget = async (excludedPaneId?: string): Promise<string | null> => {
-    const visiblePaneId = panes.find(
-      (pane) => !pane.hidden && pane.paneId !== excludedPaneId
-    )?.paneId
-    if (visiblePaneId) {
-      return visiblePaneId
-    }
-
-    if (controlPaneId) {
-      return controlPaneId
-    }
-
-    try {
-      return await TmuxService.getInstance().getCurrentPaneId()
-    } catch {
-      return null
-    }
-  }
-
-  const togglePaneVisibility = async (selectedPane: PsychePane) => {
-    const tmuxService = TmuxService.getInstance()
-
-    try {
-      setIsCreatingPane(true)
-      setStatusMessage(
-        selectedPane.hidden
-          ? `Showing ${getPaneDisplayName(selectedPane)}...`
-          : `Hiding ${getPaneDisplayName(selectedPane)}...`
-      )
-
-      if (selectedPane.hidden) {
-        const targetPaneId = await getPaneShowTarget(selectedPane.paneId)
-        if (!targetPaneId) {
-          throw new Error("No target pane is available to show this pane")
-        }
-        await tmuxService.joinPaneToTarget(selectedPane.paneId, targetPaneId)
-      } else {
-        await tmuxService.breakPaneToWindow(
-          selectedPane.paneId,
-          `psyche-hidden-${selectedPane.id}`
-        )
-      }
-
-      const updatedPanes = panes.map((pane) =>
-        pane.id === selectedPane.id
-          ? { ...pane, hidden: !selectedPane.hidden }
-          : pane
-      )
-
-      await savePanes(updatedPanes, panes)
-      await syncWelcomePaneForPanes(
-        updatedPanes,
-        getPaneProjectRoot(selectedPane, projectRoot)
-      )
-      await refreshPaneLayout()
-      await loadPanes()
-
-      setStatusMessage(
-        selectedPane.hidden
-          ? `Showing ${getPaneDisplayName(selectedPane)}`
-          : `Hid ${getPaneDisplayName(selectedPane)}`
-      )
-      setTimeout(() => setStatusMessage(""), STATUS_MESSAGE_DURATION_SHORT)
-    } catch (error: any) {
-      setStatusMessage(`Failed to toggle pane visibility: ${error?.message || String(error)}`)
-      setTimeout(() => setStatusMessage(""), STATUS_MESSAGE_DURATION_LONG)
-    } finally {
-      setIsCreatingPane(false)
-    }
-  }
-
-  const toggleOtherPanesVisibility = async (selectedPane: PsychePane) => {
-    const action = getBulkVisibilityAction(panes, selectedPane)
-    if (!action) {
-      setStatusMessage("No other panes to toggle")
-      setTimeout(() => setStatusMessage(""), STATUS_MESSAGE_DURATION_SHORT)
-      return
-    }
-
-    const targetPanes = panes.filter((pane) =>
-      pane.id !== selectedPane.id
-        && (action === "hide-others" ? !pane.hidden : pane.hidden)
-    )
-
-    if (targetPanes.length === 0) {
-      setStatusMessage("No other panes to toggle")
-      setTimeout(() => setStatusMessage(""), STATUS_MESSAGE_DURATION_SHORT)
-      return
-    }
-
-    const tmuxService = TmuxService.getInstance()
-    const hidden = action === "hide-others"
-
-    try {
-      setIsCreatingPane(true)
-      setStatusMessage(hidden ? "Hiding other panes..." : "Showing other panes...")
-
-      for (const pane of targetPanes) {
-        if (hidden) {
-          await tmuxService.breakPaneToWindow(
-            pane.paneId,
-            `psyche-hidden-${pane.id}`
-          )
-          continue
-        }
-
-        const targetPaneId = await getPaneShowTarget(pane.paneId)
-        if (!targetPaneId) {
-          throw new Error("No target pane is available to show hidden panes")
-        }
-        await tmuxService.joinPaneToTarget(pane.paneId, targetPaneId)
-      }
-
-      const targetPaneIds = new Set(targetPanes.map((pane) => pane.id))
-      const updatedPanes = panes.map((pane) =>
-        targetPaneIds.has(pane.id) ? { ...pane, hidden } : pane
-      )
-
-      await savePanes(updatedPanes, panes)
-      await syncWelcomePaneForPanes(
-        updatedPanes,
-        getPaneProjectRoot(selectedPane, projectRoot)
-      )
-      await refreshPaneLayout()
-      await loadPanes()
-
-      setStatusMessage(
-        hidden
-          ? `Hid ${targetPanes.length} other pane${targetPanes.length === 1 ? "" : "s"}`
-          : `Showed ${targetPanes.length} other pane${targetPanes.length === 1 ? "" : "s"}`
-      )
-      setTimeout(() => setStatusMessage(""), STATUS_MESSAGE_DURATION_SHORT)
-    } catch (error: any) {
-      setStatusMessage(`Failed to toggle other panes: ${error?.message || String(error)}`)
-      setTimeout(() => setStatusMessage(""), STATUS_MESSAGE_DURATION_LONG)
-    } finally {
-      setIsCreatingPane(false)
-    }
-  }
-
-  const toggleProjectPanesVisibility = async (
-    targetProjectRoot: string = getActiveProjectRoot()
-  ) => {
-    const action = getProjectVisibilityAction(panes, targetProjectRoot, projectRoot)
-
-    if (!action) {
-      setStatusMessage("No project panes to toggle")
-      setTimeout(() => setStatusMessage(""), STATUS_MESSAGE_DURATION_SHORT)
-      return
-    }
-
-    const { projectPanes, otherPanes } = partitionPanesByProject(
-      panes,
-      targetProjectRoot,
-      projectRoot
-    )
-
-    if (projectPanes.length === 0) {
-      setStatusMessage("No project panes to toggle")
-      setTimeout(() => setStatusMessage(""), STATUS_MESSAGE_DURATION_SHORT)
-      return
-    }
-
-    const projectName = getPaneProjectName(
-      projectPanes[0],
-      projectRoot
-    )
-    const panesToShow = action === "focus-project"
-      ? projectPanes.filter((pane) => pane.hidden)
-      : panes.filter((pane) => pane.hidden)
-    const panesToHide = action === "focus-project"
-      ? otherPanes.filter((pane) => !pane.hidden)
-      : []
-
-    try {
-      setIsCreatingPane(true)
-      setStatusMessage(
-        action === "focus-project"
-          ? `Showing ${projectName} panes...`
-          : "Showing all panes..."
-      )
-
-      // Show target project panes before hiding others so we always have
-      // an attached pane available for tmux join targets.
-      for (const pane of panesToShow) {
-        const targetPaneId = await getPaneShowTarget(pane.paneId)
-        if (!targetPaneId) {
-          throw new Error("No target pane is available to show hidden panes")
-        }
-        await TmuxService.getInstance().joinPaneToTarget(pane.paneId, targetPaneId)
-      }
-
-      for (const pane of panesToHide) {
-        await TmuxService.getInstance().breakPaneToWindow(
-          pane.paneId,
-          `psyche-hidden-${pane.id}`
-        )
-      }
-
-      const shownPaneIds = new Set(panesToShow.map((pane) => pane.id))
-      const hiddenPaneIds = new Set(panesToHide.map((pane) => pane.id))
-
-      const updatedPanes = panes.map((pane) => {
-        if (shownPaneIds.has(pane.id)) {
-          return { ...pane, hidden: false }
-        }
-        if (hiddenPaneIds.has(pane.id)) {
-          return { ...pane, hidden: true }
-        }
-        return pane
-      })
-
-      await savePanes(updatedPanes, panes)
-      await syncWelcomePaneForPanes(updatedPanes, targetProjectRoot)
-      await refreshPaneLayout()
-      await loadPanes()
-
-      setStatusMessage(
-        action === "focus-project"
-          ? panesToHide.length > 0
-            ? `Showing only ${projectName} panes`
-            : `Showed ${projectName} panes`
-          : "Showed all panes"
-      )
-      setTimeout(() => setStatusMessage(""), STATUS_MESSAGE_DURATION_SHORT)
-    } catch (error: any) {
-      setStatusMessage(`Failed to toggle project panes: ${error?.message || String(error)}`)
-      setTimeout(() => setStatusMessage(""), STATUS_MESSAGE_DURATION_LONG)
-    } finally {
-      setIsCreatingPane(false)
-    }
   }
 
   const openPaneMenu = async (
@@ -1742,145 +441,6 @@ export function useInputHandling(params: UseInputHandlingParams) {
     await actionSystem.executeAction(actionId, pane, {
       mainBranch: getMainBranch(),
     })
-  }
-
-  const attachAgentsToPane = async (selectedPane: PsychePane) => {
-    if (!selectedPane.worktreePath) {
-      setStatusMessage("Cannot attach agent: this pane has no worktree")
-      setTimeout(() => setStatusMessage(""), STATUS_MESSAGE_DURATION_SHORT)
-      return
-    }
-
-    const targetProjectRoot = getPaneProjectRoot(selectedPane, projectRoot)
-
-    // Warn if agent is actively working
-    if (selectedPane.agentStatus === "working") {
-      const confirmed = await popupManager.launchConfirmPopup(
-        "Agent Active",
-        `Agent in "${getPaneDisplayName(selectedPane)}" is currently working. Attach another agent anyway?`,
-        "Attach",
-        "Cancel",
-        targetProjectRoot
-      )
-      if (!confirmed) return
-    }
-
-    let selectedAgents: AgentName[] = []
-    const targetAvailableAgents = getAvailableAgentsForProject(targetProjectRoot)
-    if (targetAvailableAgents.length === 0) {
-      setStatusMessage("No agents available")
-      setTimeout(() => setStatusMessage(""), STATUS_MESSAGE_DURATION_SHORT)
-      return
-    } else if (targetAvailableAgents.length === 1) {
-      selectedAgents = [targetAvailableAgents[0]]
-    } else {
-      const agents = await popupManager.launchAgentChoicePopup(targetProjectRoot)
-      if (agents === null) {
-        return
-      }
-      if (agents.length === 0) {
-        setStatusMessage("Select at least one agent")
-        setTimeout(() => setStatusMessage(""), STATUS_MESSAGE_DURATION_SHORT)
-        return
-      }
-      selectedAgents = agents
-    }
-
-    // Prompt input
-    const promptValue = await popupManager.launchNewPanePopup(targetProjectRoot)
-    if (!promptValue) return
-
-    try {
-      setIsCreatingPane(true)
-      setStatusMessage(
-        selectedAgents.length > 1
-          ? `Attaching ${selectedAgents.length} agents...`
-          : "Attaching agent..."
-      )
-
-      const { Orchestrator } = await import("../orchestration/orchestrator.js")
-      const { createLocalPaneBackend } = await import("../orchestration/localPaneBackend.js")
-
-      const existingWorktreeBase = {
-        slug: selectedPane.slug,
-        worktreePath: selectedPane.worktreePath!,
-        branchName: selectedPane.branchName || selectedPane.slug,
-      }
-
-      const lanes = selectedAgents.map((agent) => ({
-        id: `${agent}-attach`,
-        mode: "shared-worktree" as const,
-        agent,
-        existingWorktree: existingWorktreeBase,
-      }))
-
-      const backend = createLocalPaneBackend({
-        projectName: selectedPane.projectName || path.basename(targetProjectRoot),
-        sessionProjectRoot: projectRoot,
-        sessionConfigPath: panesFile,
-        basePanes: panes,
-        availableAgents: targetAvailableAgents,
-        persistReusedPane: async (_pane, previousPanes, panesToPersist) => {
-          await savePanes(panesToPersist, previousPanes)
-        },
-        persistOrchestrationMetadata: async (originatingPane, nextPane) => {
-          await savePanes([nextPane], [originatingPane])
-          return nextPane
-        },
-      })
-      const orchestrator = new Orchestrator({ executeLane: backend.execute })
-
-      const result = await orchestrator.execute({
-        taskId: `attach-${Date.now()}`,
-        operationId: `tui-attach-${randomUUID()}`,
-        projectRoot: targetProjectRoot,
-        prompt: promptValue,
-        lanes,
-      })
-
-      const createdPanes = result.lanes.flatMap((lane) =>
-        lane.status === "completed" && lane.pane ? [lane.pane] : []
-      )
-      const failures = result.lanes.filter((lane) => lane.status === "failed")
-      const warningMessage = summarizeOrchestrationWarnings(
-        result.lanes,
-        failures.length > 0
-          ? `${failures.length} lane${failures.length === 1 ? "" : "s"} failed`
-          : undefined
-      )
-
-      if (createdPanes.length > 0 || failures.length > 0) {
-        // createPane makes each pane durable while its reuse reservation is
-        // held. Reload rather than replaying this stale React snapshot over
-        // the cross-process registry.
-        await loadPanes()
-      }
-
-      if (warningMessage) {
-        setStatusMessage(warningMessage)
-        setTimeout(() => setStatusMessage(""), STATUS_MESSAGE_DURATION_LONG)
-      } else if (failures.length === 0) {
-        setStatusMessage(
-          `Attached ${createdPanes.length} agent${createdPanes.length === 1 ? "" : "s"} to ${getPaneDisplayName(selectedPane)}`
-        )
-        setTimeout(() => setStatusMessage(""), STATUS_MESSAGE_DURATION_SHORT)
-      } else if (createdPanes.length === 0) {
-        setStatusMessage(
-          `Failed to attach agents: ${failures.map((f) => f.id).join(", ")}`
-        )
-        setTimeout(() => setStatusMessage(""), STATUS_MESSAGE_DURATION_LONG)
-      } else {
-        setStatusMessage(
-          `Attached ${createdPanes.length}/${selectedAgents.length} agents to ${getPaneDisplayName(selectedPane)} (${failures.length} failed)`
-        )
-        setTimeout(() => setStatusMessage(""), STATUS_MESSAGE_DURATION_LONG)
-      }
-    } catch (error: any) {
-      setStatusMessage(`Failed to attach agent: ${error.message}`)
-      setTimeout(() => setStatusMessage(""), STATUS_MESSAGE_DURATION_LONG)
-    } finally {
-      setIsCreatingPane(false)
-    }
   }
 
   const isInteractionBlocked = () =>
@@ -2076,7 +636,9 @@ export function useInputHandling(params: UseInputHandlingParams) {
     showFileCopyPrompt,
   ])
 
-  useInput(async (input: string, key: any) => {
+  // Dispatch order matters. Popup suppression → mouse → rename → colon command →
+  // quit → busy guard → panel toggle → prompts → navigation → pane/project shortcuts.
+  useInput(async (input, key) => {
     // Ignore input temporarily after popup operations (prevents buffered keys from being processed)
     if (ignoreInput) {
       return
@@ -2098,37 +660,21 @@ export function useInputHandling(params: UseInputHandlingParams) {
 
     // Colon-command accumulator: `:pair` and `:devices`
     if (colonBufferRef.current !== null) {
-      if (key.escape) {
-        colonBufferRef.current = null
-        setStatusMessage("")
+      const edit = editColonCommand(colonBufferRef.current, input, key)
+      if (edit.kind === "edit") {
+        colonBufferRef.current = edit.buffer
         return
       }
-      if (key.backspace || key.delete || input === "\x7f" || input === "\x08") {
-        if (colonBufferRef.current.length > 0) {
-          colonBufferRef.current = colonBufferRef.current.slice(0, -1)
-        } else {
-          colonBufferRef.current = null
-          setStatusMessage("")
-        }
-        return
-      }
-      if (key.return) {
-        const cmd = colonBufferRef.current.trim()
-        colonBufferRef.current = null
-        setStatusMessage("")
-        if (cmd === "pair") {
-          await handlePair()
-        } else if (cmd === "devices") {
-          await handleDevices()
-        } else if (cmd.length > 0) {
-          setStatusMessage(`Unknown command: :${cmd}`)
-          setTimeout(() => setStatusMessage(""), STATUS_MESSAGE_DURATION_SHORT)
-        }
-        return
-      }
-      // Accumulate printable chars
-      if (input.length === 1 && !key.ctrl && !key.meta) {
-        colonBufferRef.current += input
+      colonBufferRef.current = null
+      setStatusMessage("")
+      if (edit.kind === "cancel") return
+      if (edit.command === "pair") {
+        await handlePair()
+      } else if (edit.command === "devices") {
+        await handleDevices()
+      } else if (edit.command.length > 0) {
+        setStatusMessage(`Unknown command: :${edit.command}`)
+        setTimeout(() => setStatusMessage(""), STATUS_MESSAGE_DURATION_SHORT)
       }
       return
     }
@@ -2139,7 +685,7 @@ export function useInputHandling(params: UseInputHandlingParams) {
       return
     }
 
-    // Handle Ctrl+C for quit confirmation (must be first, before any other checks)
+    // Rename and colon mode consume Ctrl+C. Otherwise quit wins even while busy.
     if (key.ctrl && input === "c") {
       if (quitConfirmMode) {
         // Second Ctrl+C - actually quit
@@ -2263,20 +809,9 @@ export function useInputHandling(params: UseInputHandlingParams) {
       return
     }
 
-    // Handle directional navigation with spatial awareness based on card grid layout
-    if (key.upArrow || key.downArrow || key.leftArrow || key.rightArrow) {
-      let targetIndex: number | null = null
-
-      if (key.upArrow) {
-        targetIndex = findCardInDirection(selectedIndex, "up")
-      } else if (key.downArrow) {
-        targetIndex = findCardInDirection(selectedIndex, "down")
-      } else if (key.leftArrow) {
-        targetIndex = findCardInDirection(selectedIndex, "left")
-      } else if (key.rightArrow) {
-        targetIndex = findCardInDirection(selectedIndex, "right")
-      }
-
+    const direction = cardDirection(key)
+    if (direction) {
+      const targetIndex = findCardInDirection(selectedIndex, direction)
       if (targetIndex !== null) {
         setSelectedIndex(targetIndex)
       }

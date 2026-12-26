@@ -123,28 +123,6 @@ export function moveLeaf(root, leafId, targetLeafId, position, splitId) {
 }
 
 /**
- * Keep only the leaves whose threadId is in `threadIds`, collapsing any split
- * left holding a single child. Used to scope the canvas to a focus set without
- * touching the tiled tree — the panes that drop out are still in the layout,
- * they are simply not drawn.
- *
- * Returns null when nothing survives, so the caller can tell "this set is
- * empty" from "this set is everything".
- */
-export function retainThreads(root, threadIds) {
-  if (!root) return null;
-  const keep = threadIds instanceof Set ? threadIds : new Set(threadIds || []);
-  if (root.type === "leaf") return keep.has(root.threadId) ? root : null;
-
-  const first = retainThreads(root.first, keep);
-  const second = retainThreads(root.second, keep);
-  if (!first) return second;
-  if (!second) return first;
-  if (first === root.first && second === root.second) return root;
-  return { ...root, first, second };
-}
-
-/**
  * Re-tile the whole canvas around one pane. `orientation` is the axis of the
  * top-level split, so ROW gives the pane a full column with the others stacked
  * beside it, and COLUMN gives it a full row with the others lined up below.
@@ -197,6 +175,30 @@ export function spanLayout(root, leafId, orientation, idPrefix) {
     first: { ...target },
     second: rest,
   };
+}
+
+/** Give `leaf` the full height of the right edge, with everything else left of it. */
+export function dockRight(root, leaf, splitId, ratio = 0.5) {
+  if (!root) return leaf;
+  return { type: "split", id: splitId, orientation: ROW, ratio, first: root, second: leaf };
+}
+
+/** The pane that has the full height of the right edge, if one does. */
+export function rightDock(root) {
+  let node = root;
+  while (node && node.type === "split") {
+    if (splitOrientation(node) !== ROW) return null;
+    node = node.second;
+  }
+  return node || null;
+}
+
+/** Every pane in one column, in order and in equal shares. */
+export function stackLeaves(root, nextSplitId) {
+  const leaves = leafIds(root).map((id) => findLeafById(root, id));
+  return leaves.reduceRight((rest, leaf, index) => (rest
+    ? { type: "split", id: nextSplitId(), orientation: COLUMN, ratio: 1 / (leaves.length - index), first: leaf, second: rest }
+    : leaf), null);
 }
 
 function nonNegativeFinite(value) {

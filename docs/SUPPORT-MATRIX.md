@@ -87,7 +87,7 @@ for the source, workflow, and pinned Cask distinction.
 | Local daemon / bridge | Source-supported and used by companion paths | Planned companion path | Unavailable optional providers fail closed without disabling core local workflows |
 | Bonjour host discovery | Not a desktop product claim | Parser/discovery adapter source only; production connect flow planned under i7c.11/#200 | Validates advertised identity metadata for local discovery; it is not identity, authority, a production caller, or the remote-connectivity architecture |
 | Remote/off-LAN continuity | Planned | Planned under #200 | Must preserve identity and authority across transport changes |
-| Diagnostics/support bundle | Source includes the v1 CLI and Help → Create support bundle (#476), bounded persistence, existing project/provider collectors and native engine/updater/pane-count projections. Receipt-owner data and terminal content are explicitly omitted | Planned | Packaged evidence must identify its exact source/artifact under #474/#476; no released-artifact or broader support claim follows from source tests. `v0.0.1` contains no support bundle |
+| Diagnostics/support bundle | Source includes the v1 CLI and Settings → Create support bundle (#476), bounded persistence, existing project/provider collectors and native engine/updater/pane-count projections. Receipt-owner data and terminal content are explicitly omitted | Planned | Packaged evidence must identify its exact source/artifact under #474/#476; no released-artifact or broader support claim follows from source tests. `v0.0.1` contains no support bundle |
 | Automatic update | Supported only when release acceptance proves the configured path | Planned distribution-specific behavior | Update claims must identify source, version, integrity, rollback, and failure behavior |
 | Team collaboration | Planned | Planned | Not a first-release claim |
 | Marketplace/plugin ecosystem | Planned | Planned | Must wait for stable capability, identity, and compatibility contracts |
@@ -134,7 +134,7 @@ buffer, four v3 terminal streams per bridge connection, two attached iOS
 terminal sessions, 64 KiB retained iOS output per pane, 15-second mobile
 control request timeout, 256 KiB encoded workspace-cache file cap, 24 drafts
 per cached state, 4,096-character drafts, 128 remembered pane-spawn idempotency
-keys, 64 pending remote action sessions with five-minute TTL, 200,000-byte file
+keys per paired device for at most 64 devices, 64 pending remote action sessions with five-minute TTL, 200,000-byte file
 previews, and 50 published rituals per project.
 
 Demo-only roots and controls — including `DemoStore`, fixture roots,
@@ -206,7 +206,38 @@ or a generated artifact alone is insufficient.
   and check it against that release's `SHA256SUMS`. How the check behaves once a
   key exists is in [Release](./RELEASE.md#desktop-update-check); activating it is
   [#477](https://github.com/OpenCoven/psyche-build/issues/477).
-- **Creating a support bundle from Help requires Node.js.** The source action needs the supported Node.js prerequisite and shows visible guidance when it is unavailable. Raw terminal content and authoritative receipt data are explicitly omitted; snapshots remain unverified. The CLI remains available from a source checkout with its own documented omissions. See [Support bundle v1](./SUPPORT-BUNDLE-V1.md#application-help-action) and [#476](https://github.com/OpenCoven/psyche-build/issues/476) for the contract and exact-source packaged evidence. This source capability does not change what previously released artifacts contain.
+- **Creating a support bundle from Settings requires Node.js.** The source action needs the supported Node.js prerequisite and shows visible guidance when it is unavailable. Raw terminal content and authoritative receipt data are explicitly omitted; snapshots remain unverified. The CLI remains available from a source checkout with its own documented omissions. See [Support bundle v1](./SUPPORT-BUNDLE-V1.md#application-settings-action) and [#476](https://github.com/OpenCoven/psyche-build/issues/476) for the contract and exact-source packaged evidence. This source capability does not change what previously released artifacts contain.
+- **Cloning a private repository needs GitHub sign-in.** Add project clones
+  with Git's own credentials on the Mac; without them a private repository
+  cannot be copied ([#674](https://github.com/OpenCoven/psyche-build/pull/674)).
+- **A quit during a clone can leave a staging folder.** If the app quits while
+  cloning, a hidden `.psyche-clone-` folder can stay in the projects location.
+  You can delete it ([#674](https://github.com/OpenCoven/psyche-build/pull/674)).
+- **The browser pane does not handle downloads.** Pop-up sign-in windows that
+  message the page that opened them may not work
+  ([#674](https://github.com/OpenCoven/psyche-build/pull/674)).
+- **Shell suggestions list only files inside the project**
+  ([#674](https://github.com/OpenCoven/psyche-build/pull/674)).
+- **An agent CLI outside the known list shows as a plain shell**
+  ([#674](https://github.com/OpenCoven/psyche-build/pull/674)).
+- **Three items from the security review of the pairing bridge and the local
+  daemon stay open,** all in the terminal cockpit run from a source checkout.
+  The local daemon's token cannot be rotated or revoked yet. Paired devices'
+  tokens are stored as issued, not as one-way verifiers. Revoking a device
+  while it is connecting can leave that one connection open until it
+  disconnects ([#506](https://github.com/OpenCoven/psyche-build/issues/506)).
+- **Four Rust libraries keep published advisories.** curve25519-dalek's
+  applies only to builds made with a nightly compiler for AVX-512, and release
+  builds use stable Rust. bit-vec and block-buffer have low-severity advisories
+  that no compatible release fixes yet. icu_normalizer's low-severity fix waits
+  for a larger update of its library family, and no locked library calls the
+  affected functions ([#702](https://github.com/OpenCoven/psyche-build/pull/702)).
+- **Three major dependency updates wait for a later release:** p-queue 10 for
+  the source-checkout CLI
+  ([#659](https://github.com/OpenCoven/psyche-build/pull/659)), and windows 0.62
+  ([#653](https://github.com/OpenCoven/psyche-build/pull/653)) and webview2-com
+  0.39 ([#487](https://github.com/OpenCoven/psyche-build/pull/487)), which build
+  only for Windows. No open alert involves them.
 
 ## Current known deferrals
 

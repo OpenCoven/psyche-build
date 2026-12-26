@@ -269,9 +269,8 @@ describe('Tauri footer status bar shell', () => {
     expect(indexHtml).toMatch(
       /data-metric="connection"[\s\S]*class="status-metric-value" data-connection-state="connecting"[\s\S]*class="status-connection-indicator"[\s\S]*class="status-connection-text">Connecting<\/span>/
     );
-    expect(indexHtml).toMatch(
-      /data-metric="tasks"[\s\S]*class="status-metric-value">0 Run\s{2}0 Wait<\/span>/
-    );
+    // The sidebar lists these already; the footer leaves them to the More menu.
+    expect(indexHtml).not.toMatch(/data-metric="(agents|shells|tasks)"/);
   });
 
   it('defines the exact 26px footer rail CSS contract', () => {
@@ -280,10 +279,10 @@ describe('Tauri footer status bar shell', () => {
       /\.titlebar\s*\{[^}]*grid-template-columns:\s*var\(--sidebar-w\)\s+minmax\(0,\s*1fr\);/s
     );
     expect(stylesCss).toMatch(
-      /\.app\[data-sidebar="collapsed"\]\s+\.titlebar\s*\{[^}]*grid-template-columns:\s*var\(--mini-rail-w\)\s+minmax\(0,\s*1fr\);/s
+      /\.app\[data-sidebar="collapsed"\]\s+\.titlebar\s*\{[^}]*grid-template-columns:\s*0\s+minmax\(0,\s*1fr\);/s
     );
     expect(stylesCss).toMatch(
-      /\.app\s*\{[^}]*grid-template-rows:\s*var\(--titlebar-h\)\s+minmax\(0,\s*1fr\)\s+auto\s+auto;/s
+      /\.app\s*\{[^}]*grid-template-rows:\s*var\(--titlebar-h\)\s+minmax\(0,\s*1fr\)\s+auto\s+auto\s+auto;/s
     );
     expect(stylesCss).toMatch(
       /\.footer-stack\s*\{[^}]*grid-template-rows:\s*var\(--composer-h\)\s+(?:minmax\(0,\s*auto\)|auto)\s+var\(--status-h\);/s
@@ -336,15 +335,13 @@ describe('Tauri footer status bar shell', () => {
   it('adds narrow CSS fallback hiding only healthy low-priority metrics', () => {
     const section = footerSection(stylesCss);
 
-    for (const metric of ['performance', 'fps', 'activity', 'shells', 'tasks', 'agents']) {
+    for (const metric of ['performance', 'fps', 'activity']) {
       expect(section).toContain(
         `.status-metric[data-metric="${metric}"]:not([data-severity="warn"]):not([data-severity="danger"])`
       );
     }
 
     expect(section).toMatch(/@media \(max-width:\s*700px\)\s*\{[\s\S]*display:\s*none;/s);
-    expect(section).toMatch(/@media \(max-width:\s*620px\)\s*\{[\s\S]*display:\s*none;/s);
-    expect(section).toMatch(/@media \(max-width:\s*540px\)\s*\{[\s\S]*display:\s*none;/s);
     expect(section).not.toContain(
       '.status-metric[data-metric="connection"]:not([data-severity="warn"]):not([data-severity="danger"])'
     );
@@ -366,9 +363,6 @@ describe('Tauri footer status bar shell', () => {
 
     for (const metric of [
       'connection',
-      'agents',
-      'shells',
-      'tasks',
       'performance',
       'fps',
       'activity',
@@ -397,8 +391,10 @@ describe('Tauri footer status bar shell', () => {
     expect(section).toContain('.status-metric-value[data-connection-state="connecting"]');
     expect(section).toContain('.status-metric-value[data-connection-state="degraded"]');
     expect(section).toContain('.status-metric-value[data-connection-state="disconnected"]');
-    expect(section).toMatch(/\.status-metric\[data-metric="connection"\]\s*\{[^}]*116px;/s);
-    expect(section).toMatch(/\.status-metric\[data-metric="tasks"\]\s*\{[^}]*128px;/s);
+    // Wide enough for the longest reading of each, so no value is clipped.
+    for (const [metric, width] of [['connection', 140], ['performance', 108], ['fps', 64], ['activity', 112]]) {
+      expect(section).toMatch(new RegExp(`\\.status-metric\\[data-metric="${metric}"\\]\\s*\\{[^}]*flex: 0 0 ${width}px;[^}]*min-width: ${width}px;`, 's'));
+    }
     expect(section).toContain('.status-more-open-value');
   });
 
@@ -484,6 +480,23 @@ describe('Tauri footer status bar shell', () => {
     ]) {
       expect(section).toContain(selector);
     }
+  });
+
+  it('lays each performance card out in two lines, so the panel fits without scrolling', () => {
+    const section = footerSection(stylesCss);
+    const rule = (selector: string) => {
+      const start = section.indexOf(`\n${selector} {`);
+      expect(start, selector).toBeGreaterThan(-1);
+      return section.slice(start, section.indexOf('}', start));
+    };
+
+    // Label over value, with the trend beside both: two 14px and 18px lines.
+    const cell = rule('.status-performance-cell,\n.status-activity-cell');
+    expect(cell).toMatch(/grid-template-columns:\s*auto minmax\(0,\s*1fr\) auto;/);
+    expect(cell).toMatch(/padding:\s*6px 10px;/);
+    expect(rule('.status-cell-label')).toMatch(/grid-column:\s*1 \/ 3;[\s\S]*line-height:\s*14px;/);
+    expect(rule('.status-cell-value')).toMatch(/line-height:\s*18px;/);
+    expect(rule('.status-sparkline')).toMatch(/grid-column:\s*3;[\s\S]*grid-row:\s*1 \/ 3;/);
   });
 
   it('styles the More menu as a ruled four-column matrix with compact controls', () => {
@@ -940,7 +953,7 @@ describe('Tauri footer status bar shell', () => {
     // it is strictly stronger; the assertion tracks the helper rather than the
     // literal it replaced.
     expect(mainJs).toMatch(
-      /listen\("pty:data-batch"[\s\S]*if \(!isLiveThread\(thread\)\) return;[\s\S]*terminalController\.receive\(payload\)[\s\S]*var bytes = new Uint8Array\(payload\.bytes\);[\s\S]*noteStatusPtyData\(payload\.threadId,\s*bytes\);/s
+      /listen\("pty:data-batch"[\s\S]*if \(!isLiveThread\(thread\)\) return;[\s\S]*terminalController\.receive\(payload\)[\s\S]*var bytes = ptyRuntime\.decodePtyBatchBytes\(payload\);[\s\S]*noteStatusPtyData\(payload\.threadId,\s*bytes\);/s
 
     );
     expect(refreshCoven).toMatch(/performance\.now\(\)/);
@@ -954,7 +967,7 @@ describe('Tauri footer status bar shell', () => {
     expect(functionSource(mainJs, 'handlePtyExit')).toContain('refreshStatusController();');
     expect(functionSource(mainJs, 'activatePaneLayoutFocus')).not.toContain('refreshStatusController();');
     expect(functionSource(mainJs, 'activateProjectWorktree')).toContain('refreshStatusController();');
-    expect(functionSource(mainJs, 'refreshProjectWorktrees')).toContain('refreshStatusController();');
+    expect(functionSource(mainJs, 'refreshProjectWorktrees')).toContain('refreshStatusController,');
     expect(functionSource(mainJs, 'removeProject')).toContain('refreshStatusController();');
     expect(functionSource(mainJs, 'addProject')).toContain('refreshStatusController();');
     expect(mainJs).toMatch(

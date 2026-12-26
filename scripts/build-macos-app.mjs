@@ -1140,11 +1140,8 @@ export async function smokeLaunchBundle(appPath, overrides) {
   }
 }
 
-export async function runMacosBuild(options, deps = {}) {
-  const channel = options?.channel;
-  const absoluteRepositoryRoot = path.resolve(options?.repositoryRoot ?? repositoryRoot);
-  const signal = options?.signal;
-
+// Validate the request before allocating a temporary directory or worktree.
+function requestedBuildRef(channel, options) {
   if (channel !== 'stable' && channel !== 'dev') {
     throw new Error('runMacosBuild channel must be "stable" or "dev"');
   }
@@ -1156,6 +1153,18 @@ export async function runMacosBuild(options, deps = {}) {
   if (channel === 'dev' && options.ref !== undefined) {
     throw new Error('dev builds do not accept a Git ref');
   }
+  return requestedRef;
+}
+
+// This scope owns cleanup even if candidate discovery or publication fails.
+// Stable builds use a detached commit. Dev builds compare source fingerprints
+// across the snapshot build before allowing that snapshot to be installed.
+export async function runMacosBuild(options, deps = {}) {
+  const channel = options?.channel;
+  const absoluteRepositoryRoot = path.resolve(options?.repositoryRoot ?? repositoryRoot);
+  const signal = options?.signal;
+
+  const requestedRef = requestedBuildRef(channel, options);
 
   const execute = deps.execute ?? runCommand;
   const executeActive = withAbortSignal(execute, signal);

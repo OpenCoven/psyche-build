@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
+import { exactKeys, object } from './acceptance-fields.mjs';
 
 const RELEASE = Object.freeze({
   version: '0.0.1',
@@ -76,25 +77,6 @@ export function normalizeOperatorArchitecture(value) {
 }
 const ISSUE199_COMMENT =
   /^https:\/\/github\.com\/OpenCoven\/psyche-build\/issues\/199#issuecomment-[1-9]\d*$/;
-
-function object(value) {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
-function exactKeys(value, keys, path, errors) {
-  if (!object(value)) {
-    errors.push(`${path} must be an object`);
-    return false;
-  }
-  const allowed = new Set(keys);
-  for (const key of Object.keys(value)) {
-    if (!allowed.has(key)) errors.push(`${path} contains unsupported field ${key}`);
-  }
-  for (const key of keys) {
-    if (!(key in value)) errors.push(`${path} is missing ${key}`);
-  }
-  return true;
-}
 
 function digestArray(value, path, errors, { required = false } = {}) {
   if (!Array.isArray(value)) {

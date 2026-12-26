@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
 import { createServer, type Server, type Socket } from 'node:net';
-import { chmod, mkdir, rm } from 'node:fs/promises';
+import { chmod, rm } from 'node:fs/promises';
+import path from 'node:path';
 import { canonicalizeProjectRoot } from './projectIdentity.js';
-import { controlEndpointParent } from './endpoint.js';
+import { controlEndpointForProject, secureControlEndpointParent } from './endpoint.js';
 import {
   type AuthenticatedControlIdentity,
   type ControlCredentialStore,
@@ -50,7 +51,18 @@ export interface ControlServerOptions {
   broker?: BrowserProviderBroker;
   /** Gates bearer operator commands and provider registration; never enable outside isolated tests. */
   operatorCommandPolicy?: 'disabled' | 'trusted-test-only';
+  /**
+   * How long a connection may stay without authenticating. It can only be
+   * shortened: a value above `CONTROL_PRE_AUTH_DEADLINE_MS` is refused.
+   */
+  preAuthDeadlineMs?: number;
 }
+
+/**
+ * A connection that has not authenticated by now is closed. The same ten
+ * seconds as the loopback WebSocket (`AUTH_DEADLINE_MS`).
+ */
+export const CONTROL_PRE_AUTH_DEADLINE_MS = 10_000;
 
 /** Cap a single newline-delimited frame so a peer cannot exhaust host memory. */
 const MAX_FRAME_BYTES = 4 * 1024 * 1024;
@@ -629,16 +641,31 @@ export class ControlServer {
     private readonly broker?: BrowserProviderBroker,
   ) {}
 
+  /** Set by `start`; never above `CONTROL_PRE_AUTH_DEADLINE_MS`. */
+  private preAuthDeadlineMs = CONTROL_PRE_AUTH_DEADLINE_MS;
+
   static async start(options: ControlServerOptions): Promise<ControlServer> {
     const canonicalRoot = await canonicalizeProjectRoot(options.projectRoot);
     const authority = new ControlAuthority(options.runtime, options.ownerEpoch, canonicalRoot);
 
-    const parent = controlEndpointParent(options.endpoint);
-    if (parent) await mkdir(parent, { recursive: true, mode: 0o700 });
+    const preAuthDeadlineMs = options.preAuthDeadlineMs ?? CONTROL_PRE_AUTH_DEADLINE_MS;
+    if (!(preAuthDeadlineMs > 0 && preAuthDeadlineMs <= CONTROL_PRE_AUTH_DEADLINE_MS)) {
+      throw new Error(`preAuthDeadlineMs must be above 0 and at most ${CONTROL_PRE_AUTH_DEADLINE_MS}`);
+    }
+
+    // Before the socket exists: its directory is what keeps other users away
+    // until the socket itself has been restricted.
+    // The product's own socket directory is recognised by where it is, not by
+    // this project's socket name, so a difference in how a caller spelled the
+    // project root cannot turn the repair into a mere check.
+    await secureControlEndpointParent(options.endpoint, {
+      ownedByProduct: path.dirname(path.resolve(options.endpoint))
+        === path.dirname(controlEndpointForProject(canonicalRoot)),
+    });
     await rm(options.endpoint, { force: true }).catch(() => undefined);
 
     const server = createServer();
-    const control = new ControlServer(
+    const control: ControlServer = new ControlServer(
       server,
       options.endpoint,
       authority,
@@ -647,6 +674,8 @@ export class ControlServer {
       options.operatorCommandPolicy ?? 'disabled',
       options.broker,
     );
+
+    control.preAuthDeadlineMs = preAuthDeadlineMs;
 
     server.on('connection', (socket) => {
       control.sockets.add(socket);
@@ -664,7 +693,15 @@ export class ControlServer {
     });
 
     if (process.platform !== 'win32') {
-      await chmod(options.endpoint, 0o600).catch(() => undefined);
+      try {
+        await chmod(options.endpoint, 0o600);
+      } catch (error) {
+        // A socket that could not be restricted is not served.
+        await control.close().catch(() => undefined);
+        const code = (error as { code?: unknown } | null)?.code;
+        const name = typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,31}$/.test(code) ? code : 'unknown error';
+        throw new Error(`Could not secure the control socket (${name})`);
+      }
     }
     return control;
   }
@@ -690,6 +727,7 @@ export class ControlServer {
     let queuedFrames = 0;
     let queuedBytes = 0;
     let closing = false;
+    let authTimer: ReturnType<typeof setTimeout> | undefined;
 
     const write = (message: ControlResponse | ProviderPush): void => {
       if (!socket.destroyed) socket.write(`${encodeControlMessage(message)}\n`);
@@ -703,8 +741,19 @@ export class ControlServer {
       socket.destroy();
     };
 
+    // A peer that never says hello would otherwise hold its connection, and
+    // whatever it has half-sent, for as long as it liked.
+    authTimer = setTimeout(() => {
+      if (!identity && !closing) fail('auth_timeout', 'hello not received in time');
+    }, this.preAuthDeadlineMs);
+    // A stalled peer must not keep the process alive.
+    authTimer.unref?.();
+
     socket.setEncoding('utf8');
-    socket.on('close', () => { void provider?.disconnect().catch(() => undefined); });
+    socket.on('close', () => {
+      clearTimeout(authTimer);
+      void provider?.disconnect().catch(() => undefined);
+    });
     socket.on('data', (chunk: string) => {
       buffer += chunk;
       if (Buffer.byteLength(buffer, 'utf8') > MAX_FRAME_BYTES && buffer.indexOf('\n') < 0) {
@@ -738,9 +787,13 @@ export class ControlServer {
             getIdentity: () => identity,
             getToken: () => token,
             setIdentity: (value, id, authenticatedToken) => {
+              // The deadline can pass while a hello is being verified. The
+              // connection is closed by then and stays unauthenticated.
+              if (closing) return;
               identity = value;
               clientId = id;
               token = authenticatedToken;
+              clearTimeout(authTimer);
             },
             getClientId: () => clientId,
             getProvider: () => provider,

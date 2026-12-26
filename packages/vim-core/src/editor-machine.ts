@@ -114,6 +114,15 @@ function truncateBytes(value: string, limit: number): string {
   return result;
 }
 
+type KeyResult = EditorResult | Promise<EditorResult>;
+
+// Zero starts a motion unless a count is already in progress. A digit after
+// a find prefix (including d:f) is a literal target, even with an earlier count.
+function isCountDigit(pending: string, countBuffer: string, key: string): boolean {
+  if (pending && !/^(?:[dcy]|[<>]|g[qUu~])$/u.test(pending)) return false;
+  return /^[1-9]$/u.test(key) || (key === '0' && countBuffer.length > 0);
+}
+
 /** Pure editor state machine. All document effects flow through EditorDocumentPort. */
 export function createEditorMachine(
   document: EditorDocumentPort,
@@ -1223,92 +1232,9 @@ export function createEditorMachine(
       if (failure) return failure;
     }
 
-    if (value.key === 'Escape') {
-      if (mode.startsWith('visual-')) {
-        const selections = document.selections();
-        marks.set('<', Math.min(...selections.flatMap((selection) => [selection.anchor, selection.head])));
-        marks.set('>', Math.max(...selections.flatMap((selection) => [selection.anchor, selection.head])));
-      }
-      const completedVisualChange = activeVisualChange;
-      if ((mode === 'insert' || mode === 'replace') && !completedVisualChange
-        && !finishCountedInsertSession()) return snapshot();
-      if ((mode === 'insert' || mode === 'replace') && completedVisualChange) {
-        lastVisualChange = completedVisualChange;
-        lastChange = undefined;
-        activeVisualChange = undefined;
-      } else if ((mode === 'insert' || mode === 'replace') && insertChange) {
-        lastChange = [...insertChange, 'Escape'];
-        lastVisualChange = undefined;
-      }
-      if (mode === 'insert' || mode === 'replace') {
-        marks.set('^', cursor());
-        const inserted = completedVisualChange?.insert ?? insertSessionText;
-        if (inserted) setRegister('.', inserted);
-        if (inserted) select(graphemeNavigator.previous(document.text(), cursor()), false);
-      }
-      insertChange = undefined;
-      insertSessionCount = 1;
-      insertSessionText = '';
-      insertSessionAppliedText = '';
-      insertSessionKind = 'insert';
-      replaceRestorations = [];
-      return enter('normal');
-    }
-
-    if (mode === 'insert' || mode === 'replace') {
-      if (value.ctrl || value.alt || value.meta || key.length !== 1) return snapshot();
-      insertChange ??= [mode === 'replace' ? 'R' : 'i'];
-      insertChange.push(input);
-      if (!shouldApplyInsertInput(key)) return snapshot();
-      if (mode === 'insert' && activeVisualChange?.mode === 'visual-block' && document.selections().length > 1) {
-        if (!insertAtSelections(key)) return snapshot();
-        insertFirstEdit = false;
-        activeVisualChange.insert += key;
-        return snapshot();
-      }
-      const position = cursor();
-      const to = mode === 'replace' ? graphemeNavigator.next(document.text(), position) : position;
-      if (!apply(position, to, key, position + key.length, insertFirstEdit ? 'new' : 'join')) return snapshot();
-      insertFirstEdit = false;
-      if (activeVisualChange) activeVisualChange.insert += key;
-      return snapshot();
-    }
-
-    if (mode === 'command-line' || mode === 'search') {
-      if (key === 'Backspace') {
-        inputBuffer = inputBuffer.slice(0, previousGrapheme(inputBuffer, inputBuffer.length));
-        inputBufferBytes = byteLength(inputBuffer);
-        return snapshot();
-      }
-      if (key === 'Enter') {
-        if (mode === 'command-line') return executeEx(inputBuffer);
-        const direction = searchState?.direction ?? 'forward';
-        if (/\\(?:[1-9]|k<)/u.test(inputBuffer) || /\(\?/u.test(inputBuffer)) {
-          mode = 'normal';
-          return snapshot([{ type: 'status', level: 'error', message: 'Unsupported search pattern' }]);
-        }
-        try {
-          void new RegExp(inputBuffer, 'u');
-        } catch {
-          mode = 'normal';
-          return snapshot([{ type: 'status', level: 'error', message: 'Invalid search pattern' }]);
-        }
-        if (!compilePattern(inputBuffer, {
-          ignoreCase: options.ignoreCase ?? false,
-          smartCase: options.smartCase ?? false,
-        })) {
-          mode = 'normal';
-          return snapshot([{ type: 'status', level: 'error', message: 'Unsupported search pattern' }]);
-        }
-        searchState = { pattern: inputBuffer, direction, highlight: true };
-        mode = 'normal';
-        return search(direction);
-      }
-      if (!value.ctrl && !value.alt && !value.meta && key.length === 1) {
-        return appendInputText(key);
-      }
-      return snapshot();
-    }
+    if (value.key === 'Escape') return finishMode();
+    if (mode === 'insert' || mode === 'replace') return handleInsertKey(input, value, key);
+    if (mode === 'command-line' || mode === 'search') return handlePromptKey(value, key);
 
     const supportedControl = !pending && !value.alt && !value.meta && !value.shift
       && value.ctrl && ['a', 'i', 'o', 'r', 'v', 'x'].includes(value.key);
@@ -1321,15 +1247,112 @@ export function createEditorMachine(
       }]);
     }
 
-    const acceptsCount = !pending || /^(?:[dcy]|[<>]|g[qUu~])$/u.test(pending);
-    if (acceptsCount
-      && !value.ctrl && !value.alt && !value.meta && /^[1-9]$/u.test(value.key)) {
-      return appendCount(value.key);
-    }
-    if (acceptsCount && countBuffer && value.key === '0') {
-      return appendCount('0');
-    }
+    if (isCountDigit(pending, countBuffer, value.key)) return appendCount(value.key);
 
+    // Only an unclaimed key falls through to motion. An async operation
+    // already owns the key, so do not await before deciding whether to fall back.
+    if (!pending) {
+      return handleNormalOrVisualCommand(value, key)
+        ?? handleVisualOperator(key)
+        ?? beginOperatorOrMotion(key)
+        ?? moveCursor(value, key);
+    }
+    return handleRegisterOrMark(key)
+      ?? handleMacroKey(key)
+      ?? handleTransformPrefix(value, key)
+      ?? handleOperator(value, key)
+      ?? handleTextObjectOrCompoundMotion(value, key)
+      ?? moveCursor(value, key);
+  }
+
+  function finishMode(): KeyResult {
+    if (mode.startsWith('visual-')) {
+      const selections = document.selections();
+      marks.set('<', Math.min(...selections.flatMap((selection) => [selection.anchor, selection.head])));
+      marks.set('>', Math.max(...selections.flatMap((selection) => [selection.anchor, selection.head])));
+    }
+    const completedVisualChange = activeVisualChange;
+    if ((mode === 'insert' || mode === 'replace') && !completedVisualChange
+      && !finishCountedInsertSession()) return snapshot();
+    if ((mode === 'insert' || mode === 'replace') && completedVisualChange) {
+      lastVisualChange = completedVisualChange;
+      lastChange = undefined;
+      activeVisualChange = undefined;
+    } else if ((mode === 'insert' || mode === 'replace') && insertChange) {
+      lastChange = [...insertChange, 'Escape'];
+      lastVisualChange = undefined;
+    }
+    if (mode === 'insert' || mode === 'replace') {
+      marks.set('^', cursor());
+      const inserted = completedVisualChange?.insert ?? insertSessionText;
+      if (inserted) setRegister('.', inserted);
+      if (inserted) select(graphemeNavigator.previous(document.text(), cursor()), false);
+    }
+    insertChange = undefined;
+    insertSessionCount = 1;
+    insertSessionText = '';
+    insertSessionAppliedText = '';
+    insertSessionKind = 'insert';
+    replaceRestorations = [];
+    return enter('normal');
+  }
+
+  function handleInsertKey(input: EditorInput, value: Token, key: string): KeyResult {
+    if (value.ctrl || value.alt || value.meta || key.length !== 1) return snapshot();
+    insertChange ??= [mode === 'replace' ? 'R' : 'i'];
+    insertChange.push(input);
+    if (!shouldApplyInsertInput(key)) return snapshot();
+    if (mode === 'insert' && activeVisualChange?.mode === 'visual-block' && document.selections().length > 1) {
+      if (!insertAtSelections(key)) return snapshot();
+      insertFirstEdit = false;
+      activeVisualChange.insert += key;
+      return snapshot();
+    }
+    const position = cursor();
+    const to = mode === 'replace' ? graphemeNavigator.next(document.text(), position) : position;
+    if (!apply(position, to, key, position + key.length, insertFirstEdit ? 'new' : 'join')) return snapshot();
+    insertFirstEdit = false;
+    if (activeVisualChange) activeVisualChange.insert += key;
+    return snapshot();
+  }
+
+  function handlePromptKey(value: Token, key: string): KeyResult {
+    if (key === 'Backspace') {
+      inputBuffer = inputBuffer.slice(0, previousGrapheme(inputBuffer, inputBuffer.length));
+      inputBufferBytes = byteLength(inputBuffer);
+      return snapshot();
+    }
+    if (key === 'Enter') {
+      if (mode === 'command-line') return executeEx(inputBuffer);
+      const direction = searchState?.direction ?? 'forward';
+      if (/\\(?:[1-9]|k<)/u.test(inputBuffer) || /\(\?/u.test(inputBuffer)) {
+        mode = 'normal';
+        return snapshot([{ type: 'status', level: 'error', message: 'Unsupported search pattern' }]);
+      }
+      try {
+        void new RegExp(inputBuffer, 'u');
+      } catch {
+        mode = 'normal';
+        return snapshot([{ type: 'status', level: 'error', message: 'Invalid search pattern' }]);
+      }
+      if (!compilePattern(inputBuffer, {
+        ignoreCase: options.ignoreCase ?? false,
+        smartCase: options.smartCase ?? false,
+      })) {
+        mode = 'normal';
+        return snapshot([{ type: 'status', level: 'error', message: 'Unsupported search pattern' }]);
+      }
+      searchState = { pattern: inputBuffer, direction, highlight: true };
+      mode = 'normal';
+      return search(direction);
+    }
+    if (!value.ctrl && !value.alt && !value.meta && key.length === 1) {
+      return appendInputText(key);
+    }
+    return snapshot();
+  }
+
+  function handleRegisterOrMark(key: string): KeyResult | undefined {
     if (pending === '"') {
       pending = '';
       if ((key === '+' || key === '*') && !options.clipboardRegisters) {
@@ -1379,6 +1402,9 @@ export function createEditorMachine(
       select(exact ? mark : lineStart(document.text(), mark));
       return snapshot();
     }
+  }
+
+  function handleMacroKey(key: string): KeyResult | undefined {
     if (pending === 'q') {
       pending = '';
       if (!/^[A-Za-z]$/u.test(key)) return snapshot([{ type: 'status', level: 'error', message: 'Invalid macro register' }]);
@@ -1412,6 +1438,9 @@ export function createEditorMachine(
       pending = '';
       return replay(macro, true, repetitions);
     }
+  }
+
+  function handleTransformPrefix(value: Token, key: string): KeyResult | undefined {
     if ((pending === '>' || pending === '<') && key === pending) {
       const count = consumeCount(operatorCount);
       const text = document.text();
@@ -1459,198 +1488,206 @@ export function createEditorMachine(
         ...(count > 1 ? [...String(count)] : []), 'g', operation, key,
       ]);
     }
+  }
 
-    if (!pending) {
-      if (mode.startsWith('visual-') && (key === '>' || key === '<' || key === '~' || key === 'u' || key === 'U')) {
-        const selections = document.selections();
-        const from = Math.min(...selections.flatMap((selection) => [selection.anchor, selection.head]));
-        const to = Math.max(...selections.flatMap((selection) => [selection.anchor, selection.head]));
-        marks.set('<', from);
-        marks.set('>', to);
-        mode = 'normal';
-        activeVisualChange = undefined;
-        if (key === '>' || key === '<') {
-          return transformLines(from, Math.max(from, to - 1), key === '>' ? 'indent' : 'outdent');
-        }
-        return transformRange({ from, to }, (text) => key === 'u'
-          ? text.toLocaleLowerCase()
-          : key === 'U'
-            ? text.toLocaleUpperCase()
-            : [...text].map((character) => character === character.toLocaleUpperCase()
-              ? character.toLocaleLowerCase() : character.toLocaleUpperCase()).join(''));
-      }
-      if (key === '"' || key === 'm' || key === '`' || key === "'" || key === 'q' || key === '@') {
-        pending = key;
-        return snapshot();
-      }
-      if (key === '.') {
-        const repetitions = consumeCount();
-        if (lastVisualChange) {
-          let result = snapshot();
-          for (let index = 0; index < repetitions; index += 1) result = repeatVisual(lastVisualChange);
-          return result;
-        }
-        if (!lastChange) return snapshot([{ type: 'status', level: 'error', message: 'No change to repeat' }]);
-        return replay(lastChange, false, repetitions);
-      }
-      if (value.ctrl && value.key === 'o') {
-        const target = backJumps.pop();
-        if (target === undefined) return snapshot([{ type: 'status', level: 'error', message: 'Jump list is empty' }]);
-        forwardJumps.push(cursor());
-        select(target, false);
-        return snapshot();
-      }
-      if (value.ctrl && value.key === 'i') {
-        const target = forwardJumps.pop();
-        if (target === undefined) return snapshot([{ type: 'status', level: 'error', message: 'Jump list is empty' }]);
-        backJumps.push(cursor());
-        select(target, false);
-        return snapshot();
-      }
-      if (value.ctrl && (value.key === 'a' || value.key === 'x')) {
-        return changeNumber(value.key === 'a' ? 1 : -1, consumeCount());
-      }
-      if (value.ctrl && value.key === 'r') return invokeCounted('redo', consumeCount());
-      if (key === 'u') return invokeCounted('undo', consumeCount());
-      if (key === 'n' || key === 'N') {
-        const base = searchState?.direction ?? 'forward';
-        const direction = key === 'n' ? base : (base === 'forward' ? 'backward' : 'forward');
-        const repetitions = consumeCount();
-        pending = '';
-        return search(direction, repetitions);
-      }
-      if (key === '*' || key === '#') {
-        const word = wordAt(document.text(), cursor());
-        if (!word) {
-          resetPending();
-          return snapshot([{ type: 'status', level: 'error', message: 'No word under cursor' }]);
-        }
-        const direction = key === '*' ? 'forward' : 'backward';
-        const repetitions = consumeCount();
-        searchState = { pattern: escapePattern(word), direction, highlight: true, wholeWord: true };
-        const result = search(direction, repetitions);
-        return {
-          ...result,
-          search: result.search ? { ...result.search, pattern: word, wholeWord: true } : result.search,
-          actions: result.actions.map((action) => action.type === 'search' ? { ...action, query: word } : action),
-        };
-      }
-      if (value.ctrl && value.key === 'v') return enter('visual-block');
-      if (key === 'i' || key === 'R' || key === 'a' || key === 'A') {
-        const count = consumeCount();
-        if (key === 'a') select(graphemeNavigator.next(document.text(), cursor()));
-        if (key === 'A') select(lineEnd(document.text(), cursor()));
-        beginInsertSession(key, count, count, key === 'R' ? 'replace' : 'insert');
-        return enter(key === 'R' ? 'replace' : 'insert');
-      }
-      if (key === 'o' || key === 'O') {
-        const count = consumeCount();
-        const position = key === 'o' ? lineEnd(document.text(), cursor()) : lineStart(document.text(), cursor());
-        const insert = '\n'.repeat(count);
-        const first = key === 'o' ? position + 1 : position;
-        const selections = Array.from({ length: count }, (_, index) => ({
-          anchor: first + index,
-          head: first + index,
-        }));
-        if (!commit([{ from: position, to: position, insert }], selections, 'new')) return snapshot();
-        beginInsertSession(key, count, count, 'open');
-        const result = enter('insert');
-        insertFirstEdit = false;
-        return result;
-      }
-      if (key === 's' || key === 'S') {
-        const count = consumeCount();
-        const text = document.text();
-        const from = key === 'S' ? lineStart(document.text(), cursor()) : cursor();
-        const to = key === 'S'
-          ? lineEnd(text, lineAt(text, lineNumber(text, cursor()) + count - 1))
-          : advanceGraphemes(text, cursor(), count);
-        if (!apply(from, to, '', from, 'new')) return snapshot();
-        beginInsertSession(key, 1, count);
-        const result = enter('insert');
-        insertFirstEdit = false;
-        return result;
-      }
-      if (key === 'p' || key === 'P') return paste(key === 'P');
-      if (key === 'J') return joinLines(consumeCount());
+  function handleNormalOrVisualCommand(value: Token, key: string): KeyResult | undefined {
+    if (mode.startsWith('visual-') && (key === '>' || key === '<' || key === '~' || key === 'u' || key === 'U')) {
+      const selections = document.selections();
+      const from = Math.min(...selections.flatMap((selection) => [selection.anchor, selection.head]));
+      const to = Math.max(...selections.flatMap((selection) => [selection.anchor, selection.head]));
+      marks.set('<', from);
+      marks.set('>', to);
+      mode = 'normal';
+      activeVisualChange = undefined;
       if (key === '>' || key === '<') {
-        operatorCount = consumeCount();
-        pending = key;
-        return snapshot();
+        return transformLines(from, Math.max(from, to - 1), key === '>' ? 'indent' : 'outdent');
       }
-      if (key === 'v') return enter('visual-character');
-      if (key === 'V') return enter('visual-line');
-      if (key === ':') return enter('command-line');
-      if (key === '/' || key === '?') {
-        searchState = { pattern: '', direction: key === '/' ? 'forward' : 'backward', highlight: true };
-        return enter('search');
+      return transformRange({ from, to }, (text) => key === 'u'
+        ? text.toLocaleLowerCase()
+        : key === 'U'
+          ? text.toLocaleUpperCase()
+          : [...text].map((character) => character === character.toLocaleUpperCase()
+            ? character.toLocaleLowerCase() : character.toLocaleUpperCase()).join(''));
+    }
+    if (key === '"' || key === 'm' || key === '`' || key === "'" || key === 'q' || key === '@') {
+      pending = key;
+      return snapshot();
+    }
+    if (key === '.') {
+      const repetitions = consumeCount();
+      if (lastVisualChange) {
+        let result = snapshot();
+        for (let index = 0; index < repetitions; index += 1) result = repeatVisual(lastVisualChange);
+        return result;
       }
-      if (mode.startsWith('visual-') && 'dcy'.includes(key)) {
-        const selections = document.selections();
-        setVisualSelectionMarks(selections);
-        const descriptor = visualChange(mode as VisualChange['mode'], selections, document.text());
-        if (mode === 'visual-block') {
-          const operation = key as 'd' | 'c' | 'y';
-          const ranges = selections
-            .map((selection) => ({
-              from: Math.min(selection.anchor, selection.head),
-              to: Math.max(selection.anchor, selection.head),
-            }));
-          const changes = ranges.map((range) => ({ from: range.from, to: range.to, insert: '' }));
-          const insertionPositions = positionsAfterChanges(changes);
-          const removed = [...ranges].sort((left, right) => left.from - right.from)
-            .map((range) => document.text().slice(range.from, range.to)).join('\n');
-          if (operation !== 'y') {
-            const selections = operation === 'c'
-              ? insertionPositions.map((position) => ({ anchor: position, head: position }))
-              : [{ anchor: insertionPositions[0] ?? 0, head: insertionPositions[0] ?? 0 }];
-            if (!commit(changes, selections, 'new')) return snapshot();
-            lastChange = undefined;
-            lastVisualChange = descriptor;
-          } else {
-            const origin = Math.min(...ranges.map((range) => range.from));
-            if (!setSelections([{ anchor: origin, head: origin }])) return snapshot();
-          }
-          writeRegisters(operation === 'y' ? 'yank' : 'delete', removed, false);
-          mode = operation === 'c' ? 'insert' : 'normal';
-          if (operation === 'c') {
-            insertFirstEdit = false;
-            insertChange = [key];
-            activeVisualChange = descriptor;
-          }
-          resetPending();
-          return snapshot([{ type: 'mode', mode }]);
-        }
-        const from = Math.min(...selections.flatMap((selection) => [selection.anchor, selection.head]));
-        const to = Math.max(...selections.flatMap((selection) => [selection.anchor, selection.head]));
-        const linewise = mode === 'visual-line';
-        const changeTo = key === 'c' && linewise && document.text()[to - 1] === '\n' ? to - 1 : to;
-        descriptor.linewiseChange = key === 'c' && linewise;
-        const result = operate(
-          key as 'd' | 'c' | 'y',
-          { from, to: changeTo },
-          linewise,
-          [key],
-          key === 'c' && linewise ? document.text().slice(from, to) : undefined,
-        );
-        if (key !== 'y') {
+      if (!lastChange) return snapshot([{ type: 'status', level: 'error', message: 'No change to repeat' }]);
+      return replay(lastChange, false, repetitions);
+    }
+    if (value.ctrl && value.key === 'o') {
+      const target = backJumps.pop();
+      if (target === undefined) return snapshot([{ type: 'status', level: 'error', message: 'Jump list is empty' }]);
+      forwardJumps.push(cursor());
+      select(target, false);
+      return snapshot();
+    }
+    if (value.ctrl && value.key === 'i') {
+      const target = forwardJumps.pop();
+      if (target === undefined) return snapshot([{ type: 'status', level: 'error', message: 'Jump list is empty' }]);
+      backJumps.push(cursor());
+      select(target, false);
+      return snapshot();
+    }
+    if (value.ctrl && (value.key === 'a' || value.key === 'x')) {
+      return changeNumber(value.key === 'a' ? 1 : -1, consumeCount());
+    }
+    if (value.ctrl && value.key === 'r') return invokeCounted('redo', consumeCount());
+    if (key === 'u') return invokeCounted('undo', consumeCount());
+    if (key === 'n' || key === 'N') {
+      const base = searchState?.direction ?? 'forward';
+      const direction = key === 'n' ? base : (base === 'forward' ? 'backward' : 'forward');
+      const repetitions = consumeCount();
+      pending = '';
+      return search(direction, repetitions);
+    }
+    if (key === '*' || key === '#') {
+      const word = wordAt(document.text(), cursor());
+      if (!word) {
+        resetPending();
+        return snapshot([{ type: 'status', level: 'error', message: 'No word under cursor' }]);
+      }
+      const direction = key === '*' ? 'forward' : 'backward';
+      const repetitions = consumeCount();
+      searchState = { pattern: escapePattern(word), direction, highlight: true, wholeWord: true };
+      const result = search(direction, repetitions);
+      return {
+        ...result,
+        search: result.search ? { ...result.search, pattern: word, wholeWord: true } : result.search,
+        actions: result.actions.map((action) => action.type === 'search' ? { ...action, query: word } : action),
+      };
+    }
+    if (value.ctrl && value.key === 'v') return enter('visual-block');
+    if (key === 'i' || key === 'R' || key === 'a' || key === 'A') {
+      const count = consumeCount();
+      if (key === 'a') select(graphemeNavigator.next(document.text(), cursor()));
+      if (key === 'A') select(lineEnd(document.text(), cursor()));
+      beginInsertSession(key, count, count, key === 'R' ? 'replace' : 'insert');
+      return enter(key === 'R' ? 'replace' : 'insert');
+    }
+    if (key === 'o' || key === 'O') {
+      const count = consumeCount();
+      const position = key === 'o' ? lineEnd(document.text(), cursor()) : lineStart(document.text(), cursor());
+      const insert = '\n'.repeat(count);
+      const first = key === 'o' ? position + 1 : position;
+      const selections = Array.from({ length: count }, (_, index) => ({
+        anchor: first + index,
+        head: first + index,
+      }));
+      if (!commit([{ from: position, to: position, insert }], selections, 'new')) return snapshot();
+      beginInsertSession(key, count, count, 'open');
+      const result = enter('insert');
+      insertFirstEdit = false;
+      return result;
+    }
+    if (key === 's' || key === 'S') {
+      const count = consumeCount();
+      const text = document.text();
+      const from = key === 'S' ? lineStart(document.text(), cursor()) : cursor();
+      const to = key === 'S'
+        ? lineEnd(text, lineAt(text, lineNumber(text, cursor()) + count - 1))
+        : advanceGraphemes(text, cursor(), count);
+      if (!apply(from, to, '', from, 'new')) return snapshot();
+      beginInsertSession(key, 1, count);
+      const result = enter('insert');
+      insertFirstEdit = false;
+      return result;
+    }
+    if (key === 'p' || key === 'P') return paste(key === 'P');
+    if (key === 'J') return joinLines(consumeCount());
+    if (key === '>' || key === '<') {
+      operatorCount = consumeCount();
+      pending = key;
+      return snapshot();
+    }
+    if (key === 'v') return enter('visual-character');
+    if (key === 'V') return enter('visual-line');
+    if (key === ':') return enter('command-line');
+    if (key === '/' || key === '?') {
+      searchState = { pattern: '', direction: key === '/' ? 'forward' : 'backward', highlight: true };
+      return enter('search');
+    }
+  }
+
+  function handleVisualOperator(key: string): KeyResult | undefined {
+    if (mode.startsWith('visual-') && 'dcy'.includes(key)) {
+      const selections = document.selections();
+      setVisualSelectionMarks(selections);
+      const descriptor = visualChange(mode as VisualChange['mode'], selections, document.text());
+      if (mode === 'visual-block') {
+        const operation = key as 'd' | 'c' | 'y';
+        const ranges = selections
+          .map((selection) => ({
+            from: Math.min(selection.anchor, selection.head),
+            to: Math.max(selection.anchor, selection.head),
+          }));
+        const changes = ranges.map((range) => ({ from: range.from, to: range.to, insert: '' }));
+        const insertionPositions = positionsAfterChanges(changes);
+        const removed = [...ranges].sort((left, right) => left.from - right.from)
+          .map((range) => document.text().slice(range.from, range.to)).join('\n');
+        if (operation !== 'y') {
+          const selections = operation === 'c'
+            ? insertionPositions.map((position) => ({ anchor: position, head: position }))
+            : [{ anchor: insertionPositions[0] ?? 0, head: insertionPositions[0] ?? 0 }];
+          if (!commit(changes, selections, 'new')) return snapshot();
           lastChange = undefined;
           lastVisualChange = descriptor;
+        } else {
+          const origin = Math.min(...ranges.map((range) => range.from));
+          if (!setSelections([{ anchor: origin, head: origin }])) return snapshot();
         }
-        if (key === 'c') activeVisualChange = descriptor;
-        return result;
+        writeRegisters(operation === 'y' ? 'yank' : 'delete', removed, false);
+        mode = operation === 'c' ? 'insert' : 'normal';
+        if (operation === 'c') {
+          insertFirstEdit = false;
+          insertChange = [key];
+          activeVisualChange = descriptor;
+        }
+        resetPending();
+        return snapshot([{ type: 'mode', mode }]);
       }
-      if ('dcy'.includes(key)) {
-        operatorCount = consumeCount();
-        pending = key;
-        return snapshot();
+      const from = Math.min(...selections.flatMap((selection) => [selection.anchor, selection.head]));
+      const to = Math.max(...selections.flatMap((selection) => [selection.anchor, selection.head]));
+      const linewise = mode === 'visual-line';
+      const changeTo = key === 'c' && linewise && document.text()[to - 1] === '\n' ? to - 1 : to;
+      descriptor.linewiseChange = key === 'c' && linewise;
+      const result = operate(
+        key as 'd' | 'c' | 'y',
+        { from, to: changeTo },
+        linewise,
+        [key],
+        key === 'c' && linewise ? document.text().slice(from, to) : undefined,
+      );
+      if (key !== 'y') {
+        lastChange = undefined;
+        lastVisualChange = descriptor;
       }
-      if (key === 'g' || 'fFtT'.includes(key)) {
-        pending = key;
-        return snapshot();
-      }
+      if (key === 'c') activeVisualChange = descriptor;
+      return result;
     }
+  }
 
+  function beginOperatorOrMotion(key: string): KeyResult | undefined {
+    if ('dcy'.includes(key)) {
+      operatorCount = consumeCount();
+      pending = key;
+      return snapshot();
+    }
+    if (key === 'g' || 'fFtT'.includes(key)) {
+      pending = key;
+      return snapshot();
+    }
+  }
+
+  function handleOperator(value: Token, key: string): KeyResult | undefined {
     if (pending && 'dcy'.includes(pending)) {
       const operation = pending as 'd' | 'c' | 'y';
       if (key === operation) {
@@ -1708,6 +1745,9 @@ export function createEditorMachine(
       const range = rangeForMotion(key, target);
       return formatRange(range, [...(count > 1 ? [...String(count)] : []), 'g', 'q', key]);
     }
+  }
+
+  function handleTextObjectOrCompoundMotion(value: Token, key: string): KeyResult | undefined {
     if (/^[dcy][ia]$/u.test(pending)) {
       const operation = pending[0] as 'd' | 'c' | 'y';
       const total = consumeCount(operatorCount);
@@ -1747,7 +1787,9 @@ export function createEditorMachine(
         operation, motionKey!, total, operatorMotion[2] === 'g' ? undefined : key,
       ));
     }
+  }
 
+  function moveCursor(value: Token, key: string): KeyResult {
     const explicitCount = Boolean(countBuffer);
     const count = consumeCount();
     let motionKey = key;

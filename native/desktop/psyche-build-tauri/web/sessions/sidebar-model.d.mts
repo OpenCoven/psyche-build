@@ -16,6 +16,7 @@ export type SidebarFilter = typeof SIDEBAR_FILTERS[number];
 export const SIDEBAR_ACTIVE_WINDOW_MS: number;
 
 export type SidebarStatusKey =
+  | 'disconnected'
   | 'exited'
   | 'attention'
   | 'busy'
@@ -24,18 +25,22 @@ export type SidebarStatusKey =
 
 export interface SidebarStatusPresentation {
   key: SidebarStatusKey;
-  label: 'EXITED' | 'REPLY' | 'BUSY' | 'ACTIVE' | 'IDLE';
+  label: 'RETRY' | 'EXITED' | 'REPLY' | 'BUSY' | 'ACTIVE' | 'IDLE';
   icon: '×' | '!' | '↻' | '●' | '–';
   tooltip: string;
 }
 
 export interface SidebarLaunchSpec {
+  launchKind?: string | null;
+  recoveryRequired?: boolean;
   command?: string;
   args?: unknown[];
   cwd?: string;
 }
 
 export interface LocalSidebarSession extends LocalSession {
+  persistentLive?: boolean;
+  sessionDiscoveryPending?: boolean;
   kind?: string;
   cwd?: string;
   needsAttention?: boolean;
@@ -123,32 +128,16 @@ export type SidebarRow<
     value: C;
   });
 
-export interface SidebarCategory<
-  L extends LocalSidebarSession = LocalSidebarSession,
-  C extends CovenSession = CovenSession,
-> {
-  key: string;
-  label: string;
-  icon: string;
-  count: number;
-  labelMatches: SidebarMatchRange[];
-  rows: Array<SidebarRow<L, C>>;
-}
-
-export interface SidebarBranchModel<
-  L extends LocalSidebarSession = LocalSidebarSession,
-  C extends CovenSession = CovenSession,
-> {
-  key: string;
-  worktree: SidebarWorktreeInput;
+export interface SidebarRowBranch {
   title: string;
   titleMatches: SidebarMatchRange[];
-  count: number;
-  attentionCount: number;
-  expanded: boolean;
-  autoExpanded: boolean;
-  categories: Array<SidebarCategory<L, C>>;
+  worktree: SidebarWorktreeInput;
 }
+
+export type SidebarProjectRow<
+  L extends LocalSidebarSession = LocalSidebarSession,
+  C extends CovenSession = CovenSession,
+> = SidebarRow<L, C> & { branch: SidebarRowBranch };
 
 export interface SidebarProjectModel<
   L extends LocalSidebarSession = LocalSidebarSession,
@@ -163,7 +152,7 @@ export interface SidebarProjectModel<
   attentionCount: number;
   expanded: boolean;
   autoExpanded: boolean;
-  branches: Array<SidebarBranchModel<L, C>>;
+  rows: Array<SidebarProjectRow<L, C>>;
 }
 
 export interface SidebarSearchResult<T = unknown> {

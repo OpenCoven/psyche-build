@@ -1,3 +1,4 @@
+import { createDeferred as deferred } from './utils/deferred.js';
 import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -86,8 +87,6 @@ function compileSessionSearchController(
   const values = Object.values(dependencies);
   const activationSource = options.activation === 'real'
     ? `
-      ${functionSource(mainJs, 'snapshotSetScopePresentation')}
-      ${functionSource(mainJs, 'restoreSetScopePresentation')}
       ${functionSource(mainJs, 'runSessionSearchPick')}
     `
     : '';
@@ -114,17 +113,9 @@ function compileSessionSearchPick<T extends (...args: never[]) => unknown>(
   return Function(
     ...names,
     `"use strict";
-      ${functionSource(mainJs, 'snapshotSetScopePresentation')}
-      ${functionSource(mainJs, 'restoreSetScopePresentation')}
       return (${functionSource(mainJs, 'runSessionSearchPick')});
     `,
   )(...values) as T;
-}
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((settle) => { resolve = settle; });
-  return { promise, resolve };
 }
 
 function listenerSource(source: string, eventName: string) {
@@ -279,11 +270,6 @@ describe('Tauri composer session search palette', () => {
     expect(activate).toContain('{ focusTerminal: false }');
     expect(activate).toContain('settings.selectedSessionKey = pick.selectionKey');
     expect(activate).toContain('saveSettings()');
-    expect(activate).toContain('snapshotSetScopePresentation(thread)');
-    expect(activate).toContain('applySetScopeForThread(thread)');
-    expect(activate).toContain(
-      'restoreSetScopePresentation(previousPresentation, appliedPresentation)',
-    );
     expect(activate).toContain('await focusThread(thread.id, { focusTerminal: false })');
     expect(activate).toContain('covenSessionsForProject(project).find');
     expect(activate).toContain('candidate.id === pick.sessionId');
@@ -301,9 +287,6 @@ describe('Tauri composer session search palette', () => {
     expect(pick).toContain('commandInput.focus()');
     expect(mainJs).not.toContain('waitForSessionSearchActivationFrames');
 
-    expect(activate.indexOf('applySetScopeForThread(thread)')).toBeLessThan(
-      activate.indexOf('await focusThread(thread.id, { focusTerminal: false })'),
-    );
     expect(activate.indexOf('await focusThread(thread.id, { focusTerminal: false })')).toBeLessThan(
       activate.indexOf('settings.selectedSessionKey = pick.selectionKey'),
     );
@@ -316,7 +299,7 @@ describe('Tauri composer session search palette', () => {
     );
   });
 
-  it('applies the target focus set before rendering and restores the prior scope on failure', async () => {
+  it('moves to the session\'s branch first and selects it only once it has focus', async () => {
     const project = { id: 'project-1', selectedWorktreePath: '/repo/old' };
     const thread = {
       id: 'thread-1',
@@ -332,14 +315,6 @@ describe('Tauri composer session search palette', () => {
       activeThreadId: null,
     };
     const settings = { selectedSessionKey: 'old-selection' };
-    const priorSpanRoot = { id: 'prior-span-root' };
-    const layout = {
-      root: { id: 'layout-root' },
-      activeSetId: 'prior-set' as string | null,
-      maximizedLeafId: 'prior-maximized' as string | null,
-      spanRoot: priorSpanRoot as Record<string, unknown> | null,
-      spanSignature: 'prior-span-signature' as string | null,
-    };
     const focusResults = [false, true];
     const calls: string[] = [];
     const runSessionSearchPick = compileSessionSearchPick<
@@ -349,7 +324,6 @@ describe('Tauri composer session search palette', () => {
       findThread: () => thread,
       isDormantThread: () => false,
       state,
-      setActiveProject: async () => true,
       activateProjectWorktree: async (
         _project: typeof project,
         worktreePath: string,
@@ -362,34 +336,9 @@ describe('Tauri composer session search palette', () => {
       },
       settings,
       saveSettings: () => { calls.push('save'); },
-      paneLayoutForThread: () => layout,
-      paneLayoutFor: () => layout,
-      activeFocusSet: () => (
-        layout.activeSetId ? { id: layout.activeSetId } : null
-      ),
-      applySetScopeForThread: () => {
-        calls.push('scope');
-        layout.activeSetId = 'target-set';
-        layout.maximizedLeafId = null;
-        layout.spanRoot = null;
-        layout.spanSignature = null;
-        return true;
-      },
-      activateFocusSet: (id: string) => {
-        calls.push(`restore:${id}`);
-        layout.activeSetId = id;
-        return true;
-      },
-      clearFocusSet: () => {
-        calls.push('restore:all');
-        layout.activeSetId = null;
-        return true;
-      },
-      renderPaneWorkspace: () => { calls.push('render'); },
-      refreshSidebar: () => { calls.push('refresh-sidebar'); },
       focusThread: async (_id: string, options?: { focusTerminal?: boolean }) => {
         expect(options).toEqual({ focusTerminal: false });
-        calls.push(`focus:${layout.activeSetId}`);
+        calls.push('focus');
         const result = focusResults.shift() ?? false;
         if (result) state.activeThreadId = thread.id;
         return result;
@@ -407,116 +356,11 @@ describe('Tauri composer session search palette', () => {
 
     await expect(runSessionSearchPick(pick)).resolves.toBe(false);
     expect(settings.selectedSessionKey).toBe('old-selection');
-    expect(layout).toEqual({
-      root: { id: 'layout-root' },
-      activeSetId: 'prior-set',
-      maximizedLeafId: 'prior-maximized',
-      spanRoot: priorSpanRoot,
-      spanSignature: 'prior-span-signature',
-    });
-    expect(calls).toEqual([
-      'navigate:/repo/target',
-      'scope',
-      'focus:target-set',
-      'render',
-      'refresh-sidebar',
-    ]);
+    expect(calls).toEqual(['navigate:/repo/target', 'focus']);
 
     await expect(runSessionSearchPick(pick)).resolves.toBe(true);
     expect(settings.selectedSessionKey).toBe('psyche:thread-1');
-    expect(layout.activeSetId).toBe('target-set');
-    expect(calls).toEqual([
-      'navigate:/repo/target',
-      'scope',
-      'focus:target-set',
-      'render',
-      'refresh-sidebar',
-      'scope',
-      'focus:target-set',
-      'save',
-    ]);
-  });
-
-  it('does not roll back focus-set presentation over newer user changes', async () => {
-    const project = { id: 'project-1', selectedWorktreePath: '/repo/target' };
-    const thread = {
-      id: 'thread-1',
-      projectId: project.id,
-      hidden: false,
-      closing: false,
-      closeStarted: false,
-      status: 'running',
-      worktreePath: '/repo/target',
-    };
-    const originalSpanRoot = { id: 'original-span' };
-    const newerSpanRoot = { id: 'newer-span' };
-    const layout = {
-      root: { id: 'layout-root' },
-      activeSetId: 'prior-set' as string | null,
-      maximizedLeafId: 'prior-maximized' as string | null,
-      spanRoot: originalSpanRoot as Record<string, unknown> | null,
-      spanSignature: 'prior-signature' as string | null,
-    };
-    const renderPaneWorkspace = vi.fn();
-    const refreshSidebar = vi.fn();
-    const runSessionSearchPick = compileSessionSearchPick<
-      (pick: Record<string, unknown>) => Promise<boolean>
-    >({
-      findProject: () => project,
-      findThread: () => thread,
-      isDormantThread: () => false,
-      state: { activeProjectId: project.id, activeThreadId: null },
-      activateProjectWorktree: async () => true,
-      settings: { selectedSessionKey: 'old-selection' },
-      saveSettings: vi.fn(),
-      paneLayoutForThread: () => layout,
-      paneLayoutFor: () => layout,
-      activeFocusSet: () => ({ id: 'prior-set' }),
-      applySetScopeForThread: () => {
-        layout.activeSetId = 'target-set';
-        layout.maximizedLeafId = null;
-        layout.spanRoot = null;
-        layout.spanSignature = null;
-        return true;
-      },
-      activateFocusSet: (id: string) => {
-        layout.activeSetId = id;
-        layout.maximizedLeafId = null;
-        layout.spanRoot = null;
-        layout.spanSignature = null;
-        return true;
-      },
-      clearFocusSet: () => true,
-      renderPaneWorkspace,
-      refreshSidebar,
-      focusThread: async () => {
-        layout.activeSetId = 'newer-set';
-        layout.maximizedLeafId = 'newer-maximized';
-        layout.spanRoot = newerSpanRoot;
-        layout.spanSignature = 'newer-signature';
-        return false;
-      },
-      covenSessionsForProject: () => [],
-      openCovenSession: async () => null,
-      toast: vi.fn(),
-    });
-
-    await expect(runSessionSearchPick({
-      sessionSource: 'psyche',
-      sessionId: thread.id,
-      projectId: project.id,
-      selectionKey: 'psyche:thread-1',
-    })).resolves.toBe(false);
-
-    expect(layout).toEqual({
-      root: { id: 'layout-root' },
-      activeSetId: 'newer-set',
-      maximizedLeafId: 'newer-maximized',
-      spanRoot: newerSpanRoot,
-      spanSignature: 'newer-signature',
-    });
-    expect(renderPaneWorkspace).not.toHaveBeenCalled();
-    expect(refreshSidebar).not.toHaveBeenCalled();
+    expect(calls).toEqual(['navigate:/repo/target', 'focus', 'focus', 'save']);
   });
 
   it.each(['exited', 'failed'])(
@@ -548,10 +392,6 @@ describe('Tauri composer session search palette', () => {
         activateProjectWorktree: () => navigation.promise,
         settings: { selectedSessionKey: 'old-selection' },
         saveSettings: vi.fn(),
-        activeFocusSet: () => null,
-        applySetScopeForThread: vi.fn(),
-        activateFocusSet: vi.fn(),
-        clearFocusSet: vi.fn(),
         renderPaneWorkspace: vi.fn(),
         focusThread,
         covenSessionsForProject: () => [],
@@ -589,7 +429,6 @@ describe('Tauri composer session search palette', () => {
       setActiveProject: async () => true,
       settings,
       saveSettings,
-      applySetScopeForThread: () => undefined,
       focusThread: async () => false,
       covenSessionsForProject: () => [session],
       openCovenSession: async () => openResults.shift() ?? null,
@@ -640,12 +479,6 @@ describe('Tauri composer session search palette', () => {
       setActiveProject: async () => true,
       settings: { selectedSessionKey: '' },
       saveSettings: () => undefined,
-      paneLayoutForThread: () => null,
-      paneLayoutFor: () => null,
-      activeFocusSet: () => null,
-      applySetScopeForThread: () => undefined,
-      activateFocusSet: () => undefined,
-      clearFocusSet: () => undefined,
       renderPaneWorkspace: () => undefined,
       refreshSidebar: () => undefined,
       focusThread: async (_id: string, options?: { focusTerminal?: boolean }) => {
@@ -704,10 +537,6 @@ describe('Tauri composer session search palette', () => {
       setActiveProject: async () => true,
       settings: { selectedSessionKey: '' },
       saveSettings: () => undefined,
-      activeFocusSet: () => null,
-      applySetScopeForThread: () => undefined,
-      activateFocusSet: () => undefined,
-      clearFocusSet: () => undefined,
       renderPaneWorkspace: () => undefined,
       focusThread: async () => false,
       covenSessionsForProject: () => [session],

@@ -14,53 +14,49 @@
   <body>
     <div class="app" id="app" data-sidebar="open">
       <header class="titlebar" data-tauri-drag-region>
+        <button
+          id="sidebar-collapse"
+          class="titlebar-sidebar-toggle"
+          type="button"
+          title="Collapse sidebar (⌘B)"
+          aria-label="Collapse sidebar"
+        >
+          <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true">
+            <rect x="1.5" y="2.5" width="13" height="11" rx="2" fill="none" stroke="currentColor" stroke-width="1.3"/>
+            <line x1="5.5" y1="2.5" x2="5.5" y2="13.5" stroke="currentColor" stroke-width="1.3"/>
+          </svg>
+        </button>
+        <button
+          id="project-select"
+          class="project-select"
+          type="button"
+          aria-expanded="false"
+          aria-controls="project-menu"
+        >
+          <span class="project-select-filter" id="project-select-filter">All projects</span>
+          <span class="project-select-more" id="project-select-more" hidden></span>
+          <span class="project-select-name" id="project-select-name">Workspace</span>
+          <span class="project-select-branch" id="project-select-branch" hidden></span>
+          <svg class="project-select-chevron" viewBox="0 0 10 16" width="8" height="13" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 6l3-3 3 3M2 10l3 3 3-3"/></svg>
+        </button>
+        <div class="project-menu" id="project-menu" role="menu" aria-label="Projects" tabindex="-1" hidden></div>
         <div class="titlebar-sidebar" data-tauri-drag-region>
           <span class="traffic-gutter" aria-hidden="true"></span>
-          <span class="titlebar-brand" data-tauri-drag-region>
-            <span class="titlebar-brand-icon" aria-hidden="true">
-              <span class="titlebar-brand-fallback">O</span>
-              <img
-                id="titlebar-brand-mark"
-                class="titlebar-brand-mark"
-                src="./assets/opencoven-mark.png"
-                alt=""
-              />
-            </span>
-            <span class="titlebar-brand-name">Psyche</span>
-          </span>
+          <div class="sidebar-switch" role="group" aria-label="Sidebar view">
+            <button class="sidebar-switch-item" type="button" data-sidebar-view="sessions" title="Sessions" aria-label="Sessions" aria-pressed="true">
+              <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M2.6 9.9 1.9 12l2.3-.6a4.6 4.6 0 1 0-1.6-1.5Z"/><path d="M12.1 6.2a3.9 3.9 0 0 1 1.5 5.9l.6 1.9-2.1-.5a3.9 3.9 0 0 1-4.9-1.2"/></svg>
+            </button>
+            <button class="sidebar-switch-item" type="button" data-sidebar-view="files" title="Project files" aria-label="Project files" aria-pressed="false">
+              <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M4.6 5 1.7 8l2.9 3M11.4 5l2.9 3-2.9 3M9.2 3.6 6.8 12.4"/></svg>
+            </button>
+          </div>
         </div>
         <div class="titlebar-workspace" data-tauri-drag-region>
-          <button
-            id="sidebar-collapse"
-            class="titlebar-sidebar-toggle"
-            type="button"
-            title="Collapse sidebar (⌘B)"
-            aria-label="Collapse sidebar"
-            aria-pressed="false"
-          >
-            <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true">
-              <rect x="1.5" y="2.5" width="13" height="11" rx="2" fill="none" stroke="currentColor" stroke-width="1.3"/>
-              <line x1="5.5" y1="2.5" x2="5.5" y2="13.5" stroke="currentColor" stroke-width="1.3"/>
-            </svg>
-          </button>
+          <h1 class="titlebar-title" id="titlebar-title" data-tauri-drag-region>
+            <span class="titlebar-title-project" id="titlebar-title-project">Workspace</span>
+            <span class="titlebar-title-branch" id="titlebar-title-branch" hidden></span>
+          </h1>
           <span class="titlebar-spacer" data-tauri-drag-region></span>
-          <button
-            id="agent-control-toggle"
-            class="chrome-btn agent-control-toggle"
-            type="button"
-            aria-haspopup="dialog"
-            aria-expanded="false"
-            aria-controls="agent-control-drawer"
-          >Agent control <span id="agent-control-count" hidden>0</span></button>
-          <button
-            id="gpu-diagnostics-toggle"
-            class="chrome-btn gpu-diagnostics-toggle"
-            type="button"
-            aria-haspopup="dialog"
-            aria-expanded="false"
-            aria-controls="gpu-diagnostics-panel"
-            hidden
-          >GPU diagnostics</button>
         </div>
       </header>
 
@@ -72,59 +68,16 @@
                 id="rail-new-tab"
                 class="rail-btn new-session-button has-tooltip"
                 type="button"
-                data-tooltip="Create a new session"
-                title="Create a new session (t / a / w)"
-                aria-label="Create a new session"
-                aria-haspopup="menu"
-                aria-expanded="false"
-                aria-controls="new-pane-menu"
+                data-tooltip="Start a shell in this project"
+                title="New session (⌘T)"
               >New Session</button>
             </div>
-
-            <div class="session-filter-row" role="toolbar" aria-label="Filter sessions">
-              <button class="session-filter is-active" type="button" data-session-filter="all" aria-pressed="true">All</button>
-              <button class="session-filter" type="button" data-session-filter="agents" aria-pressed="false">Agents</button>
-              <button class="session-filter" type="button" data-session-filter="shells" aria-pressed="false">Shells</button>
-              <button class="session-filter" type="button" data-session-filter="active" aria-pressed="false">Active</button>
-              <button class="session-filter" type="button" data-session-filter="attention" aria-pressed="false">Attention</button>
-            </div>
           </div>
 
-          <div class="new-pane-menu" id="new-pane-menu" role="menu" aria-label="New pane" hidden>
-            <div class="new-pane-menu-head" id="new-pane-menu-head">New pane</div>
-            <button id="new-pane-term" class="new-pane-item" type="button" role="menuitem">
-              <span class="new-pane-glyph mono">❯_</span>Shell — login shell<span class="new-pane-key">⌃T</span>
-            </button>
-            <button id="new-pane-agent" class="new-pane-item" type="button" role="menuitem">
-              <span class="new-pane-glyph">✳</span>Agent — Coven CLI<span class="new-pane-key">⌃A</span>
-            </button>
-            <button id="new-pane-web" class="new-pane-item" type="button" role="menuitem">
-              <span class="new-pane-glyph">◍</span>Browser — web<span class="new-pane-key">Web +</span>
-            </button>
-            <button id="new-pane-git" class="new-pane-item" type="button" role="menuitem">
-              <span class="new-pane-glyph">⑂</span>Git — changes and commits<span class="new-pane-key">⌘G</span>
-            </button>
-            <div class="new-pane-sep" role="separator"></div>
-            <button id="new-pane-set" class="new-pane-item" type="button" role="menuitem"
-                    title="Multi-select panes, then create the set">
-              <span class="new-pane-glyph">▩</span>Focus set — pick panes<span class="new-pane-key">multi</span>
-            </button>
-            <button id="new-pane-project" class="new-pane-item" type="button" role="menuitem">
-              <span class="new-pane-glyph">▦</span>Open project…<span class="new-pane-key">⌘O</span>
-            </button>
-          </div>
-
-          <div class="session-list" id="session-list" role="tree" aria-label="Sessions by project, branch, and category"></div>
+          <div class="session-list" id="session-list" role="tree" aria-label="Sessions by project"></div>
 
           <div class="sidebar-files" id="sidebar-files" hidden>
             <div class="sidebar-subbar">
-              <button
-                id="files-back"
-                class="sidebar-back-button"
-                type="button"
-                title="Back to Sessions"
-                aria-label="Back to Sessions"
-              >‹ Sessions</button>
               <span class="panel-crumb" id="files-crumb"></span>
               <button id="files-refresh" class="icon-btn ghost-btn" title="Refresh" aria-label="Refresh file tree">
                 <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M12.2 6.2A4.6 4.6 0 1 0 12.6 9" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round"/><path d="M12.25 3.8v2.7h-2.7" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -134,45 +87,11 @@
           </div>
 
           <div class="sidebar-foot">
-            <button id="help-toggle" class="chrome-btn" type="button" aria-haspopup="dialog" aria-controls="help-overlay">Help</button>
-            <details class="sidebar-settings" id="sidebar-settings">
-              <summary title="Theme and background">
-                <span class="appearance-swatch" aria-hidden="true"></span>
-                <span class="appearance-label">Appearance</span>
-                <span class="appearance-caret" aria-hidden="true">⌄</span>
-              </summary>
-              <div class="theme-row">
-                <select id="theme-select" class="theme-select" aria-label="Theme">
-                  <option value="coven-purple">Coven Purple</option>
-                  <option value="claude-orange">Claude Orange</option>
-                  <option value="codex-blackish">Codex Blackish</option>
-                  <option value="gemini-blue">Gemini Blue</option>
-                  <option value="emerald">Emerald</option>
-                  <option value="rose">Rose</option>
-                </select>
-                <label class="solid-toggle" title="Opaque background instead of macOS vibrancy">
-                  <input id="solid-bg" type="checkbox" />
-                  <span>Solid</span>
-                </label>
-              </div>
-              <label class="bg-opacity-row" for="bg-opacity">
-                <input
-                  id="bg-opacity"
-                  class="bg-opacity-slider"
-                  type="range"
-                  min="0.3"
-                  max="1"
-                  step="0.05"
-                  value="1"
-                  aria-label="Background opacity"
-                />
-                <span class="bg-opacity-value" id="bg-opacity-value">100%</span>
-              </label>
-              <label class="update-checks-row" id="update-checks-row" title="Look for a newer signed release once a day. Never installs anything." hidden>
-                <input id="update-checks" type="checkbox" disabled />
-                <span>Check for updates</span>
-              </label>
-            </details>
+            <button id="help-toggle" class="settings-row" type="button" aria-haspopup="dialog" aria-controls="help-overlay" title="Settings, shortcuts and support (⌘,)">
+              <svg class="settings-row-glyph" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M2.5 4.5h6M11.5 4.5h2M2.5 11.5h2M7.5 11.5h6" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="10" cy="4.5" r="1.5" fill="none" stroke="currentColor" stroke-width="1.3"/><circle cx="6" cy="11.5" r="1.5" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>
+              <span class="settings-row-label">Settings</span>
+              <kbd class="settings-row-key">⌘,</kbd>
+            </button>
           </div>
 
           <div
@@ -182,10 +101,6 @@
             aria-orientation="vertical"
             title="Drag to resize the sidebar"
           ></div>
-        </aside>
-
-        <aside class="mini-rail sidebar-mini" id="sidebar-mini" hidden aria-label="Sidebar (collapsed)">
-          <button id="sidebar-expand" class="mini-rail-btn" type="button" title="Expand sidebar (⌘B)" aria-label="Expand sidebar" aria-pressed="false">»</button>
         </aside>
 
         <main class="detail" id="detail">
@@ -344,10 +259,15 @@
           </header>
           <div id="browser-tab-strip" class="browser-tab-strip"></div>
           <div id="preview" class="preview-placeholder">
-            <div class="preview-empty">No browser tab yet — type a URL above or press +</div>
+            <div class="preview-empty">Enter an address above</div>
           </div>
         </div>
       </div>
+
+      <section class="workspace-save-notice" id="workspace-save-notice" aria-label="Workspace save" hidden>
+        <span role="alert">Workspace changes are unsaved. Check free space and write access, then retry before quitting.</span>
+        <button type="button" id="workspace-save-retry">Retry save</button>
+      </section>
 
       <!-- The update notice is its own grid row, outside .workbench and
            .detail: native browser webviews are positioned only inside the
@@ -379,6 +299,14 @@
             <span class="composer-send-hint" id="composer-send-hint" aria-hidden="true"></span>
           </div>
 
+          <button
+            id="agent-control-toggle"
+            class="composer-btn agent-control-toggle"
+            type="button"
+            aria-haspopup="dialog"
+            aria-expanded="false"
+            aria-controls="agent-control-drawer"
+          >Agent control <span id="agent-control-count" hidden>0</span></button>
           <button id="composer-mic" class="composer-btn" type="button" title="Dictate a prompt (voice input)" aria-label="Start voice input">
             <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true">
               <rect x="6" y="1.8" width="4" height="7.2" rx="2" fill="none" stroke="currentColor" stroke-width="1.4"/>
@@ -444,18 +372,6 @@
                 <span class="status-connection-indicator" aria-hidden="true"></span>
                 <span class="status-connection-text">Connecting</span>
               </span>
-            </button>
-            <button class="status-metric" type="button" data-metric="agents">
-              <span class="status-metric-label">Agents</span>
-              <span class="status-metric-value">0</span>
-            </button>
-            <button class="status-metric" type="button" data-metric="shells">
-              <span class="status-metric-label">Shells</span>
-              <span class="status-metric-value">0</span>
-            </button>
-            <button class="status-metric" type="button" data-metric="tasks">
-              <span class="status-metric-label">Tasks</span>
-              <span class="status-metric-value">0 Run  0 Wait</span>
             </button>
             <button class="status-metric" type="button" data-metric="performance">
               <span class="status-metric-label">Perf</span>
@@ -524,14 +440,45 @@
       </div>
 
       <div class="help-overlay" id="help-overlay" hidden>
-        <div class="help-card" role="dialog" aria-modal="true" aria-labelledby="help-title">
+        <div class="help-card settings-card" role="dialog" aria-modal="true" aria-labelledby="help-title">
           <div class="help-head">
-            <span class="help-title" id="help-title">Help</span>
-            <span class="help-sub">press esc to close</span>
-            <button id="help-close" class="support-button" type="button">Close Help</button>
+            <span class="help-title" id="help-title">Settings</span>
+            <span class="help-sub">esc to close</span>
+            <button id="help-close" class="support-button" type="button">Close</button>
           </div>
-          <div class="help-grid" id="help-grid"></div>
-          <button id="support-bundle-open" class="support-button" type="button" aria-haspopup="dialog" aria-controls="support-bundle-dialog">Create support bundle</button>
+          <section class="settings-section" aria-labelledby="settings-projects-title">
+            <h3 class="settings-section-title" id="settings-projects-title">Projects</h3>
+            <div class="projects-location" role="group" aria-labelledby="projects-location-label">
+              <div class="projects-location-text">
+                <span id="projects-location-label">Default location</span>
+                <span class="projects-location-path" id="projects-location-path">Not set</span>
+              </div>
+              <button id="projects-location-clear" class="support-button" type="button" hidden>Clear</button>
+              <button id="projects-location-choose" class="support-button" type="button">Choose…</button>
+            </div>
+          </section>
+          <section class="settings-section" aria-labelledby="settings-terminal-title">
+            <h3 class="settings-section-title" id="settings-terminal-title">Terminal</h3>
+            <label class="update-checks-row" title="Faint text after the cursor: → takes it, ⌥→ a word. Only files in the project are suggested.">
+              <input id="shell-suggestions" type="checkbox" checked />
+              <span>Suggest as you type</span>
+            </label>
+          </section>
+          <section class="settings-section" aria-labelledby="settings-shortcuts-title">
+            <h3 class="settings-section-title" id="settings-shortcuts-title">Keyboard shortcuts</h3>
+            <div class="help-grid" id="help-grid"></div>
+          </section>
+          <section class="settings-section" aria-labelledby="settings-updates-title" id="settings-updates">
+            <h3 class="settings-section-title" id="settings-updates-title">Updates</h3>
+            <label class="update-checks-row" id="update-checks-row" title="Look for a newer signed release once a day. Never installs anything." hidden>
+              <input id="update-checks" type="checkbox" disabled />
+              <span>Check for updates</span>
+            </label>
+          </section>
+          <section class="settings-section" aria-labelledby="settings-support-title">
+            <h3 class="settings-section-title" id="settings-support-title">Support</h3>
+            <button id="support-bundle-open" class="support-button" type="button" aria-haspopup="dialog" aria-controls="support-bundle-dialog">Create support bundle</button>
+          </section>
         </div>
       </div>
 
@@ -547,28 +494,6 @@
             <button id="support-bundle-reveal" class="support-button" type="button" disabled>Reveal saved file</button>
             <button id="support-bundle-close" class="support-button" type="button">Close</button>
           </div>
-        </section>
-      </div>
-
-      <div class="agent-picker-overlay" id="agent-picker-overlay" hidden>
-        <section
-          class="agent-picker"
-          id="agent-picker"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="agent-picker-title"
-        >
-          <div class="agent-picker-head">
-            <span class="agent-picker-title" id="agent-picker-title">Choose agent</span>
-            <span class="agent-picker-hint">prompt required except Coven CLI · enter to launch · esc to close</span>
-          </div>
-          <div
-            class="agent-picker-list"
-            id="agent-picker-list"
-            role="listbox"
-            tabindex="0"
-            aria-label="Coding agents"
-          ></div>
         </section>
       </div>
     </div>
@@ -591,6 +516,47 @@
           <button id="dirty-file-reload" class="primary" type="button">Reload</button>
         </div>
       </div>
+    </dialog>
+    <dialog class="add-project-dialog" id="add-project-dialog" aria-labelledby="add-project-title" data-step="start">
+      <form class="add-project" id="add-project-form" novalidate>
+        <button id="add-project-close" class="add-project-close" type="button" aria-label="Close">
+          <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="m3.5 3.5 9 9m0-9-9 9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+        </button>
+
+        <div class="add-project-step" id="add-project-start">
+          <h2 id="add-project-title">Add a project</h2>
+          <div class="add-project-field">
+            <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
+            <input id="add-project-source" type="text" placeholder="GitHub link or org/repo" aria-label="GitHub link or org/repo" aria-describedby="add-project-error" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" maxlength="2048" />
+            <button id="add-project-submit" class="add-project-button primary" type="submit" hidden>Choose location…</button>
+          </div>
+          <p class="add-project-error" id="add-project-error" role="alert" hidden></p>
+          <div class="add-project-or" aria-hidden="true">or</div>
+          <button id="add-project-folder" class="add-project-folder" type="button">
+            <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M1.75 12.25v-8.5a1 1 0 0 1 1-1h3.1l1.6 1.75h5.8a1 1 0 0 1 1 1v6.75a1 1 0 0 1-1 1H2.75a1 1 0 0 1-1-1Z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>
+            <span>Open a folder on this computer</span>
+            <span class="add-project-key">⌘O</span>
+          </button>
+        </div>
+
+        <div class="add-project-step" id="add-project-cloning" role="status" hidden>
+          <h2>Getting <span id="add-project-cloning-name"></span></h2>
+          <p class="add-project-path" id="add-project-cloning-path"></p>
+          <progress id="add-project-progress" class="add-project-progress" max="100" aria-label="Download progress"></progress>
+          <div class="add-project-actions">
+            <button id="add-project-cancel" class="add-project-button" type="button">Cancel</button>
+          </div>
+        </div>
+
+        <div class="add-project-step" id="add-project-git" hidden>
+          <h2 id="add-project-git-title"></h2>
+          <p id="add-project-git-text"></p>
+          <div class="add-project-actions">
+            <button id="add-project-git-back" class="add-project-button" type="button" aria-describedby="add-project-git-title add-project-git-text">Back</button>
+            <button id="add-project-git-confirm" class="add-project-button" type="button" aria-describedby="add-project-git-title add-project-git-text">Set up Git</button>
+          </div>
+        </div>
+      </form>
     </dialog>
     <script src="./control.bundle.js" defer></script>
     <script src="./editor.bundle.js" defer></script>

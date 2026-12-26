@@ -143,7 +143,6 @@ describe('pull request CI workflow contract', () => {
       'release.yml',
       'release-candidate.yml',
       'contributor-acceptance.yml',
-      'codeql.yml',
       'dependency-review.yml',
     ]) {
       expect(sourceNames).toContain(required);
@@ -348,33 +347,10 @@ describe('pull request CI workflow contract', () => {
 });
 
 describe('security and supply-chain baseline contract', () => {
-  it('runs CodeQL for TypeScript and Rust with least-privilege, pinned steps', () => {
-    const workflow = readFileSync(codeqlWorkflowPath, 'utf8');
-
-    expect(workflow).toContain('name: CodeQL');
-    expect(workflow).toMatch(/pull_request:\s*\n\s+branches: \[main\]/);
-    expect(workflow).toMatch(/push:\s*\n\s+branches: \[main\]/);
-    expect(workflow).toMatch(/schedule:\s*\n\s+- cron: "[^"]+"/);
-    // Workflow default is read-only; only the analyze job may upload results.
-    expect(workflow).toMatch(/^permissions:\n  contents: read\n\n/m);
-    expect(workflow).toMatch(
-      /    permissions:\n      actions: read\n      contents: read\n      security-events: write\n/,
-    );
-    expect(workflow.match(/security-events: write/g) ?? []).toHaveLength(1);
-    expect(workflow).not.toMatch(/: write-all|contents: write|pull-requests: write/);
-    expect(workflow).toContain('- language: javascript-typescript');
-    expect(workflow).toContain('- language: rust');
-    expect(workflow.match(/build-mode: none/g) ?? []).toHaveLength(2);
-    expect(workflow).not.toContain('language: swift');
-    expect(workflow).toContain('cancel-in-progress: true');
-    expect(workflow).toMatch(/timeout-minutes: \d+/);
-    expect(workflow).toContain('persist-credentials: false');
-    // Both steps come from one CodeQL release, so they share one commit.
-    const codeql = [[codeqlWorkflowPath, workflow]] as const;
-    expect(pinnedActionCommit(codeql, 'github/codeql-action/init')).toBe(
-      pinnedActionCommit(codeql, 'github/codeql-action/analyze'),
-    );
-    expect(workflow).not.toContain('secrets.');
+  it('relies on GitHub CodeQL default setup without a duplicate disabled workflow file', () => {
+    // Under #478 the owner designated GitHub CodeQL default setup as the
+    // official scanner; keeping a second disabled codeql.yml file caused drift.
+    expect(existsSync(codeqlWorkflowPath)).toBe(false);
   });
 
   it('fails pull requests that introduce high-severity vulnerable dependencies', () => {
@@ -428,5 +404,34 @@ describe('security and supply-chain baseline contract', () => {
     }
     // No label is created by this file; reference none that may not exist.
     expect(config).not.toMatch(/^\s+labels:/m);
+  });
+
+  it('leaves the held Tauri dev-dependency pins to move by hand with tauri', () => {
+    // The desktop manifest holds some Tauri crates on an exact (=) or tilde (~)
+    // line that compiles with the locked tauri. A grouped Dependabot bump that
+    // moves one of them alone fails to compile (#684, #698, #703), so Dependabot
+    // must ignore every held pin. Each one moves in the same change as tauri.
+    // Any section counts, in either string or table form; a vendored path crate
+    // is not fetched from crates.io, so it is not a pin Dependabot can move.
+    const manifest = readFileSync(
+      path.resolve('native/desktop/psyche-build-tauri/src-tauri/Cargo.toml'),
+      'utf8',
+    );
+    const heldPins = [
+      ...manifest.matchAll(/^([A-Za-z0-9_-]+) *= *(?:"[=~]|\{(?![^}\n]*\bpath *=)[^}\n]*\bversion *= *"[=~])/gm),
+    ].map(([, name]) => name);
+    expect(heldPins.sort()).toEqual(['tauri-codegen', 'tauri-macros', 'tauri-runtime']);
+
+    const config = readFileSync(dependabotConfigPath, 'utf8');
+    const cargoEntry =
+      config
+        .split(/^  - package-ecosystem: /m)
+        .find((entry) => entry.startsWith('cargo\n')) ?? '';
+    const ignoreBlock = /^    ignore:\n((?: {6}.*\n| *#.*\n)+)/m.exec(cargoEntry)?.[1] ?? '';
+    const ignored = [...ignoreBlock.matchAll(/^ {6}- dependency-name: (\S+)$/gm)].map(([, name]) => name);
+    expect(ignored.sort()).toEqual(heldPins.sort());
+    // Ignore the whole crate, not a version range, so no bump of a held pin
+    // can arrive on its own.
+    expect(ignoreBlock).not.toMatch(/versions:|update-types:/);
   });
 });
