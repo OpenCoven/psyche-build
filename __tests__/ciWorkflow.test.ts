@@ -390,9 +390,12 @@ describe('security and supply-chain baseline contract', () => {
   it('checks locked dependencies against published advisories every week, read-only', () => {
     const workflow = readFileSync(advisoriesWorkflowPath, 'utf8');
 
-    // Weekly, on demand, and when a lockfile or the configuration changes.
-    expect(workflow).toMatch(/^  schedule:\n    # [^\n]+\n    - cron: '\d+ \d+ \* \* 1'\n/m);
+    // Weekly, on demand, and when a lockfile or the configuration changes. A
+    // pull request runs with the read-only token, never in the base's context.
+    expect(workflow).toMatch(/^  schedule:\n(?:    #[^\n]*\n)*    - cron: '\d+ \d+ \* \* 1'\n/m);
     expect(workflow).toMatch(/^  workflow_dispatch:\n/m);
+    expect(workflow).toMatch(/^  pull_request:\n    paths:\n/m);
+    expect(workflow).not.toContain('pull_request_target');
     for (const lockfile of [
       'pnpm-lock.yaml',
       'docs/pnpm-lock.yaml',
@@ -416,20 +419,55 @@ describe('security and supply-chain baseline contract', () => {
     expect(workflow).toContain(
       'cargo deny --manifest-path native/desktop/psyche-build-tauri/src-tauri/Cargo.toml --locked check advisories',
     );
-    // npm: both lockfiles, failing on high and critical.
-    expect(workflow).toContain('pnpm audit --audit-level high\n');
-    expect(workflow).toContain('pnpm --dir docs audit --audit-level high\n');
+    // npm: both lockfiles, failing on high and critical, each in its own step
+    // so a failure in one still reports the other.
+    expect(workflow).toContain('        run: pnpm audit --audit-level high\n');
+    expect(workflow).toMatch(
+      /^        if: \$\{\{ !cancelled\(\) \}\}\n        run: pnpm --dir docs audit --audit-level high\n/m,
+    );
 
     const deny = readFileSync(denyConfigPath, 'utf8');
-    expect(deny).toMatch(/^\[advisories\]\nversion = 2\n/m);
     expect(deny).not.toMatch(/^\s*db-path\s*=/m);
-    // Every ignored advisory says why it cannot reach a published build.
-    const ignores = [...deny.matchAll(/^\s*\{ id = "([^"]+)", reason = "([^"]*)" \},?$/gm)];
-    const ignoredIds = [...deny.matchAll(/RUSTSEC-\d{4}-\d{4}/g)].map(([id]) => id);
-    expect(ignores.map(([, id]) => id).sort()).toEqual([...new Set(ignoredIds)].sort());
-    for (const [, id, reason] of ignores) {
-      expect(reason.length, `${id} needs a reason`).toBeGreaterThan(40);
+    // Every advisory fails the check wherever the crate sits in the graph, and
+    // so does an ignore that no longer matches anything.
+    const [settings, ...entries] = deny.split(/^\[\[advisories\.ignore\]\]\n/m);
+    expect(settings).toMatch(
+      /^\[advisories\]\nversion = 2\nyanked = "deny"\nunmaintained = "all"\nunsound = "all"\nunused-ignored-advisory = "deny"\n/m,
+    );
+    expect(settings).not.toMatch(/^ignore\s*=/m);
+    // Each ignore is its own table: an advisory carries a reason, the crates
+    // allowed to bring it in, and an expiry; a yanked crate carries a reason.
+    const ignores = entries.map((entry) => {
+      const fields = new Map<string, unknown>();
+      for (const line of entry.split('\n')) {
+        if (line === '' || line.startsWith('#')) continue;
+        const field = /^([a-z]+) = (.+)$/.exec(line);
+        expect(field, `unexpected line in an ignore: ${line}`).not.toBeNull();
+        fields.set(field![1], JSON.parse(field![2]));
+      }
+      return fields;
+    });
+    expect(ignores.length).toBeGreaterThan(0);
+    const ignoredIds: string[] = [];
+    for (const fields of ignores) {
+      const id = fields.get('id');
+      const reason = fields.get('reason');
+      expect(typeof reason === 'string' && reason.length > 40, `${String(id ?? fields.get('crate'))} needs a reason`).toBe(true);
+      if (id === undefined) {
+        expect([...fields.keys()].sort()).toEqual(['crate', 'reason']);
+        expect(fields.get('crate')).toMatch(/^[a-z0-9_-]+@\d+\.\d+\.\d+$/);
+        continue;
+      }
+      expect([...fields.keys()].sort()).toEqual(['allow', 'expiry', 'id', 'reason']);
+      expect(id).toMatch(/^RUSTSEC-\d{4}-\d{4}$/);
+      ignoredIds.push(id as string);
+      const allow = fields.get('allow');
+      expect(Array.isArray(allow) && allow.length > 0, `${id} needs an allow list`).toBe(true);
+      expect(fields.get('expiry'), `${id} needs an expiry date`).toMatch(/^\d{4}-\d{2}-\d{2}$/);
     }
+    // Every advisory the file names is one it ignores, once.
+    const namedIds = [...deny.matchAll(/RUSTSEC-\d{4}-\d{4}/g)].map(([id]) => id);
+    expect(ignoredIds.sort()).toEqual([...new Set(namedIds)].sort());
   });
 
   it('schedules grouped weekly Dependabot updates for every lockfile-owning ecosystem', () => {

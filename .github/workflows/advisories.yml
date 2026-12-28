@@ -42,8 +42,8 @@ jobs:
         with:
           toolchain: 1.95.0
 
-      # One exact release, built from its own lockfile. No third-party action
-      # runs with the repository checked out.
+      # One exact release, built from its own lockfile with cargo, rather than
+      # installed through a third-party action.
       - name: Install cargo-deny
         run: cargo install --locked cargo-deny --version 0.22.3
 
@@ -68,9 +68,12 @@ jobs:
         with:
           node-version: 24
 
-      # Reads each lockfile; nothing is installed or run from a package.
-      - name: Check the workspace and docs lockfiles
-        run: |
-          set -euo pipefail
-          pnpm audit --audit-level high
-          pnpm --dir docs audit --audit-level high
+      # Each step reads one lockfile; nothing is installed or run from a
+      # package. The docs step runs even when the workspace step fails, so one
+      # standing advisory does not hide the other lockfile's result.
+      - name: Check the workspace lockfile
+        run: pnpm audit --audit-level high
+
+      - name: Check the docs lockfile
+        if: ${{ !cancelled() }}
+        run: pnpm --dir docs audit --audit-level high
