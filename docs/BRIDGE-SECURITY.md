@@ -17,7 +17,7 @@ Read it before adding a message type to any of these protocols.
 | Code | `src/services/bridge/` | `src/daemon/` | `src/control/server.ts` |
 | Transport | TLS WebSocket on `0.0.0.0`, ephemeral port | Plaintext WebSocket on `127.0.0.1:47123` by default | Unix socket or Windows named pipe |
 | Discovery | Bonjour `_psyche._tcp` | none | canonical project-root endpoint |
-| Auth | device token from bounded pairing, which a build with rule 13 keeps on the host as a verifier only, or invite profile only where wired | 256-bit token in `~/.config/psyche/token`, replaced with `psyche daemon --rotate-token` | project-scoped control credentials and authenticated task bindings |
+| Auth | device token from bounded pairing, which a build with rule 13 keeps on the host as a verifier only once it has migrated the device file, or invite profile only where wired | 256-bit token in `~/.config/psyche/token`, replaced with `psyche daemon --rotate-token` | project-scoped control credentials and authenticated task bindings |
 | Clients | companion apps | legacy local tooling | `psyche mcp` and control clients |
 | Availability boundary | published workspace and negotiated protocol | each daemon instance enforces its project root | production operator commands and provider registration refuse pending trusted native brokers |
 
@@ -821,7 +821,7 @@ file-disclosure bug, a loosened mode) could connect as every paired device
 until each was revoked. Rule 3's comparison did not change that: it hashed the
 stored tokens on the way to comparing them.
 
-**The file now holds a verifier for each device and no token.** The verifier
+**Once migrated, the file holds a verifier for each device and no token.** The verifier
 is `SHA-256("psyche-bridge-device-verifier\0" || token)` in lower-case
 hexadecimal, with the token taken as UTF-16 code units, little-endian. A plain hash is
 enough: a token is 256 random bits, so there is nothing to guess, and a slow
@@ -882,11 +882,11 @@ carried into the new file: a record is its five fields.
 **Going back to an earlier build is one-way.** A verifier cannot be turned
 back into a token.
 
-- *A build that has rule 9 and not this rule* reads version 2 as
+- *A build that has rule 9 and not this rule* (`v0.0.4` to `v0.0.6`) reads version 2 as
   `Invalid bridge device store`. The bridge does not start, and the file is
   left as it is. Installing the newer build again restores every device.
   Moving the file aside starts with no devices, and each must pair again.
-- *A build from before rule 9* (`v0.0.2` and earlier) does not check the
+- *A build from before rule 9* (`v0.0.3` and earlier) does not check the
   version. It finds no token in any record and answers every device
   `invalid_token`, on which the iOS client deletes its credential: that
   device must pair again even if the newer build is installed again later.
@@ -907,8 +907,9 @@ started one does:
   file again at its next write, and the dropped device must pair again.
 
 These were observed by running the device store of `v0.0.2`, of `main` before
-rule 9 and of the rule 9 build against a migrated file. No test here runs an
-earlier build's code.
+rule 9 (as `v0.0.3` ships it) and of the rule 9 build against a migrated file,
+and again with the `v0.0.6` source against a file this build migrated.
+No test here runs an earlier build's code.
 
 What this rule costs, and what it does not do:
 
