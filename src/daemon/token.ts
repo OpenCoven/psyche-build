@@ -1,16 +1,33 @@
 import { randomBytes } from 'node:crypto';
-import { link, lstat, mkdir, open, readFile, rm } from 'node:fs/promises';
+import { constants as fsConstants } from 'node:fs';
+import { link, lstat, mkdir, open, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { psycheUserConfigDirectory } from '../control/credentialPaths.js';
 
 const TOKEN_DIR = psycheUserConfigDirectory();
 const TOKEN_FILE = path.join(TOKEN_DIR, 'token');
 const MIN_TOKEN_LENGTH = 32;
+/** A token file this daemon writes is 65 bytes. Nothing larger is read. */
+const MAX_TOKEN_FILE_BYTES = 4_096;
 const CREATE_ATTEMPTS = 3;
+/**
+ * Opening a FIFO that has no writer waits for one, forever. Without blocking,
+ * the open returns at once and the type check below refuses it. Regular files
+ * read the same either way.
+ */
+const READ_FLAGS = fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0);
 
 export const DAEMON_TOKEN_INVALID_MESSAGE =
   'Invalid daemon token: the token file is too short to be a token and was left as it is. '
   + 'Restore it, or delete it to create a new token; clients read the token from that file.';
+
+export const DAEMON_TOKEN_TOO_LARGE_MESSAGE =
+  'Invalid daemon token: the token file is larger than a daemon token can be, and was left as it is. '
+  + 'Restore it, or delete it to create a new token; clients read the token from that file.';
+
+export const DAEMON_TOKEN_NOT_A_FILE_MESSAGE =
+  'Could not read the daemon token: the token file is not a regular file, and was left as it is. '
+  + 'Restore the token file, or delete what is there to create a new token.';
 
 export const DAEMON_TOKEN_DANGLING_LINK_MESSAGE =
   'Could not read the daemon token: the token file is a symbolic link that points at nothing, and was left as it is. '
@@ -45,17 +62,47 @@ export async function readOrCreateToken(): Promise<string> {
   throw new Error('Could not create the daemon token (EEXIST)');
 }
 
+/**
+ * A link is followed, as before: a token kept elsewhere and linked here still
+ * works. What the name finally opens must be a regular file, checked on the
+ * open handle so nothing can be swapped in between, and at most one byte past
+ * the limit is read, so a large file is refused without being read through.
+ */
 async function readToken(): Promise<string | null> {
   let contents: string;
   try {
-    contents = await readFile(TOKEN_FILE, 'utf8');
+    contents = await readTokenFile();
   } catch (error) {
+    if (error instanceof TokenFileRefusal) throw error;
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
     throw new Error(`Could not read the daemon token (${errnoName(error)})`);
   }
   const token = contents.trim();
   if (token.length < MIN_TOKEN_LENGTH) throw new Error(DAEMON_TOKEN_INVALID_MESSAGE);
   return token;
+}
+
+class TokenFileRefusal extends Error {}
+
+async function readTokenFile(): Promise<string> {
+  const handle = await open(TOKEN_FILE, READ_FLAGS);
+  try {
+    const entry = await handle.stat();
+    // The message a plain read of a directory has always given.
+    if (entry.isDirectory()) throw Object.assign(new Error('EISDIR'), { code: 'EISDIR' });
+    if (!entry.isFile()) throw new TokenFileRefusal(DAEMON_TOKEN_NOT_A_FILE_MESSAGE);
+    const buffer = Buffer.alloc(MAX_TOKEN_FILE_BYTES + 1);
+    let filled = 0;
+    while (filled < buffer.length) {
+      const { bytesRead } = await handle.read(buffer, filled, buffer.length - filled, filled);
+      if (bytesRead === 0) break;
+      filled += bytesRead;
+    }
+    if (filled > MAX_TOKEN_FILE_BYTES) throw new TokenFileRefusal(DAEMON_TOKEN_TOO_LARGE_MESSAGE);
+    return buffer.subarray(0, filled).toString('utf8');
+  } finally {
+    await handle.close();
+  }
 }
 
 /**
