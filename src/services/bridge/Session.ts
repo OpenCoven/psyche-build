@@ -28,6 +28,12 @@ export class Session {
   clientName: string | null = null;
   protocolVersion: SupportedProtocolVersion | null = null;
   token: string | null = null;
+  /**
+   * The token a `hello` presented, while its lookup is in flight. A revoke
+   * that lands in that time closes the session by this, since `token` is set
+   * only once the lookup has answered.
+   */
+  authenticatingToken: string | null = null;
   /** True once a well-formed `hello` has been accepted; a second is refused. */
   helloReceived = false;
   /**
@@ -78,6 +84,7 @@ export class Session {
   close(reason: string): void {
     this.state = "unauthenticated";
     this.token = null;
+    this.authenticatingToken = null;
     try {
       this.send({ type: "error", payload: { code: "closing", message: reason } });
     } catch {
