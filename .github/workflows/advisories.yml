@@ -1,0 +1,76 @@
+name: Advisories
+
+# Known vulnerabilities in the dependencies already locked. Dependency review
+# (dependency-review.yml) judges what a pull request changes; this catches an
+# advisory published later against a version that is already in a lockfile.
+# It is not a required check: a new advisory must not block unrelated work.
+# Read its result on the weekly run, and on any pull request that changes a
+# lockfile or the advisory configuration.
+
+on:
+  schedule:
+    # Mondays, after the weekly Dependabot updates.
+    - cron: '23 9 * * 1'
+  pull_request:
+    paths:
+      - 'pnpm-lock.yaml'
+      - 'docs/pnpm-lock.yaml'
+      - 'native/desktop/psyche-build-tauri/src-tauri/Cargo.lock'
+      - 'native/desktop/psyche-build-tauri/src-tauri/deny.toml'
+      - '.github/workflows/advisories.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: advisories-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    name: Rust advisories
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout without persisted credentials
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # 1.95.0 action @ 2026-03-27
+        with:
+          toolchain: 1.95.0
+
+      # One exact release, built from its own lockfile. No third-party action
+      # runs with the repository checked out.
+      - name: Install cargo-deny
+        run: cargo install --locked cargo-deny --version 0.22.3
+
+      # The configuration, and the reason for each ignored advisory, is in
+      # deny.toml beside Cargo.toml.
+      - name: Check the desktop crate's locked dependencies
+        run: cargo deny --manifest-path native/desktop/psyche-build-tauri/src-tauri/Cargo.toml --locked check advisories
+
+  npm:
+    name: npm advisories
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout without persisted credentials
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
+      # Reads each lockfile; nothing is installed or run from a package.
+      - name: Check the workspace and docs lockfiles
+        run: |
+          set -euo pipefail
+          pnpm audit --audit-level high
+          pnpm --dir docs audit --audit-level high

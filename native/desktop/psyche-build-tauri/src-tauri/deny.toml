@@ -1,0 +1,27 @@
+# Known-vulnerability check for this crate's locked dependencies, run by
+# .github/workflows/advisories.yml with `cargo deny check advisories`. Only
+# advisories are checked: licenses, bans and sources are not configured here.
+#
+# The graph covers every target, so a Linux- or Windows-only crate is checked
+# even though only macOS builds are published.
+#
+# An ignore must say why the advisory cannot reach a published build. Remove it
+# as soon as the lockfile moves past the advisory. Never add one to make the
+# check pass without that review.
+
+[graph]
+all-features = true
+
+[advisories]
+version = 2
+# A yanked crate is reported, not failed: it is usually fixed by a lockfile
+# update, and the held Tauri crates cannot always take one.
+yanked = "warn"
+# An unmaintained crate fails the check only when this crate depends on it
+# directly. Transitive ones are left to their parents, which this repository
+# does not control.
+unmaintained = "workspace"
+ignore = [
+  { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4.1.3 (through ed25519-dalek, the update-manifest verifier) enables its AVX-512 backend only on a nightly compiler; releases build with the pinned stable toolchain, whose backends are unaffected. The fix needs curve25519-dalek 5.1 or later." },
+  { id = "RUSTSEC-2026-0724", reason = "zbus comes only through tauri-plugin-opener on Linux, and no Linux build is published; the macOS graph has no zbus." },
+]

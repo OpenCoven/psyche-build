@@ -17,6 +17,8 @@ const dependencyReviewWorkflowPath = path.resolve(
   '.github/workflows/dependency-review.yml',
 );
 const dependabotConfigPath = path.resolve('.github/dependabot.yml');
+const advisoriesWorkflowPath = path.resolve('.github/workflows/advisories.yml');
+const denyConfigPath = path.resolve('native/desktop/psyche-build-tauri/src-tauri/deny.toml');
 
 // The desktop crate's direct Windows dependencies that must stay on wry's line.
 const wryMatchedWindowsCrates = ['webview2-com', 'windows'];
@@ -383,6 +385,51 @@ describe('security and supply-chain baseline contract', () => {
     expect(workflow).toContain('persist-credentials: false');
     expect(workflow).toMatch(/timeout-minutes: \d+/);
     expect(workflow).not.toContain('secrets.');
+  });
+
+  it('checks locked dependencies against published advisories every week, read-only', () => {
+    const workflow = readFileSync(advisoriesWorkflowPath, 'utf8');
+
+    // Weekly, on demand, and when a lockfile or the configuration changes.
+    expect(workflow).toMatch(/^  schedule:\n    # [^\n]+\n    - cron: '\d+ \d+ \* \* 1'\n/m);
+    expect(workflow).toMatch(/^  workflow_dispatch:\n/m);
+    for (const lockfile of [
+      'pnpm-lock.yaml',
+      'docs/pnpm-lock.yaml',
+      'native/desktop/psyche-build-tauri/src-tauri/Cargo.lock',
+      'native/desktop/psyche-build-tauri/src-tauri/deny.toml',
+    ]) {
+      expect(workflow).toContain(`      - '${lockfile}'\n`);
+    }
+    expect(workflow).toMatch(/^permissions:\n  contents: read\n\n/m);
+    expect(workflow).not.toMatch(/: write/);
+    expect(workflow).not.toContain('secrets.');
+    const checkouts = workflow.match(/uses: actions\/checkout@/g) ?? [];
+    expect(checkouts).toHaveLength(2);
+    expect(workflow.match(/persist-credentials: false/g) ?? []).toHaveLength(checkouts.length);
+    expect(workflow.match(/timeout-minutes: \d+/g) ?? []).toHaveLength(2);
+
+    // Rust: one exact cargo-deny release from its own lockfile, on the pinned
+    // toolchain, checking advisories only, without updating Cargo.lock.
+    expect(workflow).toContain(`toolchain: ${rustToolchainChannel()}`);
+    expect(workflow).toMatch(/cargo install --locked cargo-deny --version \d+\.\d+\.\d+\n/);
+    expect(workflow).toContain(
+      'cargo deny --manifest-path native/desktop/psyche-build-tauri/src-tauri/Cargo.toml --locked check advisories',
+    );
+    // npm: both lockfiles, failing on high and critical.
+    expect(workflow).toContain('pnpm audit --audit-level high\n');
+    expect(workflow).toContain('pnpm --dir docs audit --audit-level high\n');
+
+    const deny = readFileSync(denyConfigPath, 'utf8');
+    expect(deny).toMatch(/^\[advisories\]\nversion = 2\n/m);
+    expect(deny).not.toMatch(/^\s*db-path\s*=/m);
+    // Every ignored advisory says why it cannot reach a published build.
+    const ignores = [...deny.matchAll(/^\s*\{ id = "([^"]+)", reason = "([^"]*)" \},?$/gm)];
+    const ignoredIds = [...deny.matchAll(/RUSTSEC-\d{4}-\d{4}/g)].map(([id]) => id);
+    expect(ignores.map(([, id]) => id).sort()).toEqual([...new Set(ignoredIds)].sort());
+    for (const [, id, reason] of ignores) {
+      expect(reason.length, `${id} needs a reason`).toBeGreaterThan(40);
+    }
   });
 
   it('schedules grouped weekly Dependabot updates for every lockfile-owning ecosystem', () => {
