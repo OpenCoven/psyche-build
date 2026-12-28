@@ -203,7 +203,7 @@ export async function rotateToken(): Promise<string> {
   if (entry) {
     try {
       // Opened, not read: what it holds does not matter, being able to does.
-      const handle = await open(TOKEN_FILE, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+      const handle = await open(TOKEN_FILE, READ_FLAGS | (constants.O_NOFOLLOW ?? 0));
       await handle.close();
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw rotateFailure(error);
@@ -301,7 +301,16 @@ export class DaemonTokenFile {
       let digest: Buffer | null = null;
       if (before.size <= BigInt(MAX_TOKEN_FILE_BYTES)) {
         const buffer = Buffer.alloc(MAX_TOKEN_FILE_BYTES + 1);
-        const length = readSync(descriptor, buffer, 0, buffer.length, 0);
+        // The whole file, as its handle reported it: one read may return less
+        // on some file systems, and a token cut short would lock every client
+        // out. A change while reading is caught by the identity check below.
+        const size = Number(before.size);
+        let length = 0;
+        while (length < size) {
+          const read = readSync(descriptor, buffer, length, buffer.length - length, length);
+          if (read === 0) break;
+          length += read;
+        }
         const token = length <= MAX_TOKEN_FILE_BYTES ? tokenIn(buffer.subarray(0, length)) : null;
         if (token !== null) digest = tokenDigest(token);
       }

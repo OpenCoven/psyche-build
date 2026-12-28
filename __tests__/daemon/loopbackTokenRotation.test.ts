@@ -676,6 +676,27 @@ describe.skipIf(!posix)('a running loopback daemon and its token file', () => {
     expect(client.binary).toHaveLength(1);
   });
 
+  it('pushes no pane output to the old token once it is rotated, without waiting for the sweep', async () => {
+    const before = await readOrCreateToken();
+    // A sweep that never comes: the push itself must be what is refused, so
+    // that a new token printed into the pane after the rotation (by
+    // `--print-token`, or by reading the file) never reaches the old holder.
+    const { port, tmux } = await listener({ sweepMs: 60 * 60 * 1000 });
+    const client = await hello(port, before);
+    await exchange(client, { type: 'panes.attach', requestId: 'r1', id: PANE });
+    expect(client.frames.at(-1)).toMatchObject({ type: 'panes.attach.result' });
+    tmux.emit('output', PANE, Buffer.from('before rotation'));
+    await waitFor(() => client.binary.length === 1, 'pane output before the rotation');
+
+    const rotated = await rotateToken();
+    tmux.emit('output', PANE, Buffer.from(`token: ${rotated}`));
+
+    expect(await client.closed).toMatchObject({ code: 4401, reason: 'token rotated' });
+    expect(client.frames.at(-1)).toMatchObject({ type: 'error', code: 'token_rotated' });
+    expect(client.binary).toHaveLength(1);
+    expect(Buffer.concat(client.binary).toString('utf8')).not.toContain(rotated);
+  });
+
   it('says once that connections were closed, and once that the file cannot be used', async () => {
     const before = await readOrCreateToken();
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);

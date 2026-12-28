@@ -686,7 +686,9 @@ on #506.
 token under a temporary name, flushes it and renames it over
 `~/.config/psyche/token`. From the rename, a daemon of this build authenticates
 nobody with the old token: there is no period in which both work for a new
-connection. The file's format does not change, so an older build reads a
+connection. This holds on a local file system; a network file system that
+caches file attributes can serve the old file's details, and with them the old
+token, until its cache expires. The file's format does not change, so an older build reads a
 rotated token like any other. `rotateToken` is in `src/daemon/token.ts`.
 
 **The command prints the new token `ROTATE_SETTLE_MS` (6 s) later, not at
@@ -774,7 +776,10 @@ What this rule costs, and what it does not do:
 - The token is not per project and not per client. That would change where
   and how the credential is stored.
 - It is no defence against code running as the same user, which reads the new
-  file as easily as the old one.
+  file as easily as the old one. And it does not undo what the old token's
+  holder already did: a client could type into panes, which is a shell as the
+  user, and leave something running there. Treat a leaked loopback token as a
+  compromised account, not only a credential to replace.
 - The canonical control socket's credentials and the LAN bridge's device
   tokens are not touched by this command.
 - A symbolic link swapped in between the command's check and its rename is

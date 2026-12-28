@@ -686,8 +686,18 @@ export class Connection {
   private ensureOutputHandler(): void {
     if (this.unsubscribeOutput) return;
     const handler = (paneId: string, data: Buffer) => {
+      let tokenChecked = false;
       for (const [streamId, stream] of this.activeStreams) {
-        if (stream.paneId === paneId) this.sendBinary(streamId, data);
+        if (stream.paneId !== paneId) continue;
+        // Checked on every push, not left to the sweep: output written after
+        // a rotation can show the new token (printed, or read from the file),
+        // and the old token's holder must never see it, however late the
+        // sweep runs. One `stat` while the file is unchanged.
+        if (!tokenChecked) {
+          if (!this.enforceToken()) return;
+          tokenChecked = true;
+        }
+        this.sendBinary(streamId, data);
       }
     };
     this.unsubscribeOutput = this.deps.paneOutput.subscribe(handler);
@@ -1028,6 +1038,8 @@ export class Connection {
       case 'panes.capture': {
         try {
           const paneId = await resolveConfiguredPaneId(this.deps.projectRoot, msg.id);
+          // The token may have been replaced while the pane was looked up.
+          if (!this.enforceToken()) return;
           const captured = capturePaneText(paneId, msg.lines, capturePaneSync);
           this.send({ type: 'panes.capture.result', requestId: msg.requestId, ...captured });
         } catch (e) {
@@ -1052,9 +1064,9 @@ export class Connection {
           this.send({ type: 'error', requestId: msg.requestId, code: bridgeErrorCode(e, 'attach_failed'), message: bridgeErrorMessage(e) });
           return;
         }
-        // Revoked while the pane was being looked up: no stream starts, and
-        // nothing is read from the pane for it.
-        if (this.revoked) return;
+        // Revoked, or the token replaced, while the pane was being looked up:
+        // no stream starts, and nothing is read from the pane for it.
+        if (!this.enforceToken()) return;
 
         if (this.activeStreams.size >= MAX_STREAMS_PER_CONNECTION) {
           this.send({
