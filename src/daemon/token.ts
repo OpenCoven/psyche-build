@@ -7,7 +7,10 @@ import { psycheUserConfigDirectory } from '../control/credentialPaths.js';
 const TOKEN_DIR = psycheUserConfigDirectory();
 const TOKEN_FILE = path.join(TOKEN_DIR, 'token');
 const MIN_TOKEN_LENGTH = 32;
-/** A token file this daemon writes is 65 bytes. Nothing larger is read. */
+/**
+ * A token file this daemon writes is 65 bytes. A file over this limit is
+ * refused, after reading at most one byte past it.
+ */
 const MAX_TOKEN_FILE_BYTES = 4_096;
 const CREATE_ATTEMPTS = 3;
 /**
