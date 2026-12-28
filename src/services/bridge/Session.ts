@@ -31,7 +31,7 @@ export class Session {
   /**
    * The token a `hello` presented, while its lookup is in flight. A revoke
    * that lands in that time closes the session by this, since `token` is set
-   * only once the lookup has answered.
+   * only once the lookup has answered. `close` and `reject` clear it too.
    */
   authenticatingToken: string | null = null;
   /** True once a well-formed `hello` has been accepted; a second is refused. */
@@ -104,6 +104,7 @@ export class Session {
     this.rejected = true;
     this.state = "unauthenticated";
     this.token = null;
+    this.authenticatingToken = null;
     this.send({ type: "error", payload: error });
     try {
       this.ctx.socket.close(closeCode, error.message);
