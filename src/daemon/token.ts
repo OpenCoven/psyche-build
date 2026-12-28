@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
-import { constants as fsConstants } from 'node:fs';
-import { link, lstat, mkdir, open, rm } from 'node:fs/promises';
+import { constants as fsConstants, type Stats } from 'node:fs';
+import { link, lstat, mkdir, open, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { psycheUserConfigDirectory } from '../control/credentialPaths.js';
 
@@ -12,10 +12,14 @@ const MAX_TOKEN_FILE_BYTES = 4_096;
 const CREATE_ATTEMPTS = 3;
 /**
  * Opening a FIFO that has no writer waits for one, forever. Without blocking,
- * the open returns at once and the type check below refuses it. Regular files
- * read the same either way.
+ * the open returns at once and the type check on the handle refuses it.
+ * Without `O_NOCTTY`, opening a terminal device could make it the process's
+ * controlling terminal. Regular files read the same with both. Neither flag
+ * exists on Windows, where Node leaves them undefined.
  */
-const READ_FLAGS = fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0);
+const READ_FLAGS = fsConstants.O_RDONLY
+  | (fsConstants.O_NONBLOCK ?? 0)
+  | (fsConstants.O_NOCTTY ?? 0);
 
 export const DAEMON_TOKEN_INVALID_MESSAGE =
   'Invalid daemon token: the token file is too short to be a token and was left as it is. '
@@ -84,13 +88,20 @@ async function readToken(): Promise<string | null> {
 
 class TokenFileRefusal extends Error {}
 
+function refuseUnlessRegular(entry: Stats): void {
+  // The message a plain read of a directory has always given.
+  if (entry.isDirectory()) throw Object.assign(new Error('EISDIR'), { code: 'EISDIR' });
+  if (!entry.isFile()) throw new TokenFileRefusal(DAEMON_TOKEN_NOT_A_FILE_MESSAGE);
+}
+
 async function readTokenFile(): Promise<string> {
+  // Checked before the open as well, so a device is refused without being
+  // opened: opening some devices does something. The check on the handle
+  // below is the one that counts, since the name can change in between.
+  refuseUnlessRegular(await stat(TOKEN_FILE));
   const handle = await open(TOKEN_FILE, READ_FLAGS);
   try {
-    const entry = await handle.stat();
-    // The message a plain read of a directory has always given.
-    if (entry.isDirectory()) throw Object.assign(new Error('EISDIR'), { code: 'EISDIR' });
-    if (!entry.isFile()) throw new TokenFileRefusal(DAEMON_TOKEN_NOT_A_FILE_MESSAGE);
+    refuseUnlessRegular(await handle.stat());
     const buffer = Buffer.alloc(MAX_TOKEN_FILE_BYTES + 1);
     let filled = 0;
     while (filled < buffer.length) {

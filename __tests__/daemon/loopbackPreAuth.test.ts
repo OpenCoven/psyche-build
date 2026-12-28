@@ -3,7 +3,7 @@ import { closeSync, constants as fsConstants, openSync, readFileSync } from 'nod
 import {
   chmod, lstat, mkdir, mkdtemp, readFile, readdir, readlink, rm, stat, symlink, writeFile,
 } from 'node:fs/promises';
-import type { AddressInfo } from 'node:net';
+import { createServer, type AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -177,12 +177,18 @@ describe.skipIf(!posix)('loopback daemon token file', () => {
     const timedOut = new Promise<never>((_resolve, reject) => {
       timer = setTimeout(() => reject(new Error('the token read did not finish within 2 s')), 2_000);
     });
+    let settled = false;
+    const done = work.then(() => { settled = true; }, () => { settled = true; });
     try {
       return await Promise.race([work, timedOut]);
     } finally {
       clearTimeout(timer);
-      release();
-      await work.catch(() => undefined);
+      // The reader may not have reached its open yet when release first
+      // runs, so keep trying for a while rather than once.
+      for (let attempt = 0; attempt < 100 && !settled; attempt += 1) {
+        release();
+        await Promise.race([done, new Promise((resolve) => setTimeout(resolve, 20))]);
+      }
     }
   }
 
@@ -220,6 +226,25 @@ describe.skipIf(!posix)('loopback daemon token file', () => {
     expect((failure as Error).message).toBe(DAEMON_TOKEN_NOT_A_FILE_TEXT);
     expect(await readlink(tokenFile())).toBe('/dev/null');
     expect(await readdir(tokenDirectory())).toEqual(['token']);
+  });
+
+  it.skipIf(!posix)('does not read a socket, and leaves it as it is', async () => {
+    await mkdir(tokenDirectory(), { recursive: true });
+    const server = createServer();
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(tokenFile(), resolve);
+    });
+
+    try {
+      const failure = await withinTwoSeconds((await load()).readOrCreateToken().catch((error: Error) => error));
+
+      expect((failure as Error).message).toBe(DAEMON_TOKEN_NOT_A_FILE_TEXT);
+      expect((await lstat(tokenFile())).isSocket()).toBe(true);
+      expect(await readdir(tokenDirectory())).toEqual(['token']);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 
   it('reads a token file up to 4,096 bytes, and no larger one', async () => {
