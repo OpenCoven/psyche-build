@@ -240,12 +240,21 @@ describe('Tauri session launch', () => {
     );
     async function press(key: string, modifiers: Record<string, unknown>, code?: string) {
       let prevented = false;
-      await routeGlobalShortcut({
+      let stopped = false;
+      const routed = routeGlobalShortcut({
+        stopPropagation: () => { stopped = true; },
         key, code: code ?? `Key${key.toUpperCase()}`, metaKey: false, ctrlKey: false, altKey: false, shiftKey: false,
         target: terminal,
         preventDefault: () => { prevented = true; },
         ...modifiers,
       });
+      // The target receives the key before async focus or shell creation resolves.
+      if (modifiers.ctrlKey) {
+        const owned = /^[t1-9]$/.test(key);
+        expect(stopped).toBe(owned);
+        expect(prevented).toBe(owned);
+      }
+      await routed;
       return prevented;
     }
 
@@ -272,6 +281,9 @@ describe('Tauri session launch', () => {
     // The two Control shortcuts the app owns still work from a terminal.
     expect(await press('t', { ctrlKey: true }, 'KeyT')).toBe(true);
     expect(await press('1', { ctrlKey: true }, 'Digit1')).toBe(true);
+    for (const digit of '23456789') {
+      expect(await press(digit, { ctrlKey: true }, 'Digit' + digit)).toBe(true);
+    }
     // A ⌘ combination there is still the app's.
     expect(await press('b', { metaKey: true }, 'KeyB')).toBe(true);
     expect(calls).toEqual(['new-shell', 'focus:pane-1', 'sidebar']);
