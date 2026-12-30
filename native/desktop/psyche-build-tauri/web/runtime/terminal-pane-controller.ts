@@ -284,15 +284,16 @@ export function fitTerminal(terminal: TerminalAdapter, addon: FitAddonAdapter): 
   // alternate screens have no history. A subsequent grow can then leave
   // fewer lines than rows, stalling the parser and its write callback.
   // Reconcile only that stale capacity at the current grid, before fitting.
+  // Never touch a no-op refit. An internal resize resets scrolling margins.
+  const proposed = addon.proposeDimensions?.();
   const alt = terminal._core?._bufferService?.buffers?.alt;
-  if (alt?.lines && alt.ybase > 0 && alt.lines.maxLength > terminal.rows &&
+  if (proposed && proposed.rows > terminal.rows && alt?.lines && alt.ybase > 0 && alt.lines.maxLength > terminal.rows &&
       alt.lines.length === terminal.rows + alt.ybase && typeof alt.resize === 'function') {
     alt.resize(terminal.cols, terminal.rows);
   }
   const root = terminal.element;
   const screen = root?.querySelector('.xterm-screen');
   const scrollbar = root?.querySelector('.scrollbar.vertical');
-  const proposed = addon.proposeDimensions?.();
   if (!root || !screen || !scrollbar || !terminal.resize || !proposed) return addon.fit();
   const style = root.ownerDocument.defaultView?.getComputedStyle(root);
   if (!style) return addon.fit();

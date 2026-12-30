@@ -1105,6 +1105,7 @@ describe('vendored xterm alternate screen resize', () => {
     const term = new Terminal({ allowProposedApi: true, cols: 80, rows: 24 });
     const write = (text: string) => new Promise<void>(resolve => term.write(text, resolve));
     const fit = (width: number, height: number) => fitTerminal(term, {
+      proposeDimensions: () => ({ cols: width, rows: height }),
       fit: () => term.resize(width, height), dispose() {},
     });
     try {
@@ -1129,4 +1130,25 @@ describe('vendored xterm alternate screen resize', () => {
       term.dispose();
     }
   });
+});
+
+it('keeps alternate scrolling margins and offset intact on a no-op fit', async () => {
+  const { createRequire } = await import('node:module');
+  const { fitTerminal } = await import('../native/desktop/psyche-build-tauri/web/runtime/terminal-pane-controller');
+  const { Terminal } = createRequire(import.meta.url)(resolve('native/desktop/psyche-build-tauri/web/xterm.js'));
+  const term = new Terminal({ allowProposedApi: true, cols: 57, rows: 30 });
+  try {
+    term.resize(44, 22);
+    await new Promise<void>(resolve => term.write('\x1b[?1049h' + '\r\n'.repeat(32) + '\x1b[4;15r', resolve));
+    const alt = term._core._bufferService.buffers.alt;
+    const before = [alt.scrollTop, alt.scrollBottom, alt.ybase];
+    expect(before).toEqual([3, 14, 8]);
+    fitTerminal(term, {
+      proposeDimensions: () => ({ cols: 44, rows: 22 }),
+      fit: () => term.resize(44, 22), dispose() {},
+    });
+    expect([alt.scrollTop, alt.scrollBottom, alt.ybase]).toEqual(before);
+  } finally {
+    term.dispose();
+  }
 });
