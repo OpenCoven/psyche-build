@@ -313,10 +313,12 @@ export class BridgeDaemon {
     const ok = await this.tokens.revoke(token);
     if (!ok) return false;
     this.mobileGateway?.forgetDevice(deviceScopeForToken(token));
-    // Close any live session that authenticated with this token
+    // Close any live session that authenticated with this token, and any
+    // whose hello presented it and is still waiting on the lookup: that
+    // lookup may have read the list from before this revoke (#719).
     if (this.listener) {
       for (const s of this.listener.activeSessions) {
-        if (s.token === token) s.close("revoked by host");
+        if (s.token === token || s.authenticatingToken === token) s.close("revoked by host");
       }
     }
     return true;
@@ -454,18 +456,35 @@ export class BridgeDaemon {
           this.sendWelcome(s, PROTOCOL_VERSION);
         }
         if (m.payload.token) {
-          const rec = await this.tokens.validate(m.payload.token);
-          // The connection can be refused by the authentication deadline, or
-          // simply drop, while the lookup is in flight. It stays as it is:
-          // marking it authenticated now would exempt a closing socket from
-          // the limits that apply to it.
-          if (s.rejected || !s.isOpen()) return;
+          // The lookup can read the device list from before a revoke wrote
+          // it. Recorded first, so that revoke can close this session while
+          // the lookup is still in flight (#719).
+          s.authenticatingToken = m.payload.token;
+          let rec: DeviceRecord | null;
+          try {
+            rec = await this.tokens.validate(m.payload.token);
+          } catch (error) {
+            s.authenticatingToken = null;
+            throw error;
+          }
+          // The connection can be refused by the authentication deadline, be
+          // closed by a revoke, or simply drop, while the lookup is in
+          // flight. It stays as it is: marking it authenticated now would
+          // exempt a closing socket from the limits that apply to it.
+          if (s.rejected || !s.isOpen()) {
+            s.authenticatingToken = null;
+            return;
+          }
           if (rec) {
             s.state = "authenticated";
-            // The stored token, which is what revocation compares with.
+            // The stored token, which is what revocation compares with. Set
+            // before the in-flight mark is cleared, so a revoke always finds
+            // the session by one or the other.
             s.token = rec.token;
+            s.authenticatingToken = null;
             await this.tokens.touch(m.payload.token);
           } else {
+            s.authenticatingToken = null;
             s.send({ type: "error", payload: { code: "invalid_token", message: "token not recognized" } });
             // session stays unauthenticated; caller may then run :pair on the Mac and retry
           }
