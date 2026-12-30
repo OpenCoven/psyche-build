@@ -312,8 +312,9 @@ export function createTerminalPaneController(
   let lastHiddenDrainAt = isEffectivelyVisible(visibility)
     ? Number.NEGATIVE_INFINITY
     : (options.now ?? Date.now)();
-  let lastSentDimensions: { cols: number; rows: number } | null = null;
-  let pendingDimensions: { cols: number; rows: number } | null = null;
+  type Grid = { cols: number; rows: number; generation: number | null };
+  let lastSentDimensions: Grid | null = null;
+  let pendingDimensions: Grid | null = null;
   let resizeFlight: Promise<void> | null = null;
   const ptyWrites: QueuedWrite[] = [];
   let syntheticWrite: QueuedWrite | null = null;
@@ -517,13 +518,19 @@ export function createTerminalPaneController(
     if (disposed || resizeFlight || !pendingDimensions) return;
     const dimensions = pendingDimensions;
     pendingDimensions = null;
+    const nativeGeneration = ptyClient.currentPtyGeneration?.() ?? null;
+    if (nativeGeneration !== dimensions.generation || !canFit()) {
+      fitPending = true;
+      if (canFit()) scheduleVisibleDelivery();
+      return;
+    }
     if (
-      lastSentDimensions?.cols === dimensions.cols &&
+      lastSentDimensions?.generation === nativeGeneration &&
+      lastSentDimensions.cols === dimensions.cols &&
       lastSentDimensions.rows === dimensions.rows
     ) {
       return;
     }
-    const nativeGeneration = ptyClient.currentPtyGeneration?.() ?? null;
     const resizeArgs: Record<string, unknown> = {
       threadId: options.threadId,
       thread_id: options.threadId,
@@ -554,14 +561,14 @@ export function createTerminalPaneController(
       // Cleared only once a fit has actually landed: a throw here used to leave
       // the pane permanently unfitted at whatever size it happened to hold.
       fitPending = false;
-      const dimensions = { cols: terminal.cols, rows: terminal.rows };
-      if (
-        lastSentDimensions?.cols !== dimensions.cols ||
-        lastSentDimensions.rows !== dimensions.rows
-      ) {
-        pendingDimensions = dimensions;
-        sendPendingResize();
-      }
+      // An in-flight resize may supersede the last acknowledgment. Always
+      // replace the queued grid, even when the user returned to that old size.
+      pendingDimensions = {
+        cols: terminal.cols,
+        rows: terminal.rows,
+        generation: ptyClient.currentPtyGeneration?.() ?? null,
+      };
+      sendPendingResize();
     } catch (error) {
       reportError(error, 'fit');
     }

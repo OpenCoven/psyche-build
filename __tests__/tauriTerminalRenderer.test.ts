@@ -409,6 +409,28 @@ describe('TerminalPaneController lifecycle', () => {
     expect(harness.terminals[0].writes).toHaveLength(1);
   });
 
+  it('settles back to the acknowledged grid while a different resize is in flight', async () => {
+    const { controller, frames, fits, invoke } = createHarness('resize-return');
+    function fit(cols: number) {
+      fits[0].nextSize = { cols, rows: 30 };
+      controller.scheduleFit();
+      frames.flush();
+    }
+    fit(90);
+    await flushPromises();
+    let finish!: () => void;
+    invoke.mockImplementationOnce(() => new Promise<undefined>(resolve => {
+      finish = () => resolve(undefined);
+    }));
+    fit(120);
+    fit(105);
+    fit(90);
+    finish();
+    await flushPromises();
+    expect(invoke.mock.calls.filter(([cmd]) => cmd === 'pty_resize').map(([, args]) => args.cols))
+      .toEqual([90, 120, 90]);
+  });
+
   it('fits and resizes only while visible, connected, and measurably sized', async () => {
     const harness = createHarness('fit-guards');
     harness.element.clientWidth = 0;
