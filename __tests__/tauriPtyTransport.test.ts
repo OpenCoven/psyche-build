@@ -268,7 +268,11 @@ describe('Tauri PTY command threading contract', () => {
 
     expect(openPty).toBeGreaterThan(-1);
     expect(spawnCommand).toBeGreaterThan(openPty);
-    expect(blocking).toContain('register_pty_client(app, thread_id, pending_start, pair, child, stock_pty_writer)');
+    expect(blocking.replace(/\s+/g, '')).toContain(
+      'register_pty_client(app,thread_id,pending_start,pair,child,stock_pty_writer,workspace,)'
+    );
+    expect(register).toContain('attachment_workspace: Option<terminal_files::Workspace>');
+    expect(register.slice(installCall, dataThread)).toContain('attachment_workspace,');
     expect(register).toMatch(/fn register_pty_client\([\s\S]*take_writer: PtyWriterFactory,[\s\S]*\) -> Result/);
     expect(spawnGuard).toBeGreaterThan(-1);
     expect(prepareReader).toBeGreaterThan(spawnGuard);
@@ -280,7 +284,7 @@ describe('Tauri PTY command threading contract', () => {
     // it writes through a plain descriptor, not portable-pty's EOF-on-drop
     // writer.
     const attach = rustFunctionSource(source, 'pty_attach_blocking');
-    expect(attach).toMatch(/register_pty_client\([\s\S]*attach_client_writer,\s*\)/);
+    expect(attach).toMatch(/register_pty_client\([\s\S]*attach_client_writer,\s*workspace,\s*\)/);
     expect(attach).not.toContain('take_writer');
     expect(attach).not.toContain('stock_pty_writer');
     expect(register).toMatch(
