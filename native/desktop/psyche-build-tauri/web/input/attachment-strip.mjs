@@ -8,7 +8,12 @@ function button(label, action) {
   const node = document.createElement('button');
   node.type = 'button';
   node.textContent = label;
-  node.addEventListener('click', action);
+  node.addEventListener('click', () => {
+    // WebKit can leave focus on the body after a pointer click. Anchor it
+    // inside this strip before show() replaces the explicit navigation target.
+    if (node.isConnected && document.activeElement === document.body) node.focus({ preventScroll: true });
+    return action();
+  });
   return node;
 }
 

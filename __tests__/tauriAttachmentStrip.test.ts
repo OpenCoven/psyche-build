@@ -163,3 +163,18 @@ it('does not offer cancellation once a write has started', async () => {
   expect(cancelVisible).toBe(false);
   expect(f.notice).toHaveBeenCalledWith(expect.stringContaining('uncertain'));
 });
+
+it('restores keyboard reachability when WebKit routes a control click through the body', () => {
+  const f = fixture();
+  const body = new ElementStub();
+  let active = body;
+  vi.stubGlobal('document', { createElement: () => new ElementStub(), body,
+    get activeElement() { return active; } });
+  Object.assign(f.row, { contains: (node: ElementStub) => f.row.children.includes(node) });
+  f.trigger.click();
+  const control = f.row.children.find(item => item.textContent === 'Codex')!;
+  const focus = vi.fn(() => { active = control; });
+  Object.assign(control, { focus, isConnected: true });
+  control.click();
+  expect(focus).toHaveBeenCalledTimes(1);
+});
