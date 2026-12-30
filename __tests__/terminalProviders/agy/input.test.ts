@@ -47,6 +47,14 @@ describe('Antigravity CLI manual shell input v1', () => {
     expect(planInput({ ...reference, items: [file, image] })).toEqual(unavailable);
   });
 
+  it('uses the shared opaque id and batch limits without truncation', () => {
+    const items = Array.from({ length: 16 }, (_, i) => ({ ...file, id: String(i).padStart(64, '_') }));
+    expect(planInput({ ...reference, items })).toEqual({
+      status: 'planned', effect: 'reference', ids: items.map(item => item.id),
+    });
+    expect(planInput({ ...reference, items: [...items, file] })).toEqual({ status: 'invalid', code: 'shape' });
+  });
+
   it.each([
     [null, 'shape'], [{ ...paste, version: 2 }, 'version'],
     [{ ...paste, source: 'unknown' }, 'shape'], [{ ...paste, intent: 'send' }, 'shape'],
@@ -58,7 +66,7 @@ describe('Antigravity CLI manual shell input v1', () => {
     [{ ...paste, items: [] }, 'empty'], [{ ...paste, items: [null] }, 'shape'],
     [{ ...paste, items: [file] }, 'kind'], [{ ...paste, items: [image, image] }, 'duplicate'],
     [{ ...reference, items: [{ ...file, kind: 'directory' }] }, 'kind'],
-    ...['', ' ', 'f\r', 'a\u009b', '/x.png'].map(id => [{ ...reference, items: [{ ...file, id }] }, 'shape']),
+    ...['', ' ', 'f\r', 'a\u009b', '/x.png', 'x.png', '雪', 'a'.repeat(65), 'a\u202e'].map(id => [{ ...reference, items: [{ ...file, id }] }, 'shape']),
   ])('rejects invalid request %# atomically', (request, code) => {
     expect(planInput(request)).toEqual({ status: 'invalid', code });
   });
