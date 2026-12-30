@@ -1,0 +1,107 @@
+# Known-vulnerability check for this crate's locked dependencies, run by
+# .github/workflows/advisories.yml with `cargo deny check advisories`. Only
+# advisories are checked: licenses, bans and sources are not configured here.
+#
+# The graph covers every target, so a Linux- or Windows-only crate is checked
+# even though only macOS builds are published.
+#
+# Every advisory fails the check, wherever the crate sits in the graph: a
+# vulnerability, an unsound or unmaintained crate, or a yanked version. The
+# crates under vendor/ are not workspace members, so a narrower scope would
+# drop their dependencies without a word.
+#
+# An ignore must say why the advisory is acceptable here, list in `allow` the
+# crates allowed to bring it in, and carry an `expiry`, after which the check
+# fails until someone looks again. A new path to the crate fails the check, and
+# so does an ignore that no longer matches anything: remove it as soon as the
+# lockfile moves past the advisory. Never add one to make the check pass
+# without that review.
+
+[graph]
+all-features = true
+
+[advisories]
+version = 2
+yanked = "deny"
+unmaintained = "all"
+unsound = "all"
+unused-ignored-advisory = "deny"
+
+# A yanked version. An entry here names a crate, not an advisory, and has no
+# expiry or allow list.
+
+[[advisories.ignore]]
+crate = "field-offset@0.3.6"
+reason = "Yanked; Linux only, through gtk 0.18, which the held Tauri line pins. Its only unyanked successor, 0.3.8, was a day old when this was written: move to it, then remove this entry."
+
+# Vulnerabilities.
+
+[[advisories.ignore]]
+id = "RUSTSEC-2026-0620"
+reason = "curve25519-dalek 4.1.3 (through ed25519-dalek, the update-manifest verifier) enables its AVX-512 backend only on a nightly compiler; releases build with the pinned stable toolchain, whose backends are unaffected. curve25519-dalek 4.1.4 backports the fix. Moving the verifier's curve library to it is a change of its own, with its own review: #734."
+allow = ["ed25519-dalek"]
+expiry = "2027-01-31"
+
+# Unsound.
+
+[[advisories.ignore]]
+id = "RUSTSEC-2024-0429"
+reason = "glib 0.18 is part of the GTK stack Tauri uses on Linux only; the macOS graph has no glib. The held Tauri line pins gtk-rs 0.18, and the fix is glib 0.20."
+allow = ["atk", "cairo-rs", "gdk", "gdk-pixbuf", "gdkx11", "gio", "gtk", "javascriptcore-rs", "pango", "soup3", "webkit2gtk"]
+expiry = "2027-06-30"
+
+[[advisories.ignore]]
+id = "RUSTSEC-2026-0097"
+reason = "rand 0.7.3 runs only in the build script of selectors 0.24 (through phf_codegen and phf_generator), at compile time; it is not in the app's runtime graph on any target."
+allow = ["phf_generator"]
+expiry = "2027-06-30"
+
+[[advisories.ignore]]
+id = "RUSTSEC-2026-0717"
+reason = "The null dereference is in tao's X11 path, on Linux and the BSDs only; the published macOS build never reaches it. The fix, tao 0.37.2, needs a newer Tauri than the held line."
+allow = ["tauri-runtime-wry"]
+expiry = "2027-06-30"
+
+# Unmaintained, with no fixed release.
+
+[[advisories.ignore]]
+id = "RUSTSEC-2017-0008"
+reason = "serial is used only by the serial-port module of the vendored portable-pty; the app never opens a serial port, so that code does not run."
+allow = ["portable-pty"]
+expiry = "2027-06-30"
+
+[[advisories.ignore]]
+id = "RUSTSEC-2024-0370"
+reason = "proc-macro-error is a compile-time macro helper for the Linux-only GTK bindings (glib-macros, gtk3-macros) that the held Tauri line pins."
+allow = ["glib-macros", "gtk3-macros"]
+expiry = "2027-06-30"
+
+[[advisories.ignore]]
+id = "RUSTSEC-2025-0057"
+reason = "fxhash, a hash function with no known flaw, comes through selectors 0.24 in the HTML parser Tauri uses (tauri-utils, kuchikiki); this repository does not control it."
+allow = ["selectors"]
+expiry = "2027-06-30"
+
+[[advisories.ignore]]
+id = "RUSTSEC-2026-0370"
+reason = "zvariant is part of zbus, which comes only through tauri-plugin-opener on Linux; the macOS graph has none of it. It goes when zbus moves to a release without it."
+allow = ["zbus", "zbus_macros", "zbus_names"]
+expiry = "2027-06-30"
+
+[[advisories.ignore]]
+id = "RUSTSEC-2026-0371"
+reason = "zbus_names is part of zbus, which comes only through tauri-plugin-opener on Linux; the macOS graph has none of it. It goes when zbus moves to a release without it."
+allow = ["zbus", "zbus_macros"]
+expiry = "2027-06-30"
+
+[[advisories.ignore]]
+id = "RUSTSEC-2026-0372"
+reason = "zvariant_derive is part of zbus, which comes only through tauri-plugin-opener on Linux; the macOS graph has none of it. It goes when zbus moves to a release without it."
+allow = ["zvariant"]
+expiry = "2027-06-30"
+
+[[advisories.ignore]]
+id = "RUSTSEC-2026-0441"
+reason = "pin-utils, a small pinning macro with no known flaw, comes through nix 0.25 in the vendored portable-pty."
+allow = ["nix"]
+expiry = "2027-06-30"
