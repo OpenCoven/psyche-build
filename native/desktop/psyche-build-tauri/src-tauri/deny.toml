@@ -38,9 +38,9 @@ reason = "Yanked; Linux only, through gtk 0.18, which the held Tauri line pins. 
 
 [[advisories.ignore]]
 id = "RUSTSEC-2026-0620"
-reason = "curve25519-dalek 4.1.3 (through ed25519-dalek, the update-manifest verifier) enables its AVX-512 backend only on a nightly compiler; releases build with the pinned stable toolchain, whose backends are unaffected. curve25519-dalek 4.1.4 backports the fix: moving the verifier to it is a change of its own, with its own review."
+reason = "curve25519-dalek 4.1.3 (through ed25519-dalek, the update-manifest verifier) enables its AVX-512 backend only on a nightly compiler; releases build with the pinned stable toolchain, whose backends are unaffected. curve25519-dalek 4.1.4 backports the fix. Moving the verifier's curve library to it is a change of its own, with its own review: #734."
 allow = ["ed25519-dalek"]
-expiry = "2027-06-30"
+expiry = "2027-01-31"
 
 # Unsound.
 
