@@ -657,6 +657,64 @@ describe("the bridge and its device file", () => {
     expect(await authenticates(port, verifierOf(OLD_TOKENS[0]))).toBe(false);
   });
 
+  it("ends a hello still being checked when an earlier build's device is revoked, and holds no token meanwhile", async () => {
+    // #719's order, over the production store and a migrated file: the lookup
+    // has read the list, the revoke returns, then the lookup finishes.
+    await writeLegacyFile();
+    const { daemon } = newDaemon();
+    const { port } = await daemon.start();
+    let markRead!: () => void;
+    const lookupRead = new Promise<void>((resolve) => { markRead = resolve; });
+    let release!: () => void;
+    const lookupMayFinish = new Promise<void>((resolve) => { release = resolve; });
+    const validate = TokenStore.prototype.validate;
+    vi.spyOn(TokenStore.prototype, "validate").mockImplementation(async function (this: TokenStore, token: string) {
+      const record = await validate.call(this, token);
+      markRead();
+      await lookupMayFinish;
+      return record;
+    });
+
+    try {
+      const client = await connect(port);
+      client.send(hello(OLD_TOKENS[0]));
+      await lookupRead;
+
+      const sessions = [...(daemon as any).listener.activeSessions];
+      expect(sessions).toHaveLength(1);
+      expect(sessions[0].authenticatingVerifier).toBe(verifierOf(OLD_TOKENS[0]));
+      expect(stringsHeldBy(sessions[0])).not.toContain(OLD_TOKENS[0]);
+
+      const listed = (await daemon.listDevices()).find((device: any) => device.clientId === "ios-0");
+      expect(await daemon.revokeDevice(listed!.verifier)).toBe(true);
+      release();
+      client.send({ type: "listPanes", payload: {} });
+      await client.until(() => client.isClosed(), "the revoked session to close");
+
+      expect(client.errors()).toContainEqual({ code: "closing", message: "revoked by host" });
+      expect(client.messages.some((m) => m.type === "paneList")).toBe(false);
+    } finally {
+      release();
+    }
+    expect(await authenticates(port, OLD_TOKENS[0])).toBe(false);
+    expect(await authenticates(port, OLD_TOKENS[1])).toBe(true);
+  });
+
+  it("clears the in-flight mark when a hello's token is not recognized", async () => {
+    const { daemon } = newDaemon();
+    const { port } = await daemon.start();
+    const client = await connect(port);
+
+    client.send(hello("not-a-paired-token"));
+    await client.settle();
+
+    expect(client.errors().map((error) => error.code)).toEqual(["invalid_token"]);
+    const sessions = [...(daemon as any).listener.activeSessions];
+    expect(sessions).toHaveLength(1);
+    expect(sessions[0].authenticatingVerifier).toBeNull();
+    expect(sessions[0].verifier).toBeNull();
+  });
+
   it("records when a device was last seen under its verifier, and migrates a record an earlier build added since", async () => {
     await writeLegacyFile([OLD_TOKENS[0]]);
     const { daemon } = newDaemon();
