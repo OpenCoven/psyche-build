@@ -290,6 +290,8 @@ function resolveNativeHealthStatus(health, sampledAt) {
   const { degradedCount, disconnectedCount } = nativeFailureWindows(health, sampledAt);
   const ageMs = staleAgeMs(health, sampledAt);
 
+  // Time intentionally spent without polling is not evidence of a bridge failure.
+  if (health.samplingPhase && ageMs >= FAILURE_DEGRADED_WINDOW_MS) return health.samplingPhase;
   if (ageMs != null && ageMs >= FAILURE_DISCONNECTED_WINDOW_MS) return 'disconnected';
   if (disconnectedCount >= FAILURE_DISCONNECTED_COUNT) return 'disconnected';
   if (ageMs != null && ageMs >= FAILURE_DEGRADED_WINDOW_MS) return 'degraded';
@@ -660,7 +662,11 @@ function compactConnection(nativeHealth, covenHealth) {
   let state = 'connected';
   let valueText = 'Connected';
 
-  if (nativeHealth.status === 'disconnected') {
+  if (['paused', 'refreshing'].includes(nativeHealth.status) &&
+      !['incompatible', 'error'].includes(covenHealth.phase)) {
+    state = 'connecting';
+    valueText = nativeHealth.status === 'paused' ? 'Paused' : 'Refreshing';
+  } else if (nativeHealth.status === 'disconnected') {
     state = 'disconnected';
     valueText = 'Disconnected';
   } else if (nativeHealth.status === 'starting') {
@@ -1254,7 +1260,7 @@ function serviceRow(doc, service) {
     appendTextCell(doc, 'status-row-runtime', service.latencyMs != null ? `${Math.round(service.latencyMs)} ms` : ''),
   );
 
-  const showStaleAge = service.status === 'degraded' || service.status === 'disconnected';
+  const showStaleAge = ['degraded', 'disconnected', 'paused', 'refreshing'].includes(service.status);
   const note = [
     `Reconnects ${service.reconnects}`,
     showStaleAge
@@ -1919,6 +1925,7 @@ export function createStatusController(options = {}) {
     const recovered = previousStatus === 'degraded' || previousStatus === 'disconnected';
     nativeHealth = {
       status: 'ready',
+      samplingPhase: documentHidden(doc) ? 'paused' : null,
       reconnects: nativeHealth.reconnects + (recovered ? 1 : 0),
       latencyMs,
       lastSuccessAt: snapshot?.sampledAtMs ?? sampledAt,
@@ -1934,7 +1941,8 @@ export function createStatusController(options = {}) {
 
     nativeHealth = {
       ...nativeHealth,
-      status: resolveNativeHealthStatus({ ...nativeHealth, failureAt: recent }, sampledAt),
+      samplingPhase: null,
+      status: resolveNativeHealthStatus({ ...nativeHealth, samplingPhase: null, failureAt: recent }, sampledAt),
       latencyMs,
       error: formatError(error),
       failureAt: recent,
@@ -2261,6 +2269,9 @@ export function createStatusController(options = {}) {
 
   function handleVisibilityChange() {
     if (documentHidden(doc)) {
+      if (nativeHealth.samplingPhase || (!nativeHealth.error && resolveNativeHealthStatus(nativeHealth, now()) === 'ready')) {
+        nativeHealth.samplingPhase = 'paused';
+      }
       if (timerId != null) {
         clearTimer(timerId);
         timerId = null;
@@ -2269,6 +2280,10 @@ export function createStatusController(options = {}) {
       return;
     }
 
+    if (nativeHealth.samplingPhase) {
+      nativeHealth.samplingPhase = 'refreshing';
+      if (lastSampleContext) renderView();
+    }
     noteActivity();
     ensureFrameLoop();
     refresh();

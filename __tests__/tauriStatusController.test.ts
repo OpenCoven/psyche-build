@@ -2282,3 +2282,55 @@ it('uses singular rate units and a count for the error peak', () => {
   expect(classTexts(elements.detailBody, 'status-cell-value')).toEqual(['1 line/s', '1 byte/s', '1 op/s', '1']);
   expect(classTexts(elements.detailBody, 'status-cell-meta')).toContain('Peak 1 / sample');
 });
+
+it('distinguishes a deliberate sampling pause from a bridge outage and reconnect', async () => {
+  const restored = createDeferred<unknown>();
+  let calls = 0;
+  const { controller, doc, clock, elements } = createHarness({
+    fetchMetrics: async () => ++calls === 1 ? buildNativeSnapshot() : restored.promise,
+  });
+  controller.start();
+  await flushMicrotasks();
+  await clock.advance(0);
+  expect(controller.render()?.labels.connection).toBe('Connected');
+  controller.toggleMetric('connection');
+  doc.hidden = true;
+  doc.visibilityState = 'hidden';
+  doc.dispatch('visibilitychange');
+  await clock.advance(35_000);
+  expect(calls).toBe(1);
+  expect(controller.render()?.labels.connection).toBe('Paused');
+  expect(controller.render()?.labels.performance).toBe('Stale');
+  doc.hidden = false;
+  doc.visibilityState = 'visible';
+  doc.dispatch('visibilitychange');
+  await flushMicrotasks();
+  expect(controller.render()?.labels.connection).toBe('Refreshing');
+  restored.resolve(buildNativeSnapshot({ sampledAtMs: 1_700_000_035_000 }));
+  await clock.advance(0);
+  await flushMicrotasks();
+  expect(controller.render()?.labels.connection).toBe('Connected');
+  expect(classTexts(elements.detailBody, 'status-row-meta')[0]).toContain('Reconnects 0');
+  controller.stop();
+});
+
+it('reports an actual timeout when polling resumes after being hidden', async () => {
+  let calls = 0;
+  const { controller, doc, clock } = createHarness({
+    fetchMetrics: async () => ++calls === 1 ? buildNativeSnapshot() : new Promise<never>(() => {}),
+    nativePollTimeoutMs: 1_000,
+  });
+  controller.start();
+  await flushMicrotasks();
+  await clock.advance(0);
+  doc.hidden = true;
+  doc.dispatch('visibilitychange');
+  await clock.advance(35_000);
+  doc.hidden = false;
+  doc.dispatch('visibilitychange');
+  await flushMicrotasks();
+  expect(controller.render()?.labels.connection).toBe('Refreshing');
+  await clock.advance(1_000);
+  expect(controller.render()?.labels.connection).toBe('Disconnected');
+  controller.stop();
+});
