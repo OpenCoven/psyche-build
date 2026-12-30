@@ -223,7 +223,9 @@ function formatPercent(value) {
 }
 
 function formatRate(value, suffix) {
-  return Number.isFinite(value) ? `${Math.round(value)} ${suffix}` : '--';
+  if (!Number.isFinite(value)) return '--';
+  const count = Math.round(value);
+  return `${count} ${count === 1 ? suffix.replace('s/s', '/s') : suffix}`;
 }
 
 function formatRuntime(milliseconds) {
@@ -721,7 +723,7 @@ function menuActivity(activity) {
   if (activity?.workspace?.linesPerSecond == null) return '--';
   const operations = activity?.focused ? 0 : finiteNumber(activity?.workspace?.operationsPerSecond) ?? 0;
   if (lines <= 0 && operations <= 0) return 'idle';
-  if (lines > 0) return `${Math.round(lines)} lines/s`;
+  if (lines > 0) return formatRate(lines, 'lines/s');
   const roundedOperations = Math.round(operations);
   return `${roundedOperations} ${roundedOperations === 1 ? 'op/s' : 'ops/s'}`;
 }
@@ -1197,15 +1199,15 @@ function renderActivity(body, doc, activity, trends, spikes, agentToolCalls) {
     activityCell(
       doc,
       'Ops',
-      formatRate(activity.workspace.operationsPerSecond, 'Ops/s'),
-      `Peak ${formatRate(peakValue(trends.operationsPerSecond, activity.workspace.operationsPerSecond), 'Ops/s')}`,
+      formatRate(activity.workspace.operationsPerSecond, 'ops/s'),
+      `Peak ${formatRate(peakValue(trends.operationsPerSecond, activity.workspace.operationsPerSecond), 'ops/s')}`,
       trends.operationsPerSecond.values,
     ),
     activityCell(
       doc,
       'Errors',
       activity.workspace.errors == null ? '--' : String(Math.round(activity.workspace.errors)),
-      activity.workspace.errors == null ? 'Pending' : `Peak ${Math.round(peakValue(trends.errors, activity.workspace.errors) ?? 0)} failures / sample`,
+      activity.workspace.errors == null ? 'Pending' : `Peak ${Math.round(peakValue(trends.errors, activity.workspace.errors))} / sample`,
       trends.errors.values,
     ),
   );

@@ -1980,7 +1980,7 @@ describe('tauri status controller', () => {
     const errorsCell = findCellByLabel(elements.detailBody, 'status-activity-cell', 'Errors');
     const diagnostics = controller.render()?.diagnostics;
 
-    expect(errorsCell?.querySelector('.status-cell-meta')?.textContent).toBe('Peak 4 failures / sample');
+    expect(errorsCell?.querySelector('.status-cell-meta')?.textContent).toBe('Peak 4 / sample');
     expect(sparklineData(errorsCell)).not.toBe(sparklineData(linesCell));
     expect(diagnostics?.peaks).toMatchObject({ errors: 4 });
     expect(diagnostics?.trends?.errors).toEqual([0, 4, 1]);
@@ -2258,7 +2258,7 @@ it('copies only scoped readings with global qualifiers and never reuses a failed
   elements.copy.dispatch('click');
   await flushMicrotasks();
   expect(copied).toContain('Scope: focused');
-  expect(copied).toContain('Output: 1 lines/s');
+  expect(copied).toContain('Output: 1 line/s');
   expect(copied).toContain('Output bytes: 2 B/s');
   expect(copied).toContain('App operations: 1/s');
   expect(copied).not.toContain('Private fixture');
@@ -2270,4 +2270,15 @@ it('copies only scoped readings with global qualifiers and never reuses a failed
   expect(copied).not.toContain('Private fixture');
   expect(copied).not.toContain('256 MB');
   controller.stop();
+});
+
+it('uses singular rate units and a count for the error peak', () => {
+  const { controller, elements } = createHarness({ hidden: true });
+  controller.render(buildSample({ activity: {
+    workspace: { bytesPerSecond: 1, linesPerSecond: 1, operationsPerSecond: 1, errors: 1 },
+    threads: [],
+  } }));
+  controller.toggleMetric('activity');
+  expect(classTexts(elements.detailBody, 'status-cell-value')).toEqual(['1 line/s', '1 byte/s', '1 op/s', '1']);
+  expect(classTexts(elements.detailBody, 'status-cell-meta')).toContain('Peak 1 / sample');
 });

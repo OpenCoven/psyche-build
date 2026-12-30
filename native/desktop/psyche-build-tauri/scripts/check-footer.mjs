@@ -24,17 +24,36 @@ try {
     return route.fulfill({ path: file });
   });
   await page.addInitScript(() => {
+    window.fixtureWrites = 0;
     window.__TAURI__ = {
       event: { listen: async () => () => {} },
       core: {
-        async invoke(command) {
+        async invoke(command, args) {
+          if (command === 'pty_write') window.fixtureWrites++;
+          if (command === 'workspace_load' && sessionStorage.getItem('restore')) {
+            return {
+              version: 3,
+              activeProjectId: 'fixture',
+              activeThreadId: 'a',
+              projects: [{ id: 'fixture', root: '/fixture' }],
+              sessions: ['a', 'b'].map(id => ({
+                id, projectId: 'fixture', worktreePath: '/fixture',
+                name: id === 'a' ? 'Build shell' : 'Test shell', kind: 'shell', launchKind: 'shell',
+              })),
+            };
+          }
+          if (command === 'canonical_project_path') return args.root;
+          if (command === 'pty_attach') return { generation: 1 };
+          if (command === 'native_session_capture' || command === 'native_session_activity') return [];
           if (command === 'app_environment') return { main_document: 1, acceptance_profile: true };
-          if (command === 'native_session_list') return [];
+          if (command === 'native_session_list') return sessionStorage.getItem('restore') ? ['a', 'b'] : [];
           if (command === 'workspace_metrics') {
+            const threadId = args.scope?.threadId;
+            const cpuPercent = threadId === 'a' ? 9 : threadId === 'b' ? 6 : 15;
             return {
               sampledAtMs: Date.now(),
-              workspace: { cpuPercent: 15, memoryBytes: 100 * 1024 ** 2 },
-              processes: [],
+              workspace: { cpuPercent, memoryBytes: 100 * 1024 ** 2 },
+              processes: threadId ? [{ threadId, cpuPercent }] : [],
               totalMemoryBytes: 16 * 1024 ** 3,
               usedMemoryBytes: 8 * 1024 ** 3,
               memoryPressurePercent: 50,
@@ -89,6 +108,26 @@ try {
     await page.keyboard.press('Escape');
     await expect(more).toBeFocused();
   }
+  // Restore two real xterm widgets backed by synthetic attach and sample responses.
+  await page.evaluate(() => sessionStorage.setItem('restore', '1'));
+  await page.reload();
+  await expect(page.locator('.xterm')).toHaveCount(2);
+  await page.locator('#status-scope-focused').click();
+  await expect(perf).toContainText('9%');
+  await perf.click();
+  await expect(detail).toContainText('Build shell');
+  await page.locator('.terminal-pane[data-thread-id="b"] .xterm').click();
+  await expect(detail).toContainText('Test shell');
+  await expect(detail).toContainText('Peak 6%');
+  await expect(detail).not.toContainText('Peak 9%');
+  await page.locator('#status-detail-copy').click();
+  const copy = await page.evaluate(() => window.fixtureCopy);
+  assert.match(copy, /Scope: focused/);
+  assert.match(copy, /CPU: 6%/);
+  assert.doesNotMatch(copy, /Test shell|Build shell/);
+  await page.keyboard.press('Escape');
+  await expect(detail).toBeHidden();
+  assert.equal(await page.evaluate(() => window.fixtureWrites), 0);
   await expect(page.locator('.boot-error')).toHaveCount(0);
   assert.deepEqual(errors, []);
   console.log('Desktop footer browser checks passed');

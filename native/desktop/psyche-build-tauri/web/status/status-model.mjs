@@ -740,6 +740,7 @@ export function formatLiveDiagnostics(input) {
     .map(([name, values]) => formatTrendSummary(name, values))
     .filter(Boolean);
   const outputRate = finiteNumber(metrics.outputLinesPerSecond) ?? finiteNumber(metrics.linesPerSecond);
+  const lineRate = value => Math.round(value) === 1 ? '1 line/s' : `${Math.round(value)} lines/s`;
   const bodyLines = [
     '# Psyche Build Live Metrics',
     `Sampled: ${new Date(finiteNumber(source.sampledAt) ?? 0).toISOString()}`,
@@ -766,7 +767,7 @@ export function formatLiveDiagnostics(input) {
     bodyLines.push(`rAF cadence: ${Math.round(metrics.framePacingHz)} Hz`);
   }
   if (Number.isFinite(outputRate)) {
-    bodyLines.push(`Output: ${Math.round(outputRate)} lines/s`);
+    bodyLines.push(`Output: ${lineRate(outputRate)}`);
   }
   if (Number.isFinite(metrics.outputBytesPerSecond)) {
     bodyLines.push(`Output bytes: ${Math.round(metrics.outputBytesPerSecond)} B/s`);
@@ -791,7 +792,7 @@ export function formatLiveDiagnostics(input) {
     formatMetricPeak('CPU', peaks.cpuPercent, formatPercent),
     formatMetricPeak('Memory', peaks.memoryBytes, formatMemory),
     formatMetricPeak('FPS', peaks.fps, (value) => `${Math.round(value)}`),
-    formatMetricPeak('Output', peaks.outputLinesPerSecond ?? peaks.linesPerSecond, (value) => `${Math.round(value)} lines/s`),
+    formatMetricPeak('Output', peaks.outputLinesPerSecond ?? peaks.linesPerSecond, lineRate),
     formatMetricPeak('Errors', peaks.errors, (value) => `${Math.round(value)}`),
   ].filter(Boolean);
 
