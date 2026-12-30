@@ -86,10 +86,10 @@ pub mod pty_transport;
 mod runtime_diagnostics;
 mod session_activity;
 mod session_title;
-mod terminal_files;
 mod support_bundle;
 #[cfg(unix)]
 mod support_store;
+mod terminal_files;
 mod update_check;
 mod update_manifest;
 mod workspace_contract;
