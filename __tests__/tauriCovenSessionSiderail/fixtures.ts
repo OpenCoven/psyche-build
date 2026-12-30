@@ -743,6 +743,8 @@ export function createRenderer(options: {
     extractFunctionSource(mainJs, 'wireLocalRow'),
     extractFunctionSource(mainJs, 'wireCovenRow'),
     'var revealedSessionKey = "";',
+    'var sessionRevealHolds = 0;',
+    extractFunctionSource(mainJs, 'withoutSessionReveal'),
     'function sessionVirtualScrollTop() { return sessionListEl.scrollTop; }',
     'function collectionRowHeight(element, property, fallback) { return fallback; }',
     'function createVirtualListSpacer() { return document.createElement("div"); }',

@@ -577,6 +577,7 @@ describe('Tauri physical terminal panes', () => {
       threads: [] as Array<{ id: string; hidden?: boolean }>, startingThreads: [] as unknown[],
     };
     const showPanePlacementWarning = vi.fn();
+    const saved: string[][] = [];
     const paneLayouts = new Map<string, { root: unknown }>();
     const native = [deferred<void>(), deferred<void>()];
     let ids = 0;
@@ -607,6 +608,7 @@ describe('Tauri physical terminal panes', () => {
           native[Number(thread.id.slice(-1)) - 1].promise,
         setStatus: () => undefined,
         showPanePlacementWarning,
+        saveWorkspaceSoon: () => saved.push(state.threads.map((thread) => thread.id)),
         refreshSidebar: () => undefined,
         refreshTabs: () => undefined,
         mountTerminal: () => undefined,
@@ -622,7 +624,7 @@ describe('Tauri physical terminal panes', () => {
     const { root } = paneLayouts.get('layout')!;
     const placed = PsychePanes.leafIds(root)
       .map((id: string) => PsychePanes.findLeafById(root, id).threadId);
-    return { placed: placed.sort(), state, showPanePlacementWarning };
+    return { placed: placed.sort(), state, saved, showPanePlacementWarning };
   }
 
   it('keeps both panes on the canvas when two sessions are created at once', async () => {
@@ -631,11 +633,13 @@ describe('Tauri physical terminal panes', () => {
   });
 
   it('hides a session whose place was taken while it started', async () => {
-    const { placed, state, showPanePlacementWarning } = await createTwoAtOnce(1);
+    const { placed, state, saved, showPanePlacementWarning } = await createTwoAtOnce(1);
     expect(placed).toEqual(['thread-1']);
     expect(state.threads.map((thread) => [thread.id, thread.hidden === true])).toEqual([
       ['thread-1', false], ['thread-2', true],
     ]);
     expect(showPanePlacementWarning).toHaveBeenCalledWith(expect.stringContaining('hidden'));
+    // Focusing a pane saves the workspace, and a hidden one is not focused.
+    expect(saved.at(-1)).toEqual(['thread-1', 'thread-2']);
   });
 });

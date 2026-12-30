@@ -4,7 +4,7 @@
 //! a process list, and neither it nor the reply is logged or put in an error.
 
 use std::io::{Read, Write};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 const TIMEOUT: Duration = Duration::from_secs(20);
@@ -31,6 +31,23 @@ const ARGS: [&str; 13] = [
     SYSTEM_PROMPT,
     "--disable-slash-commands",
 ];
+
+/// Whether the CLI has ended, without collecting it: until it is collected no
+/// other process can take its number, and so its group's.
+#[cfg(unix)]
+fn has_ended(child: &mut Child) -> std::io::Result<bool> {
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+    if unsafe { libc::waitid(libc::P_PID, child.id(), &mut info, options) } == -1 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(info.si_signo != 0)
+}
+
+#[cfg(not(unix))]
+fn has_ended(child: &mut Child) -> std::io::Result<bool> {
+    Ok(child.try_wait()?.is_some())
+}
 
 /// Two at a time: starting several agents at once must not start as many CLIs.
 static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
@@ -66,26 +83,27 @@ fn title_from(claude: &str, prompt: &str, timeout: Duration) -> Result<String, S
     let output = child.stdout.take();
     // Threads, because a CLI that neither reads nor closes its input, or never
     // stops writing, must not hold up the deadline.
+    let (sender, receiver) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         if let Some(mut input) = input {
             let _ = input.write_all(prompt.as_bytes());
         }
     });
-    let reader = std::thread::spawn(move || {
+    std::thread::spawn(move || {
         let mut reply = Vec::new();
         if let Some(output) = output {
             let _ = output.take(MAX_REPLY_BYTES + 1).read_to_end(&mut reply);
         }
-        reply
+        let _ = sender.send(reply);
     });
     let deadline = Instant::now() + timeout;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Some(status),
-            Ok(None) if Instant::now() < deadline => {
+    let ended = loop {
+        match has_ended(&mut child) {
+            Ok(true) => break true,
+            Ok(false) if Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(20));
             }
-            _ => break None,
+            _ => break false,
         }
     };
     // What the CLI started goes with it, and lets go of the pipes.
@@ -94,13 +112,17 @@ fn title_from(claude: &str, prompt: &str, timeout: Duration) -> Result<String, S
         libc::kill(-(child.id() as i32), libc::SIGKILL);
     }
     let _ = child.kill();
-    let _ = child.wait();
-    let reply = reader.join().unwrap_or_default();
-    match status {
-        None => return Err("the Claude CLI took too long".into()),
-        Some(status) if !status.success() => return Err("the Claude CLI failed".into()),
-        Some(_) => {}
+    let status = child.wait();
+    if !ended {
+        return Err("the Claude CLI took too long".into());
     }
+    if !status.is_ok_and(|status| status.success()) {
+        return Err("the Claude CLI failed".into());
+    }
+    // A child that moved to a session of its own can still hold the pipe open.
+    let reply = receiver
+        .recv_timeout(Duration::from_secs(1))
+        .map_err(|_| "the Claude CLI's reply did not end")?;
     if reply.len() as u64 > MAX_REPLY_BYTES {
         return Err("the Claude CLI's reply was not a title".into());
     }
@@ -223,6 +245,20 @@ mod tests {
                 unsafe { libc::kill(pid, 0) == -1 }
             });
             assert!(gone, "{name} still runs");
+        }
+    }
+
+    #[test]
+    fn a_child_in_a_session_of_its_own_does_not_hold_up_the_deadline() {
+        let folder = tempfile::tempdir().unwrap();
+        let detach = "perl -MPOSIX -e 'POSIX::setsid(); sleep 8' &";
+        for (body, timeout) in [
+            (format!("cat >/dev/null; {detach} echo 'Fix login'"), SOON),
+            (format!("{detach} sleep 60"), Duration::from_millis(500)),
+        ] {
+            let started = Instant::now();
+            let _ = title_from(&cli(folder.path(), &body), "fix the login", timeout);
+            assert!(started.elapsed() < Duration::from_secs(4), "{body}");
         }
     }
 

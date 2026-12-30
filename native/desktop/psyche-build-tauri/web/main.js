@@ -4384,6 +4384,8 @@
     }
     if (placement) commitPanePlacement(placement);
     state.threads.push(thread);
+    // Focusing the pane saves it, but a hidden one cannot be focused.
+    if (thread.hidden) saveWorkspaceSoon();
     if (typeof opts.onCreated === "function") opts.onCreated(thread);
     if (typeof noteStatusActivity === "function") noteStatusActivity();
     mountTerminal(thread);
@@ -9584,9 +9586,7 @@
     row.addEventListener("click", function (event) {
       // The second click of a double-click is about the name, not the pane.
       if (event.detail > 1) return;
-      // Scrolling now would put another row under a second click.
-      revealedSessionKey = rowModel.selectionKey;
-      return activateLocalRow();
+      return withoutSessionReveal(rowModel.selectionKey, activateLocalRow);
     });
     row.addEventListener("keydown", function (event) {
       if (event.target !== row || document.activeElement !== row) return;
@@ -10050,8 +10050,9 @@
 
   /** Scroll to the selected row when the selection moves, not on every render. */
   var revealedSessionKey = "";
+  var sessionRevealHolds = 0;
   function revealSelectedSession(key) {
-    if (key === revealedSessionKey || !sessionListEl.clientHeight) return;
+    if (sessionRevealHolds || key === revealedSessionKey || !sessionListEl.clientHeight) return;
     revealedSessionKey = key;
     function mountedRow() {
       return Array.prototype.find.call(
@@ -10078,6 +10079,21 @@
     var below = rect.bottom - list.bottom;
     if (above > 0) sessionListEl.scrollTop -= above;
     else if (below > 0) sessionListEl.scrollTop += below;
+  }
+
+  /**
+   * Open the row that was clicked without scrolling the list: that would put
+   * another row under the second click of a double-click. On the way there, a
+   * project first brings back the session it last had in front.
+   */
+  async function withoutSessionReveal(key, open) {
+    sessionRevealHolds += 1;
+    try {
+      return await open();
+    } finally {
+      sessionRevealHolds -= 1;
+      if (selectedSidebarKey() === key) revealedSessionKey = key;
+    }
   }
 
   /** The project's rows top first, with new sessions added and closed ones dropped. */

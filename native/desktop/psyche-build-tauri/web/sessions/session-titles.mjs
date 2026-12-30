@@ -90,7 +90,7 @@ export function modelTitle(raw) {
     .replace(/^title:\s*/iu, ''))
     .replace(/[.。]+$/u, '');
   if (!/[\p{L}\p{N}]/u.test(text) || [...text].length > MODEL_REPLY_MAX) return '';
-  if (/^(?:I|I['’]\w+|Sorry|Sure|Here)\b/u.test(text)) return '';
+  if (/^(?:I(?:['’]\w+)? |Sorry\b|Sure\b|Here(?:['’]s| is| are) )/u.test(text)) return '';
   return shortened(text);
 }
 

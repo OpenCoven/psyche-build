@@ -179,7 +179,7 @@ describe('looking up what sessions run', () => {
   it('keeps command lines on the native side', () => {
     const payload = native.slice(native.indexOf('pub(crate) struct NativeSessionActivity'), native.indexOf('#[derive(Debug, PartialEq, Eq)]'));
     expect([...payload.matchAll(/pub\(crate\) (\w+):/g)].map((match) => match[1])).toEqual(['id', 'agent', 'at_prompt', 'cwd', 'title']);
-    expect(native).toContain('agent.is_some() && !is_agent_command(title)');
+    expect(native).toContain('before.1.as_ref() != Some(title) && !is_agent_command(title)');
     expect(payload).toContain("agent: Option<&'static str>");
     expect(native).toContain('ensure_trusted_caller(webview.label())?;');
     expect(native).toContain('tmux_off_main_thread(read_session_activity).await');

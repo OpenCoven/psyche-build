@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Added
+
+- A new session appears in the sidebar at once, on top of its project and selected, while its shell is still starting. If it cannot start, the row goes away and the error is shown.
+- Sessions can be put in any order: drag a row within its project, or press ⌥↑ or ⌥↓ on it. The order is saved.
+- Sessions name themselves after the agent they run, then by the title that agent sets for its terminal. Settings can turn this off. A third choice, Use a model, sends the prompt to Anthropic through the signed-in Claude CLI when the app starts an agent with one; the app has no control that does so yet.
+
+### Changed
+
+- Sessions stay where they are in the sidebar. Before, selecting one or a change in its status moved it.
+
+### Fixed
+
+- Double-clicking a session's name renames it, whether or not the session is selected. Before, the terminal took the keyboard back and closed the name field.
+- Two sessions started at the same moment both keep their pane.
+
 ## [0.0.6] - 2026-12-25
 
 **Hardening release for the macOS public beta on Apple silicon.** This release adds no features. In the app, Control keys typed in a terminal reach the shell, where ⌃W used to close the whole project; a terminal whose connection failed reconnects instead of being treated as ended; and the app framework moves past a published advisory. In the terminal cockpit run from a source checkout, the iOS pairing bridge and the local daemon are tightened. Keep your saved workspace in place when upgrading.

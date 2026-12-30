@@ -3,6 +3,8 @@
 //! runs in them. Command lines can carry secrets, so they are read here and go no
 //! further: the page gets a name from a fixed list.
 
+use once_cell::sync::Lazy;
+use parking_lot::Mutex;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -286,7 +288,36 @@ fn is_prompt(command: &str) -> bool {
         && words.all(|word| word.starts_with('-') && word != "-c")
 }
 
-fn describe(terminals: Vec<Terminal>, processes: &[Process]) -> Vec<NativeSessionActivity> {
+/// For each session with an agent in front: which process that is, and the
+/// title that was already there when it was first seen.
+type SeenTitles = HashMap<String, (i32, Option<String>)>;
+
+/// The title, once it is known to be the agent's own. The one it started under
+/// can be the shell's, which may spell out the command, so that one never counts.
+fn own_title(
+    seen: &mut SeenTitles,
+    id: &str,
+    agent: Option<i32>,
+    title: Option<String>,
+) -> Option<String> {
+    let Some(agent) = agent else {
+        seen.remove(id);
+        return None;
+    };
+    let before = seen
+        .entry(id.to_string())
+        .or_insert_with(|| (agent, title.clone()));
+    if before.0 != agent {
+        *before = (agent, title.clone());
+    }
+    title.filter(|title| before.1.as_ref() != Some(title) && !is_agent_command(title))
+}
+
+fn describe(
+    terminals: Vec<Terminal>,
+    processes: &[Process],
+    seen: &mut SeenTitles,
+) -> Vec<NativeSessionActivity> {
     let mut foreground: HashMap<&str, Vec<&Process>> = HashMap::new();
     for process in processes {
         if process.group == process.foreground {
@@ -298,6 +329,7 @@ fn describe(terminals: Vec<Terminal>, processes: &[Process]) -> Vec<NativeSessio
         // some of those are other agents.
         group.sort_by_key(|process| (process.pid != process.group, process.pid));
     }
+    seen.retain(|id, _| terminals.iter().any(|terminal| terminal.id == *id));
     terminals
         .into_iter()
         .map(|terminal| {
@@ -305,7 +337,12 @@ fn describe(terminals: Vec<Terminal>, processes: &[Process]) -> Vec<NativeSessio
                 .get(terminal.tty.as_str())
                 .map(Vec::as_slice)
                 .unwrap_or_default();
-            let agent = group.iter().find_map(|process| agent_in(&process.command));
+            let found = group
+                .iter()
+                .find_map(|process| Some((agent_in(&process.command)?, process.pid)));
+            let agent = found.map(|(agent, _)| agent);
+            let process = found.map(|(_, process)| process);
+            let title = own_title(seen, &terminal.id, process, terminal.title);
             NativeSessionActivity {
                 id: terminal.id,
                 agent,
@@ -316,9 +353,7 @@ fn describe(terminals: Vec<Terminal>, processes: &[Process]) -> Vec<NativeSessio
                 cwd: Path::new(&terminal.cwd)
                     .is_absolute()
                     .then_some(terminal.cwd),
-                title: terminal
-                    .title
-                    .filter(|title| agent.is_some() && !is_agent_command(title)),
+                title,
             }
         })
         .collect()
@@ -328,15 +363,12 @@ fn describe(terminals: Vec<Terminal>, processes: &[Process]) -> Vec<NativeSessio
 /// for the terminals by name fails as a whole when one of them has just
 /// closed, which would hide all the others.
 #[cfg(unix)]
-fn processes_in(terminals: &[Terminal]) -> Result<Vec<Process>, String> {
+fn list_processes() -> Result<String, String> {
     let output = Command::new("/bin/ps")
         .args(["-A", "-ww", "-o", "pid=,pgid=,tpgid=,tty=,command="])
         .output()
         .map_err(|error| format!("failed to list session processes: {error}"))?;
-    Ok(processes_on(
-        &String::from_utf8_lossy(&output.stdout),
-        terminals,
-    ))
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 fn processes_on(output: &str, terminals: &[Terminal]) -> Vec<Process> {
@@ -351,11 +383,16 @@ fn processes_on(output: &str, terminals: &[Terminal]) -> Vec<Process> {
 }
 
 #[cfg(not(unix))]
-fn processes_in(_terminals: &[Terminal]) -> Result<Vec<Process>, String> {
-    Ok(Vec::new())
+fn list_processes() -> Result<String, String> {
+    Ok(String::new())
 }
 
 fn read_session_activity() -> Result<Vec<NativeSessionActivity>, String> {
+    static SEEN_TITLES: Lazy<Mutex<SeenTitles>> = Lazy::new(Mutex::default);
+    let mut seen = SEEN_TITLES.lock();
+    // The processes come first. A title read before them could still be the
+    // prompt's, and the command's would then look like one the agent set.
+    let listing = list_processes();
     let socket = crate::native_sessions::native_socket_path()?;
     let output = crate::native_sessions::tmux_output(build_terminals_args(&socket))?;
     // No server means no sessions, which is an answer too.
@@ -367,8 +404,8 @@ fn read_session_activity() -> Result<Vec<NativeSessionActivity>, String> {
     if terminals.is_empty() {
         return Ok(Vec::new());
     }
-    let processes = processes_in(&terminals)?;
-    Ok(describe(terminals, &processes))
+    let processes = processes_on(&listing?, &terminals);
+    Ok(describe(terminals, &processes, &mut seen))
 }
 
 #[tauri::command]
@@ -491,13 +528,20 @@ mod tests {
     }
 
     fn titles(output: &str, processes: &str) -> Vec<Option<String>> {
-        describe(
-            parse_terminals(output.as_bytes()),
-            &parse_processes(processes),
-        )
-        .into_iter()
-        .map(|session| session.title)
-        .collect()
+        let mut seen = HashMap::new();
+        let processes = parse_processes(processes);
+        let mut poll = |titled: bool| {
+            let mut terminals = parse_terminals(output.as_bytes());
+            for terminal in &mut terminals {
+                terminal.title = terminal.title.take().filter(|_| titled);
+            }
+            describe(terminals, &processes, &mut seen)
+        };
+        poll(false);
+        poll(true)
+            .into_iter()
+            .map(|session| session.title)
+            .collect()
     }
 
     #[test]
@@ -534,6 +578,50 @@ mod tests {
         for title in ["✳ Fix login", "Claude Code", "Teach claude to rename", ""] {
             assert!(!is_agent_command(title), "{title}");
         }
+    }
+
+    /// What each poll passes on, from (agent process, title) pairs.
+    fn passed_on(polls: &[(Option<i32>, &str)]) -> Vec<Option<String>> {
+        let mut seen = HashMap::new();
+        polls
+            .iter()
+            .map(|(agent, title)| {
+                let title = Some(title.to_string());
+                own_title(&mut seen, "a", *agent, title)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_title_that_was_there_before_the_agent_is_never_passed_on() {
+        let command = "cd app && c my password is hunter2";
+        let topic = Some("✳ Fix login".to_string());
+        assert_eq!(
+            passed_on(&[
+                (None, "~/app"),
+                (Some(10), command),
+                (Some(10), command),
+                (Some(10), "✳ Fix login"),
+                // Put back as the agent quits.
+                (Some(10), command),
+                (Some(10), "✳ Fix login"),
+                // The next agent starts under a title of its own.
+                (Some(20), "c more hunter2"),
+                (None, command),
+                (Some(20), command),
+            ]),
+            [
+                None,
+                None,
+                None,
+                topic.clone(),
+                None,
+                topic,
+                None,
+                None,
+                None
+            ]
+        );
     }
 
     #[test]
@@ -588,7 +676,7 @@ mod tests {
              300 300 300 ttys007 -zsh\n\
              junk\n",
         );
-        let sessions = describe(terminals, &processes);
+        let sessions = describe(terminals, &processes, &mut HashMap::new());
         let summary = sessions
             .iter()
             .map(|s| (s.id.as_str(), s.agent, s.at_prompt, s.cwd.as_deref()))
@@ -692,6 +780,6 @@ mod tests {
             title: None,
             browsing: false,
         }];
-        assert_eq!(processes_in(&gone), Ok(Vec::new()));
+        assert_eq!(processes_on(&list_processes().unwrap(), &gone), Vec::new());
     }
 }

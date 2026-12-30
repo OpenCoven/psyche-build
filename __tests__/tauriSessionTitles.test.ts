@@ -59,6 +59,8 @@ describe('titles from a model', () => {
     ['Title: Fix login redirect', 'Fix login redirect'],
     ['**Fix login redirect**', 'Fix login redirect'],
     ['Claude Code setup', 'Claude Code setup'],
+    ['I/O error handling', 'I/O error handling'],
+    ['Here documents in shell parser', 'Here documents in shell parser'],
   ])('reads %j', (raw, title) => { expect(modelTitle(raw)).toBe(title); });
 
   it.each([
@@ -66,6 +68,9 @@ describe('titles from a model', () => {
     // An answer instead of a title.
     'I need more information before I can help you with the login form on this page.',
     'Fix login\n\nHere is how I would do it',
+    'I cannot help with that',
+    "I'm not sure what to name this",
+    "Here's a title",
   ])('rejects %j', (raw) => { expect(modelTitle(raw)).toBe(''); });
 });
 

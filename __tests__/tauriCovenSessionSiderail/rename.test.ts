@@ -69,10 +69,46 @@ describe('renaming a session in the rail', () => {
       },
     );
     renderer.render();
+    renderer.focusThread.mockImplementation((async (id: string) => {
+      renderer.state.activeThreadId = id;
+      renderer.render();
+    }) as never);
     await row('b').emit('click', { detail: 1 });
-    renderer.state.activeThreadId = 'b';
     renderer.render();
     expect(list.scrollTop).toBe(0);
+    rect.mockRestore();
+  });
+
+  it('does not jump to a session its project had in front before the click settles', async () => {
+    let settle = () => {};
+    const { renderer, row } = rail();
+    const list = Object.assign(renderer.sessionListEl, { clientHeight: 100, scrollTop: 0 });
+    const rect = vi.spyOn(FakeElement.prototype, 'getBoundingClientRect').mockImplementation(
+      function (this: FakeElement) {
+        const tops: Record<string, number> = { a: 900, b: 50 };
+        const top = this === list ? 0 : (tops[this.dataset.threadId ?? ''] ?? 0) - list.scrollTop;
+        const height = this === list ? 100 : 40;
+        return { left: 0, right: 0, width: 0, top, bottom: top + height, height };
+      },
+    );
+    renderer.state.activeThreadId = 'b';
+    renderer.render();
+    renderer.focusThread.mockImplementation(() => new Promise<void>((resolve) => { settle = resolve; }) as never);
+    const clicked = row('b').emit('click', { detail: 1 });
+    // Switching project first brings back the session that was in front there.
+    renderer.state.activeThreadId = 'a';
+    renderer.render();
+    expect(list.scrollTop).toBe(0);
+    renderer.state.activeThreadId = 'b';
+    renderer.render();
+    settle();
+    await clicked;
+    renderer.render();
+    expect(list.scrollTop).toBe(0);
+    // Later changes scroll again.
+    renderer.state.activeThreadId = 'a';
+    renderer.render();
+    expect(list.scrollTop).toBe(840);
     rect.mockRestore();
   });
 
