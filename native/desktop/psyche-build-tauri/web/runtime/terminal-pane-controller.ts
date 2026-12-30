@@ -46,6 +46,7 @@ interface BoxProbe {
 }
 
 interface TerminalElement extends BoxProbe {
+  parentElement?: BoxProbe | null;
   querySelector(selector: string): BoxProbe | null;
   ownerDocument: {
     defaultView: {
