@@ -3165,9 +3165,13 @@
   }
 
   function refreshStatusController() {
-    if (!statusController || typeof statusController.refresh !== "function" ||
-        document.visibilityState === "hidden") {
+    if (!statusController || typeof statusController.refresh !== "function") {
       return Promise.resolve(null);
+    }
+    if (document.visibilityState === "hidden") {
+      // Accessibility actions can change selection while WebKit has paused polling.
+      // Update identity and clear incompatible readings without a native request.
+      return Promise.resolve(statusController.render({ context: getStatusContext() }));
     }
     return statusController.refresh().catch(function (error) {
       console.warn("[status controller] refresh failed", error);

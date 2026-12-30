@@ -153,6 +153,26 @@ try {
   }
   await page.keyboard.press('Escape');
   await expect(more).toBeFocused();
+  // A hidden WebView can still receive a new selection through macOS accessibility.
+  await page.locator('#status-scope-focused').click();
+  await perf.click();
+  await expect(detail).toContainText('Peak 6%');
+  const beforeHide = await page.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+    Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+    return window.fixturePolls;
+  });
+  await page.locator('.terminal-pane[data-thread-id="a"] .xterm').click();
+  await expect(detail).toContainText('Build shell');
+  await expect(detail).not.toContainText('Peak 6%');
+  assert.equal(await page.evaluate(() => window.fixturePolls), beforeHide);
+  await page.evaluate(() => {
+    Reflect.deleteProperty(document, 'visibilityState');
+    Reflect.deleteProperty(document, 'hidden');
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await expect(detail).toContainText('Peak 9%');
   assert.equal(await page.evaluate(() => window.fixtureWrites), 0);
   await expect(page.locator('.boot-error')).toHaveCount(0);
   assert.deepEqual(errors, []);
