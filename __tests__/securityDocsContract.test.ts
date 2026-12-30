@@ -31,8 +31,8 @@ describe('bridge security documentation truthfulness', () => {
   it('limits the timing-safe claim to implementations that actually use it', () => {
     // This pinned a stated gap: the device store compared tokens with `===`.
     // #506 item 4 closed it, so the statement it pins is now what the store does.
-    assert.match(security, /The LAN `TokenStore` finds a device by comparing SHA-256 digests/);
-    assert.match(security, /in `validate`,\s+`touch` and `revoke`/);
+    assert.match(security, /The LAN `TokenStore` finds a device by hashing the presented token to its\s+verifier/);
+    assert.match(security, /`touch` and `revoke` are given a verifier\s+and compare it the same way/);
     assert.doesNotMatch(security, /Code and\ntoken comparisons use `timingSafeEqual`/);
   });
   it('distinguishes first-pair TOFU from authenticated identity binding', () => {
@@ -77,7 +77,7 @@ describe('bridge security documentation truthfulness', () => {
     // that refuses to regenerate must say what the user is to do instead.
     assert.match(security, /A missing file is the only empty state/);
     assert.match(security, /\| One of the two without the other \| `Incomplete bridge TLS material`; the bridge does not start \|/);
-    assert.match(security, /\| `devices\.json` is not version 1 with a list of complete device records \| `Invalid bridge device store` \|/);
+    assert.match(security, /\| `devices\.json` is not version 1 or 2 with a list of complete device records \(rule 13 says what a complete record is\) \| `Invalid bridge device store` \|/);
     assert.match(security, /nothing is regenerated, replaced\s+or rewritten/);
     assert.match(security, /delete both `cert\.pem` and `key\.pem`/);
     assert.match(security, /every paired device must be removed and paired again/);
@@ -90,7 +90,7 @@ describe('bridge security documentation truthfulness', () => {
     // #506 item 8.
     assert.match(security, /A spawn key belongs to the device that sent it/);
     assert.match(security, /Keys are now remembered per device/);
-    assert.match(security, /a SHA-256 digest of the device's\s+token under a fixed prefix/);
+    assert.match(security, /a SHA-256 digest, under a fixed\s+prefix, of the verifier the device file holds for the device/);
     assert.match(security, /remembers 128 keys for each paired device, for\s+at most 64 devices/);
     assert.match(security, /Keys are held in memory\. After the cockpit restarts, a retry of a spawn that\s+succeeded before the restart opens a second pane/);
     assert.match(security, /Only `panes\.spawn` has an idempotency key/);
@@ -98,10 +98,38 @@ describe('bridge security documentation truthfulness', () => {
   });
   it('states how device tokens are compared without claiming a constant-time lookup', () => {
     // #506 item 4.
-    assert.match(security, /comparing SHA-256 digests of the\s+presented token and of each stored one with `timingSafeEqual`/);
+    assert.match(security, /hashing the presented token to its\s+verifier \(rule 13\) and comparing that with each stored verifier with\s+`timingSafeEqual`/);
     assert.match(security, /"constant-time lookup", which is not claimed/);
-    assert.match(security, /the tokens are still stored as they are issued/);
+    assert.doesNotMatch(security, /the tokens are still stored as they are issued/);
     assert.doesNotMatch(security, /ordinary JavaScript string equality to search device/);
+  });
+  it('states that the device file holds verifiers, how an old file is migrated, and that going back is one-way', () => {
+    // #506 item 4, second half. The format is part of the claim: the document
+    // and the store must name the same hash, prefix and version.
+    assert.match(security, /### 13\. The device file holds a verifier, never the token/);
+    assert.match(security, /`SHA-256\("psyche-bridge-device-verifier\\0" \|\| token\)` in lower-case\s+hexadecimal, with the token taken as UTF-16 code units, little-endian/);
+    assert.match(security, /\{ "version": 2, "devices": \[\{ "verifier", "clientId", "clientName", "pairedAt", "lastSeenAt" \}\] \}/);
+    assert.match(security, /A verifier read from the file and presented as a token is hashed like\s+anything else and matches nothing/);
+    assert.match(security, /No copy of the old file is kept/);
+    assert.match(security, /nothing is migrated in part/);
+    assert.match(security, /The old file is left as it was and the bridge starts/);
+    assert.match(security, /\*\*Going back to an earlier build is one-way\.\*\*/);
+    assert.match(security, /on which the iOS client deletes its credential/);
+    assert.match(security, /\*\*Quit every cockpit of an earlier build before starting this one\.\*\*/);
+    assert.match(security, /puts every token back on disk as\s+issued/);
+    assert.match(security, /No test here runs an\s+earlier build's code/);
+    assert.match(security, /once the device list and the TLS identity have been read\s+and before it listens/);
+    assert.match(security, /opens no pairing window if it still\s+cannot be written/);
+    assert.match(security, /An earlier build can have left tokens outside `devices\.json`/);
+    assert.match(security, /A token that was copied out of the file before the migration still works\s+afterwards/);
+    assert.match(security, /Device tokens are still not rotated and do not expire/);
+    assert.doesNotMatch(security, /tokens? (is|are) encrypted|cannot be recovered from the host/i);
+
+    const store = readFileSync(new URL('../src/services/bridge/TokenStore.ts', import.meta.url), 'utf8');
+    assert.match(store, /\.update\("psyche-bridge-device-verifier\\0"\)\s+\.update\(Buffer\.from\(token, "utf16le"\)\)/);
+    assert.match(store, /const VERIFIER_SHAPE = \/\^\[0-9a-f\]\{64\}\$\/;/);
+    assert.match(store, /file: \{ version: 2, devices: \[\] \}/);
+    assert.match(store, /file\.version === 1 \|\| file\.version === 2/);
   });
   it('states what the local listeners do before authentication, and that same-user code is not kept out', () => {
     // #506 items 9, 10 and 11, and the loopback token file.

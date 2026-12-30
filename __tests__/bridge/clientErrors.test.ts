@@ -134,6 +134,9 @@ describe("LAN bridge sources", () => {
       "BridgeDaemon.ts|`bridge refused an unauthenticated connection (${reason}); ${refusedTotal} refused since start`,",
       // BridgeStateError: worded by the bridge, no path. Host log only.
       "BridgeDaemon.ts|let kind = error instanceof BridgeStateError ? error.message : classifyForHostLog(error);",
+      // BridgeStateError, by its type: worded by the bridge, no path and no
+      // token. Host log at start, and the status line of `:devices`.
+      "BridgeDaemon.ts|return `${failure.message}: the device list still holds device tokens as issued, until a write of it succeeds`;",
       // ClientVisibleError: written for the client, sent bounded.
       "BridgeDaemon.ts|message: boundedClientMessage(err.message, CLIENT_ERRORS.ritualLaunchFailed.message),",
       // MobileControlGatewayError or ClientVisibleError, sent bounded.
