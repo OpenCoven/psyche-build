@@ -42,6 +42,8 @@ export interface TerminalContainer {
 }
 
 export interface TerminalAdapter {
+  element?: HTMLElement;
+  resize?(cols: number, rows: number): void;
   cols: number;
   rows: number;
   options?: Record<string, unknown>;
@@ -63,6 +65,7 @@ export interface TerminalAdapter {
 }
 
 export interface FitAddonAdapter extends TerminalDisposable {
+  proposeDimensions?(): { cols: number; rows: number } | undefined;
   fit(): void;
 }
 
@@ -224,6 +227,33 @@ function defaultTerminalFactory(options: Record<string, unknown>): TerminalAdapt
   );
   if (!Terminal) throw new Error('xterm Terminal is unavailable');
   return new Terminal(options);
+}
+
+export function measuredColumns(width: number, cell: number, reserved: number): number | null {
+  if (![width, cell, reserved].every(Number.isFinite) || cell <= 0 || reserved < 0 ||
+      width - reserved < 2 * cell) return null;
+  return Math.floor((width - reserved) / cell + 1e-9);
+}
+
+// FitAddon truncates the parent width before subtracting the scroll track.
+// Keep its vertical sizing and fallback, but use the rendered horizontal
+// geometry when xterm exposes a measurable screen and scrollbar.
+function fitTerminal(terminal: TerminalAdapter, addon: FitAddonAdapter): void {
+  const root = terminal.element;
+  const screen = root?.querySelector<HTMLElement>('.xterm-screen');
+  const scrollbar = root?.querySelector<HTMLElement>('.scrollbar.vertical');
+  const proposed = addon.proposeDimensions?.();
+  if (!root || !screen || !scrollbar || !terminal.resize || !proposed) return addon.fit();
+  const style = getComputedStyle(root);
+  const width = root.getBoundingClientRect().width - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+  const track = scrollbar.getBoundingClientRect().width;
+  const ruler = root.querySelector('.xterm-decoration-overview-ruler')?.getBoundingClientRect().width ?? 0;
+  // A faded scroll track still needs space when scrollback becomes active.
+  if (!(track > 0)) return addon.fit();
+  const cell = screen.getBoundingClientRect().width / terminal.cols;
+  const cols = measuredColumns(width, cell, Math.max(track, ruler));
+  if (cols === null) return addon.fit();
+  if (cols !== terminal.cols || proposed.rows !== terminal.rows) terminal.resize(cols, proposed.rows);
 }
 
 function defaultFitAddonFactory(): FitAddonAdapter | null {
@@ -557,7 +587,7 @@ export function createTerminalPaneController(
   function fitIfPossible(): void {
     if (!fitPending || !fitAddon || !canFit()) return;
     try {
-      fitAddon.fit();
+      fitTerminal(terminal, fitAddon);
       // Cleared only once a fit has actually landed: a throw here used to leave
       // the pane permanently unfitted at whatever size it happened to hold.
       fitPending = false;
@@ -756,6 +786,8 @@ export function createTerminalPaneController(
   };
   documentTarget?.addEventListener('visibilitychange', handleDocumentVisibility);
 
+  const fonts = terminal.element?.ownerDocument.fonts;
+  const refit = () => controller.scheduleFit();
   const controller: TerminalPaneController = {
     threadId: options.threadId,
     receive(batch) {
@@ -827,6 +859,7 @@ export function createTerminalPaneController(
     dispose() {
       if (disposed) return;
       disposed = true;
+      fonts?.removeEventListener('loadingdone', refit);
       rendererState = 'disposed';
       rendererFallbackReason = null;
       controllers.delete(options.paneId);
@@ -851,6 +884,8 @@ export function createTerminalPaneController(
     },
   };
 
+  fonts?.addEventListener('loadingdone', refit);
+  if (fonts?.status === 'loading') void fonts.ready.then(refit);
   controllers.set(options.paneId, controller);
   controller.scheduleFit();
   return controller;

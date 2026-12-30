@@ -1060,3 +1060,21 @@ describe('Tauri terminal controller integration', () => {
   });
 
 });
+
+describe('measured terminal columns', () => {
+  it('uses fractional parent widths and only the measured scrollbar reservation', async () => {
+    const { measuredColumns } = await import('../native/desktop/psyche-build-tauri/web/runtime/terminal-pane-controller');
+    expect(measuredColumns(201.5, 7.5, 14)).toBe(25);
+    expect(measuredColumns(201.25, 7.5, 14)).toBe(24);
+    expect(measuredColumns(201.5, 7.5, 0)).toBe(26);
+    expect(measuredColumns(201.5, 0, 14)).toBeNull();
+    for (const cell of [7.25, 7.5, 7.75, 8, 8.4]) {
+      for (let step = 800; step < 5600; step++) {
+        const width = step / 4 - 12;
+        const cols = measuredColumns(width, cell, 14)!;
+        const slack = width - 14 - cols * cell;
+        if (slack < -1e-8 || slack >= cell + 1e-8) throw Error('unexpected slack ' + slack);
+      }
+    }
+  });
+});
