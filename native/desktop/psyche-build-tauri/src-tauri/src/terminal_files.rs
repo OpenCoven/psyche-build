@@ -62,7 +62,7 @@ fn inspect(workspace: &Workspace, path: &Path) -> Result<String, ()> {
         || raw
             .split('/')
             .skip(1)
-            .any(|part| matches!(part, "" | "." | ".." | ".git"))
+            .any(|part| matches!(part, "" | "." | "..") || part.eq_ignore_ascii_case(".git"))
     {
         return Err(());
     }
@@ -222,6 +222,24 @@ mod tests {
             .set_len(32 * 1024 * 1024 + 1)
             .unwrap();
         assert!(inspect(&workspace, &file).is_err());
+    }
+
+    #[test]
+    fn reserves_git_metadata_components_regardless_of_volume_case_rules() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let workspace = capture(&root);
+        for (name, allowed) in [
+            ("nested/.GiT/config", false),
+            (".GIT", false),
+            (".github/readme", true),
+            (".gitignore", true),
+        ] {
+            let file = root.join(name);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, b"x").unwrap();
+            assert_eq!(inspect(&workspace, &file).is_ok(), allowed, "{name}");
+        }
     }
 
     #[test]

@@ -34,6 +34,13 @@ describe('attachment ownership', () => {
     }
     expect(captureTarget({ ...thread, ptyGeneration: null })).toBeNull();
   });
+  it('reserves Git metadata components regardless of case while allowing similar names', () => {
+    const paths = ['/p/.GiT/config', '/p/sub/.GIT', '/p/.github/readme', '/p/.gitignore'];
+    const rows = classifyPaths(paths, '/p');
+    expect(rows.map((row: { error: string | null }) => row.error)).toEqual([
+      'Outside project or reserved', 'Outside project or reserved', null, null,
+    ]);
+  });
   it('bounds ordered paths and rejects unsafe names, duplicates and traversal', () => {
     const paths = ["/project/a b's.png", '/project/雪.txt', '/project/雪.txt', '/projectile/x', '/project/../x', '/project/\n.png', '/project/\u202e.png'];
     const rows = classifyPaths(paths, '/project');
@@ -58,6 +65,10 @@ it('rejects target changes between Finder hover and drop, then accepts a fresh g
   const guard = createDragGuard();
   const thread = { id: 'a', projectId: 'p', worktreePath: '/p', ptyGeneration: 1, ptyLifecycleToken: 0, ptyStarted: true, status: 'running' };
   expect(guard('enter', thread, 2)).toBe(true);
+  expect(guard('leave', null, 2)).toBe(true);
+  expect(guard('drop', thread, 2)).toBe(false);
+  expect(guard('over', thread, 2)).toBe(false);
+  expect(guard('enter', thread, 2)).toBe(true);
   thread.ptyGeneration++;
   expect(guard('over', thread, 2)).toBe(false);
   expect(guard('drop', thread, 2)).toBe(false);
@@ -68,4 +79,5 @@ it('rejects target changes between Finder hover and drop, then accepts a fresh g
   expect(guard('drop', { ...thread, projectId: 'other' }, 1)).toBe(false);
   expect(guard('enter', thread, 1)).toBe(true);
   expect(guard('drop', thread, 1)).toBe(true);
+  expect(guard('drop', thread, 1)).toBe(false);
 });

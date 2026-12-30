@@ -1681,6 +1681,7 @@
 
   function assignActiveProjectId(id, options) {
     if (state.activeProjectId === id) return false;
+    if (typeof cancelTerminalDrag === "function") cancelTerminalDrag();
     state.activeProjectId = id;
     if (state.threads) state.threads.forEach(function (item) {
       if (item.attachments) item.attachments.cancelIfStale();
@@ -1695,7 +1696,10 @@
   function assignSelectedWorktreePath(project, worktreePath) {
     if (!project || project.selectedWorktreePath === worktreePath) return false;
     project.selectedWorktreePath = worktreePath;
-    if (project.id === state.activeProjectId) syncFilesPanelScope();
+    if (project.id === state.activeProjectId) {
+      if (typeof cancelTerminalDrag === "function") cancelTerminalDrag();
+      syncFilesPanelScope();
+    }
     return true;
   }
 
@@ -3862,6 +3866,11 @@
     return acceptsImageDrop(thread) ? thread : null;
   }
 
+  function cancelTerminalDrag() {
+    guardFileDrag("leave", null, imageDropScaleFactor);
+    clearImageDropTarget();
+  }
+
   function clearImageDropTarget() {
     if (imageDropTarget && imageDropTarget.pane) {
       imageDropTarget.pane.classList.remove("image-drop-target");
@@ -3931,12 +3940,13 @@
           var nextScaleFactor = event && event.payload && event.payload.scaleFactor;
           if (Number.isFinite(nextScaleFactor) && nextScaleFactor > 0) {
             imageDropScaleFactor = nextScaleFactor;
+            scheduleTerminalPaneFits();
           }
-          clearImageDropTarget();
+          cancelTerminalDrag();
         });
       }
       await currentWindow.onDragDropEvent(handleTerminalImageDropEvent);
-      window.addEventListener("blur", clearImageDropTarget);
+      window.addEventListener("blur", cancelTerminalDrag);
       return true;
     } catch (error) {
       clearImageDropTarget();
@@ -6910,6 +6920,7 @@
       else Object.assign(state, { activeProjectId: project.id });
     }
     state.activeThreadId = null;
+    if (typeof cancelTerminalDrag === "function") cancelTerminalDrag();
     // Files can take focus without a project switch or a workspace render.
     // Invalidate now, before a return to this pane could revive its review.
     if (state.threads) state.threads.forEach(function (item) {
@@ -6968,6 +6979,7 @@
       !project || activeWorkspaceRoot(project) !== thread.worktreePath;
     if (!operationIsCurrent()) return false;
     markActiveSurface(thread.kind === "web" ? "browser" : "terminal");
+    if (state.activeThreadId !== id && typeof cancelTerminalDrag === "function") cancelTerminalDrag();
     state.activeThreadId = id;
     // Make the thread's project the active one so the sidebar/tabs
     // stay in sync if the user clicked into a different project's thread.

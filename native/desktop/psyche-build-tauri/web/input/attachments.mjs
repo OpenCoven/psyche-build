@@ -26,7 +26,7 @@ export function classifyPaths(paths, root) {
     const name = path.split('/').at(-1) || 'Unnamed';
     const relative = path.slice(root.length + 1);
     const error = !path.startsWith(root + '/') || relative.split('/').some(part =>
-      !part || part === '.' || part === '..' || part === '.git') ? 'Outside project or reserved' :
+      !part || part === '.' || part === '..' || part.toLowerCase() === '.git') ? 'Outside project or reserved' :
       seen.has(path) ? 'Duplicate' : null;
     seen.add(path);
     rows.push({ name, path, kind: isSupportedImagePath(path) ? 'image' : 'file', error });
@@ -60,12 +60,12 @@ export async function verifyFiles(rows, inspect) {
 export function createDragGuard() {
   let origin = null;
   let scale;
-  let cancelled = false;
+  let cancelled = true;
   return (type, thread, factor) => {
     if (type === 'enter' || type === 'leave') {
       origin = null;
       scale = factor;
-      cancelled = false;
+      cancelled = type === 'leave';
     }
     if (type === 'leave') return true;
     if (scale !== undefined && scale !== factor) cancelled = true;
@@ -78,7 +78,7 @@ export function createDragGuard() {
     if (type === 'drop') {
       origin = null;
       scale = undefined;
-      cancelled = false;
+      cancelled = true;
     }
     return allowed;
   };
