@@ -5429,6 +5429,24 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
 }
 .settings-section:has(> .update-checks-row[hidden]) { display: none; }
 .settings-card .update-checks-row { padding: 0; color: var(--text-soft); font-size: 12.5px; }
+.settings-choice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--text-soft);
+  font-size: 12.5px;
+}
+.settings-choice select {
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  background: rgb(var(--rgb-s1));
+  color: var(--text);
+  font: inherit;
+}
+.settings-note { margin: 8px 0 0; color: var(--muted); font-size: 12px; line-height: 1.5; }
 .app .support-button {
   height: 30px;
   padding: 0 12px;

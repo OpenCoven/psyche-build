@@ -85,12 +85,12 @@ describe('looking up what sessions run', () => {
     const renderSessionList = vi.fn();
     const scheduleShellSuggestion = vi.fn();
     const api = Function(
-      'state', 'document', 'invoke', 'findThread', 'syncThreadPaneMetadata', 'renderSessionList', 'PsycheSessions', 'scheduleShellSuggestion',
+      'state', 'document', 'invoke', 'findThread', 'syncThreadPaneMetadata', 'renderSessionList', 'PsycheSessions', 'scheduleShellSuggestion', 'nameSessionOnDevice',
       `"use strict"; var SESSION_ACTIVITY_DELAY_MS = 500, SESSION_ACTIVITY_SOON_MS = 250, SESSION_ACTIVITY_INTERVAL_MS = 2500, sessionActivityTimer = 0, sessionActivityAt = 0;
       ${functionSource('scheduleSessionActivity')}
       ${functionSource('refreshSessionActivity')}
       return { scheduleSessionActivity, refreshSessionActivity };`,
-    )({ threads }, document, invoke, (id: string) => threads.find((thread) => thread.id === id) ?? null, syncThreadPaneMetadata, renderSessionList, sessions, scheduleShellSuggestion);
+    )({ threads }, document, invoke, (id: string) => threads.find((thread) => thread.id === id) ?? null, syncThreadPaneMetadata, renderSessionList, sessions, scheduleShellSuggestion, () => false);
     const whileAsking = (callback: () => void) => { during = callback; };
     return { ...api, document, answers, invoke, syncThreadPaneMetadata, renderSessionList, scheduleShellSuggestion, whileAsking };
   }
@@ -178,7 +178,8 @@ describe('looking up what sessions run', () => {
 
   it('keeps command lines on the native side', () => {
     const payload = native.slice(native.indexOf('pub(crate) struct NativeSessionActivity'), native.indexOf('#[derive(Debug, PartialEq, Eq)]'));
-    expect([...payload.matchAll(/pub\(crate\) (\w+):/g)].map((match) => match[1])).toEqual(['id', 'agent', 'at_prompt', 'cwd']);
+    expect([...payload.matchAll(/pub\(crate\) (\w+):/g)].map((match) => match[1])).toEqual(['id', 'agent', 'at_prompt', 'cwd', 'title']);
+    expect(native).toContain('agent.is_some() && !is_agent_command(title)');
     expect(payload).toContain("agent: Option<&'static str>");
     expect(native).toContain('ensure_trusted_caller(webview.label())?;');
     expect(native).toContain('tmux_off_main_thread(read_session_activity).await');

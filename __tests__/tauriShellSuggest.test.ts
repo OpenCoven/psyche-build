@@ -577,7 +577,7 @@ describe('suggestions in a shell pane', () => {
     expect(mainJs).toContain('shellSuggestions: saved.shellSuggestions !== false,');
     expect(mainJs).toContain('["Take the shell suggestion", "→ · ⌥→ a word"],');
     expect(indexHtml).toMatch(/<input id="shell-suggestions" type="checkbox" checked \/>\s*<span>Suggest as you type<\/span>/);
-    expect(mainJs).toMatch(/controls: \[projectsLocationChooseEl, projectsLocationClearEl, shellSuggestionsEl,/);
+    expect(mainJs).toMatch(/controls: \[projectsLocationChooseEl, projectsLocationClearEl, sessionTitlesEl, shellSuggestionsEl,/);
     // Looked up before the dialog collects its controls, or Tab never reaches it.
     expect(mainJs.indexOf('var shellSuggestionsEl = document.getElementById("shell-suggestions");'))
       .toBeLessThan(mainJs.indexOf('var helpModalController = window.PsycheSupport.createHelpModalController({'));

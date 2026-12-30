@@ -16,6 +16,9 @@ const mainSource = readFileSync(join(webRoot, 'main.js'), 'utf8');
 const workspaceModel = await import(
   pathToFileURL(join(workspaceRoot, 'workspace-model.mjs')).href
 );
+const { savedNameSource } = await import(
+  pathToFileURL(join(webRoot, 'sessions/session-titles.mjs')).href
+);
 const workspaceEntry = await import(
   pathToFileURL(join(workspaceRoot, 'workspace-entry.js')).href
 );
@@ -492,6 +495,7 @@ describe('Tauri workspace persistence model', () => {
       saved: Record<string, unknown>,
       project: { id: string; root: string },
     ) => Record<string, any>>(functionSource('restoredSessionThread'), {
+      PsycheSessions: { savedNameSource },
       restoredSessionLaunch: compileFunction(functionSource('restoredSessionLaunch')),
       createThreadPtyIoQueue: () => ({ closed: false }),
       loadingPaneMetrics: (launch: Record<string, unknown>) => ({
@@ -518,6 +522,7 @@ describe('Tauri workspace persistence model', () => {
       projectId: 'project-a',
       worktreePath: '/repo',
       name: 'Coven CLI',
+      nameSource: 'manual',
       kind: 'coven-code',
       launchKind: 'coven-code',
       hidden: false,
@@ -530,6 +535,7 @@ describe('Tauri workspace persistence model', () => {
       saved: Record<string, unknown>,
       project: { id: string; root: string },
     ) => Record<string, any>>(functionSource('restoredSessionThread'), {
+      PsycheSessions: { savedNameSource },
       restoredSessionLaunch: compileFunction(functionSource('restoredSessionLaunch')),
       createThreadPtyIoQueue: () => ({ closed: false }),
       loadingPaneMetrics: (launch: Record<string, unknown>) => ({
@@ -571,6 +577,7 @@ describe('Tauri workspace persistence model', () => {
       projectId: 'project-a',
       worktreePath: '/repo',
       name: 'Remote pair',
+      nameSource: 'manual',
       kind: 'coven-attach',
       launchKind: 'coven-attach',
       hidden: false,
@@ -616,6 +623,7 @@ describe('Tauri workspace persistence model', () => {
       saved: Record<string, unknown>,
       project: { id: string; root: string },
     ) => Record<string, any>>(functionSource('restoredSessionThread'), {
+      PsycheSessions: { savedNameSource },
       restoredSessionLaunch: compileFunction(functionSource('restoredSessionLaunch'), {}),
       createThreadPtyIoQueue: () => ({ closed: false }),
       loadingPaneMetrics: () => {

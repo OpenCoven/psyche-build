@@ -39,6 +39,12 @@ export {
   sanitizeSessionOrder,
 } from './session-order.mjs';
 export { createSessionReorder } from './session-reorder.mjs';
+export {
+  isPlaceholderName,
+  modelTitle,
+  programTitle,
+  savedNameSource,
+} from './session-titles.mjs';
 export { agentMark, createAgentMark } from './agent-marks.mjs';
 export {
   describeProjectFilter,

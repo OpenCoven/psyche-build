@@ -2436,6 +2436,7 @@
       selectedSessionKey: "",
       projectFilter: [],
       shellSuggestions: true,
+      sessionTitles: "device",
       projectsLocation: "",
       lastProjectsLocation: "",
     };
@@ -2455,6 +2456,7 @@
         // The projects chosen in the title bar; none means all of them.
         projectFilter: PsycheSessions.parseProjectFilter(saved.projectFilter),
         shellSuggestions: saved.shellSuggestions !== false,
+        sessionTitles: ["off", "model"].indexOf(saved.sessionTitles) === -1 ? "device" : saved.sessionTitles,
         // Where folder dialogs start: the choice made in Settings, then the
         // place the last project was saved.
         projectsLocation: savedPath(saved.projectsLocation),
@@ -2575,6 +2577,7 @@
       projectId: thread.projectId,
       worktreePath: thread.worktreePath,
       name: thread.name,
+      nameSource: thread.nameSource,
       kind: thread.kind,
       launchKind: thread.launch.launchKind,
       hidden: thread.hidden === true,
@@ -3395,6 +3398,7 @@
       if (thread.atPrompt) scheduleShellSuggestion(thread);
       var mark = PsycheSessions.agentMark(session.agent);
       var agent = mark ? mark.id : null;
+      if (nameSessionOnDevice(thread, mark, session.title)) changed = true;
       if ((thread.agent || null) === agent) return;
       thread.agent = agent;
       changed = true;
@@ -4314,6 +4318,7 @@
       projectId: projectId,
       worktreePath: worktreePath,
       name: opts.name || "thread " + (state.threads.length + 1),
+      nameSource: opts.nameSource || "auto",
       kind: opts.kind || "shell",
       launch: launch,
       status: "starting",
@@ -4524,7 +4529,7 @@
     });
     thread.covenLaunchAcceptanceInFlight = acceptanceInFlight;
     try {
-      thread.name = options.name || thread.name;
+      if (thread.nameSource !== "manual") thread.name = options.name || thread.name;
       thread.kind = "coven-attach";
       thread.launch.command = state.env.coven_path;
       thread.launch.args = ["attach", options.sessionId];
@@ -7798,6 +7803,7 @@
     return createThread({
       project: project,
       name: thread.name + " copy",
+      nameSource: thread.nameSource === "manual" ? "manual" : "auto",
       kind: thread.kind,
       worktreePath: thread.worktreePath,
       launch: launch,
@@ -8023,12 +8029,56 @@
     if (!trimmed) return false;
     // A longer name is dropped when the workspace is read back.
     t.name = trimmed.slice(0, 256);
+    t.nameSource = "manual";
     syncThreadPaneMetadata(t);
     saveWorkspaceSoon();
     if (state.activeThreadId === id) {
       setProjectStatus(findProject(t.projectId), statusLevel(t.status));
     }
     return true;
+  }
+  /** Give a session a name nobody typed. A name that was typed always stays. */
+  function nameSession(thread, name, source) {
+    if (!name || name === thread.name || thread.nameSource === "manual") return false;
+    thread.name = name;
+    thread.nameSource = source;
+    syncThreadPaneMetadata(thread);
+    saveWorkspaceSoon();
+    return true;
+  }
+  /** Name a session by the topic its agent shows, or else by the agent. */
+  function nameSessionOnDevice(thread, agent, title) {
+    if (settings.sessionTitles === "off" || !agent || thread.nameSource !== "auto" ||
+        thread.kind === "coven-recovery") return false;
+    var project = findProject(thread.projectId);
+    var topic = PsycheSessions.programTitle(title, {
+      names: [project && project.name, threadLaneLabel(thread)].concat(
+        [project && project.root, thread.worktreePath].map(function (path) {
+          return String(path || "").split("/").pop();
+        })
+      ),
+    });
+    if (topic) return nameSession(thread, topic, "auto");
+    // A Coven session is already called after the agent Coven runs.
+    var unnamed = /^session \d+$/.test(thread.name) ||
+      thread.kind === "shell" && PsycheSessions.isPlaceholderName(thread.name);
+    return unnamed && nameSession(thread, agent.label, "auto");
+  }
+  /**
+   * Ask a small model to name the task. The prompt is all it is sent, and
+   * only when the user chose this in Settings. Nothing waits for the answer,
+   * and without one the session keeps its name.
+   */
+  async function nameSessionFromPrompt(thread, prompt) {
+    if (settings.sessionTitles !== "model") return;
+    var reply;
+    try {
+      reply = await invoke("session_title_generate", { prompt: prompt });
+    } catch (_) {
+      return;
+    }
+    if (settings.sessionTitles !== "model" || !isLiveThread(thread)) return;
+    if (nameSession(thread, PsycheSessions.modelTitle(reply), "model")) renderSessionList();
   }
   function renameProject(id, newName) {
     var p = findProject(id);
@@ -9371,6 +9421,9 @@
         return createThread({
           project: current.project,
           name: current.session.title || "Coven " + current.session.id.slice(0, 8),
+          // Coven's title may be one that somebody typed there.
+          nameSource: !current.session.title ||
+            PsycheSessions.isPlaceholderName(current.session.title) ? "auto" : "manual",
           kind: "coven-attach",
           command: state.env.coven_path,
           args: ["attach", current.session.id],
@@ -15773,7 +15826,7 @@
     ["New browser tab", "Web pane +"],
     ["Open or focus Git", "⌘G"],
     ["Close the focused file or project", "⌘W"],
-    ["Rename a session", "double-click"],
+    ["Rename a session", "double-click · F2"],
     ["Move a session in the list", "drag · ⌥↑ ⌥↓"],
     ["Cycle file tabs", "⌘[ · ⌘]"],
     ["Save the focused file", "⌘S"],
@@ -15797,14 +15850,23 @@
     helpModalController.setOpen(open);
   }
   var shellSuggestionsEl = document.getElementById("shell-suggestions");
+  var sessionTitlesEl = document.getElementById("session-titles");
   var helpModalController = window.PsycheSupport.createHelpModalController({
     dialog: helpOverlayEl, trigger: document.getElementById("help-toggle"), action: document.getElementById("support-bundle-open"),
     close: document.getElementById("help-close"), getActiveElement: function () { return document.activeElement; },
-    controls: [projectsLocationChooseEl, projectsLocationClearEl, shellSuggestionsEl,
+    controls: [projectsLocationChooseEl, projectsLocationClearEl, sessionTitlesEl, shellSuggestionsEl,
       document.getElementById("update-checks")],
     onVisibilityChange: scheduleBrowserBounds,
   });
 
+  if (sessionTitlesEl) {
+    sessionTitlesEl.value = settings.sessionTitles;
+    sessionTitlesEl.addEventListener("change", function () {
+      settings.sessionTitles = sessionTitlesEl.value;
+      saveSettings();
+      if (settings.sessionTitles !== "off") scheduleSessionActivity(true);
+    });
+  }
   if (shellSuggestionsEl) {
     shellSuggestionsEl.checked = settings.shellSuggestions !== false;
     shellSuggestionsEl.addEventListener("change", function () {
@@ -17055,6 +17117,7 @@
       projectId: project.id,
       worktreePath: descriptor.worktreePath,
       name: descriptor.name || descriptor.launchKind,
+      nameSource: PsycheSessions.savedNameSource(descriptor),
       kind: descriptor.kind || descriptor.launchKind,
       launch: launch,
       hidden: descriptor.hidden === true,
@@ -17688,6 +17751,7 @@
         setStatus(covenLaunchFailureStatus(entry, launchResult), "error");
         return null;
       }
+      nameSessionFromPrompt(reservation, userPrompt);
       return await acceptCovenLaunchReservation(reservation, {
         name: entry.label,
         sessionId: launchResult.sessionId,

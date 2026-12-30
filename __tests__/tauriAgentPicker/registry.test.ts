@@ -79,6 +79,7 @@ describe('Tauri session launch', () => {
         covenLaunchOutcome: (result: Record<string, unknown>) =>
           result && result.status === 'accepted' && result.sessionId ? 'accepted' : 'failed',
         covenLaunchFailureStatus: () => 'Codex CLI launch failed',
+        nameSessionFromPrompt: () => undefined,
         acceptCovenLaunchReservation: (
           thread: Record<string, unknown>,
           options: Record<string, unknown>,

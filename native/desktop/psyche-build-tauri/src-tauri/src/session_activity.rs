@@ -34,6 +34,8 @@ const SHELLS: &[&str] = &[
 /// Interpreter options that take the next word as their value.
 const VALUE_OPTIONS: &[&str] = &["-r", "--require", "--import", "--loader", "-W", "-X", "-o"];
 
+const MAX_TITLE_CHARS: usize = 256;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct NativeSessionActivity {
@@ -42,6 +44,9 @@ pub(crate) struct NativeSessionActivity {
     /// The shell itself is in front, waiting for a command.
     pub(crate) at_prompt: bool,
     pub(crate) cwd: Option<String>,
+    /// What an agent calls its work. A shell's title is left out: it can be the
+    /// command line it runs.
+    pub(crate) title: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -49,6 +54,7 @@ struct Terminal {
     id: String,
     tty: String,
     cwd: String,
+    title: Option<String>,
     /// Scrolled back in tmux: the cursor sits over old output, not the prompt.
     browsing: bool,
 }
@@ -71,9 +77,12 @@ fn build_terminals_args(socket: &Path) -> Vec<String> {
         "list-panes".into(),
         "-a".into(),
         "-F".into(),
-        // The path comes last, after its length in bytes: a folder's name can
-        // hold a newline or a space, and must not read as another record.
-        "#{session_name} #{window_active}#{pane_active} #{pane_in_mode} #{pane_tty} #{n:pane_current_path} #{pane_current_path}"
+        // The title and the path each follow their length in bytes: both can
+        // hold a space or a newline, and must not read as another record. A
+        // terminal nobody has titled is titled with the host's name.
+        "#{session_name} #{window_active}#{pane_active} #{pane_in_mode} #{pane_tty} \
+         #{||:#{==:#{pane_title},#{host}},#{==:#{pane_title},#{host_short}}} \
+         #{n:pane_title} #{pane_title} #{n:pane_current_path} #{pane_current_path}"
             .into(),
     ]
 }
@@ -93,29 +102,38 @@ fn parse_terminals(output: &[u8]) -> Vec<Terminal> {
     terminals
 }
 
-/// Five fields, the last of them the length of the path that follows, then
-/// the path and a newline.
+/// Five fields, the title and the path, then a newline.
 fn next_terminal(input: &[u8]) -> Option<(Option<Terminal>, &[u8])> {
     let mut fields = [""; 5];
     let mut rest = input;
     for field in &mut fields {
-        let end = rest.iter().position(|&byte| byte == b' ')?;
-        let value = &rest[..end];
-        if value.contains(&b'\n') {
-            return None;
-        }
-        *field = std::str::from_utf8(value).ok()?;
-        rest = &rest[end + 1..];
+        (*field, rest) = next_field(rest)?;
     }
-    let length: usize = fields[4].parse().ok()?;
-    if rest.get(length) != Some(&b'\n') {
-        return None;
-    }
-    let path = &rest[..length];
-    Some((terminal_from(&fields, path), &rest[length + 1..]))
+    let (title, rest) = next_text(rest, b' ')?;
+    let (path, rest) = next_text(rest, b'\n')?;
+    Some((terminal_from(&fields, title, path), rest))
 }
 
-fn terminal_from(fields: &[&str; 5], path: &[u8]) -> Option<Terminal> {
+fn next_field(input: &[u8]) -> Option<(&str, &[u8])> {
+    let end = input.iter().position(|&byte| byte == b' ')?;
+    let value = &input[..end];
+    if value.contains(&b'\n') {
+        return None;
+    }
+    Some((std::str::from_utf8(value).ok()?, &input[end + 1..]))
+}
+
+/// Text after its length in bytes, up to the byte that must follow it.
+fn next_text(input: &[u8], terminator: u8) -> Option<(&[u8], &[u8])> {
+    let (length, rest) = next_field(input)?;
+    let length: usize = length.parse().ok()?;
+    if rest.get(length) != Some(&terminator) {
+        return None;
+    }
+    Some((&rest[..length], &rest[length + 1..]))
+}
+
+fn terminal_from(fields: &[&str; 5], title: &[u8], path: &[u8]) -> Option<Terminal> {
     let id = crate::native_sessions::session_id_from_name(fields[0])?;
     if fields[1] != "11" {
         return None;
@@ -129,8 +147,39 @@ fn terminal_from(fields: &[&str; 5], path: &[u8]) -> Option<Terminal> {
         id,
         tty,
         cwd: String::from_utf8(path.to_vec()).unwrap_or_default(),
+        title: (fields[4] == "0").then(|| plain_title(title)).flatten(),
         browsing,
     })
+}
+
+/// A title on one line and of a bounded length. The page decides what to show.
+fn plain_title(title: &[u8]) -> Option<String> {
+    let title = String::from_utf8_lossy(title)
+        .chars()
+        .map(|character| {
+            if character.is_control() {
+                ' '
+            } else {
+                character
+            }
+        })
+        .take(MAX_TITLE_CHARS)
+        .collect::<String>();
+    let title = title.trim();
+    (!title.is_empty()).then(|| title.to_string())
+}
+
+/// Some shells title the terminal with the command they are about to run.
+fn is_agent_command(title: &str) -> bool {
+    let words = title
+        .split_whitespace()
+        .skip_while(|word| word.contains('='))
+        .collect::<Vec<_>>();
+    // An agent that writes its own name does so with a capital.
+    words
+        .first()
+        .is_some_and(|word| *word == word.to_lowercase())
+        && agent_in(&words.join(" ")).is_some()
 }
 
 fn parse_processes(output: &str) -> Vec<Process> {
@@ -267,6 +316,9 @@ fn describe(terminals: Vec<Terminal>, processes: &[Process]) -> Vec<NativeSessio
                 cwd: Path::new(&terminal.cwd)
                     .is_absolute()
                     .then_some(terminal.cwd),
+                title: terminal
+                    .title
+                    .filter(|title| agent.is_some() && !is_agent_command(title)),
             }
         })
         .collect()
@@ -419,7 +471,95 @@ mod tests {
     }
 
     fn record(session: &str, active: &str, mode: &str, tty: &str, path: &str) -> String {
-        format!("{session} {active} {mode} {tty} {} {path}\n", path.len())
+        titled(session, active, mode, tty, "1", "studio.local", path)
+    }
+
+    fn titled(
+        session: &str,
+        active: &str,
+        mode: &str,
+        tty: &str,
+        host: &str,
+        title: &str,
+        path: &str,
+    ) -> String {
+        format!(
+            "{session} {active} {mode} {tty} {host} {} {title} {} {path}\n",
+            title.len(),
+            path.len()
+        )
+    }
+
+    fn titles(output: &str, processes: &str) -> Vec<Option<String>> {
+        describe(
+            parse_terminals(output.as_bytes()),
+            &parse_processes(processes),
+        )
+        .into_iter()
+        .map(|session| session.title)
+        .collect()
+    }
+
+    #[test]
+    fn passes_on_the_title_an_agent_sets_and_no_other() {
+        let title = |id: &str, tty: &str, host: &str, title: &str| {
+            titled(&named(id), "11", "0", tty, host, title, "/work")
+        };
+        let output = [
+            title("a", "/dev/ttys001", "0", "✳ Fix login"),
+            // A shell's title can be the command it runs.
+            title("b", "/dev/ttys002", "0", "TOKEN=hunter2 make"),
+            title("c", "/dev/ttys003", "1", "studio.local"),
+            title("d", "/dev/ttys004", "0", ""),
+        ]
+        .concat();
+        let processes = "10 10 10 ttys001 claude\n20 20 20 ttys002 make\n\
+                         30 30 30 ttys003 codex\n40 40 40 ttys004 codex\n";
+        assert_eq!(
+            titles(&output, processes),
+            [Some("✳ Fix login".to_string()), None, None, None]
+        );
+    }
+
+    #[test]
+    fn the_command_that_started_an_agent_is_not_its_title() {
+        for title in [
+            "claude 'use hunter2'",
+            "TOKEN=hunter2 claude",
+            "/opt/homebrew/bin/codex --key hunter2",
+            "node /opt/lib/node_modules/openclaw/dist/index.js",
+        ] {
+            assert!(is_agent_command(title), "{title}");
+        }
+        for title in ["✳ Fix login", "Claude Code", "Teach claude to rename", ""] {
+            assert!(!is_agent_command(title), "{title}");
+        }
+    }
+
+    #[test]
+    fn a_title_is_short_plain_and_cannot_add_a_session() {
+        let forged = format!("a\n{} 11 0 /dev/ttys044 0 1 x 2 /x\n", named("b"));
+        let output = [
+            titled(&named("a"), "11", "0", "/dev/ttys001", "0", &forged, "/w"),
+            titled(
+                &named("c"),
+                "11",
+                "0",
+                "/dev/ttys003",
+                "0",
+                &"é".repeat(5000),
+                "/w",
+            ),
+        ]
+        .concat();
+        let found = titles(&output, "10 10 10 ttys001 claude\n30 30 30 ttys003 codex\n");
+        assert_eq!(found.len(), 2);
+        let first = found[0].as_deref().unwrap();
+        assert!(!first.contains(char::is_control), "{first:?}");
+        assert_eq!(
+            found[1].as_deref().map(|title| title.chars().count()),
+            Some(256)
+        );
     }
 
     #[test]
@@ -488,10 +628,11 @@ mod tests {
     fn nothing_after_a_record_that_does_not_parse_is_trusted() {
         let good = record(&named("a"), "11", "0", "/dev/ttys001", "/work");
         for broken in [
-            // A length that does not match the path.
-            format!("{} 11 0 /dev/ttys002 9 /work\n", named("b")),
+            // A length that does not match the path, or the title.
+            format!("{} 11 0 /dev/ttys002 0 1 x 9 /work\n", named("b")),
+            format!("{} 11 0 /dev/ttys002 0 9 x 5 /work\n", named("b")),
             // No length, as from a tmux that does not know the modifier.
-            format!("{} 11 0 /dev/ttys002  /work\n", named("b")),
+            format!("{} 11 0 /dev/ttys002 0  x  /work\n", named("b")),
             format!("{} 11 0\n", named("b")),
         ] {
             let output = [good.clone(), broken, good.replace("ttys001", "ttys003")].concat();
@@ -508,12 +649,14 @@ mod tests {
                 id: "a".into(),
                 tty: "ttys001".into(),
                 cwd: "/".into(),
+                title: None,
                 browsing: false,
             },
             Terminal {
                 id: "gone".into(),
                 tty: "ttys99999".into(),
                 cwd: "/".into(),
+                title: None,
                 browsing: false,
             },
         ];
@@ -546,6 +689,7 @@ mod tests {
             id: "a".into(),
             tty: "ttys99999".into(),
             cwd: "/".into(),
+            title: None,
             browsing: false,
         }];
         assert_eq!(processes_in(&gone), Ok(Vec::new()));
