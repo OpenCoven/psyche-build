@@ -1226,7 +1226,8 @@ function renderActivity(body, doc, activity, trends, spikes, agentToolCalls) {
 
   const scopeNote = Number.isFinite(agentToolCalls)
     ? 'App-wide ops and errors · Workspace tool calls' : 'App-wide ops and errors';
-  appendOptionalRowText(doc, body, 'status-context', scopeNote);
+  appendOptionalRowText(doc, body, 'status-context',
+    `Terminal line breaks include tmux redraws · ${scopeNote}`);
   if (spikes.length) {
     const list = doc.createElement('div');
     list.className = 'status-spikes';
@@ -2307,10 +2308,13 @@ export function createStatusController(options = {}) {
       (node) => typeof node?.dataset?.metric === 'string' && METRICS[node.dataset.metric],
     );
     if (!trigger) return;
+    // WebKit pointer clicks can leave focus on the page, outside the footer's Escape handler.
+    trigger.focus({ preventScroll: true });
     toggleMetric(trigger.dataset.metric);
   }
 
   function handleMoreClick() {
+    elements.more.focus({ preventScroll: true });
     noteActivity();
     const willOpen = elements.moreMenu.hidden;
     elements.moreMenu.hidden = !willOpen;
@@ -2360,11 +2364,13 @@ export function createStatusController(options = {}) {
   }
 
   function handlePinClick() {
+    elements.pin.focus({ preventScroll: true });
     noteActivity();
     togglePinnedMetric(activeTriggerMetric);
   }
 
   function handleCopyClick() {
+    elements.copy.focus({ preventScroll: true });
     noteActivity();
     void copyDiagnostics();
   }
@@ -2375,7 +2381,9 @@ export function createStatusController(options = {}) {
   }
 
   function handleScopeClick(event) {
-    const scopeName = buttonScopeValue(event?.currentTarget ?? event?.target);
+    const button = event?.currentTarget ?? event?.target;
+    button?.focus?.({ preventScroll: true });
+    const scopeName = buttonScopeValue(button);
     setScope(scopeName);
   }
 

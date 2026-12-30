@@ -4,12 +4,16 @@ import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { chromium, expect } from '@playwright/test';
+import { chromium, expect, webkit } from '@playwright/test';
 
 const web = fileURLToPath(new URL('../web/', import.meta.url));
-const browser = await chromium.launch({
-  executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
-  args: process.argv.slice(2),
+// Use --webkit to check Safari-style pointer focus behavior.
+const engine = process.argv.includes('--webkit') ? webkit : chromium;
+const browser = await engine.launch({
+  executablePath: engine === webkit
+    ? process.env.PLAYWRIGHT_WEBKIT_EXECUTABLE_PATH
+    : process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
+  args: process.argv.slice(2).filter(arg => arg !== '--webkit'),
 });
 try {
   const page = await browser.newPage({ viewport: { width: 980, height: 600 }, reducedMotion: 'reduce' });
@@ -121,10 +125,19 @@ try {
   await expect(detail).toContainText('Peak 6%');
   await expect(detail).not.toContainText('Peak 9%');
   await page.locator('#status-detail-copy').click();
+  await expect(page.locator('#status-detail-copy')).toBeFocused();
   const copy = await page.evaluate(() => window.fixtureCopy);
   assert.match(copy, /Scope: focused/);
   assert.match(copy, /CPU: 6%/);
   assert.doesNotMatch(copy, /Test shell|Build shell/);
+  await page.keyboard.press('Escape');
+  await expect(detail).toBeHidden();
+  const output = page.locator('.status-metric[data-metric="activity"]');
+  await output.click();
+  await expect(detail).toContainText('line breaks');
+  await expect(output).toBeFocused();
+  await page.locator('#status-detail-scope-workspace').click();
+  await expect(page.locator('#status-detail-scope-workspace')).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(detail).toBeHidden();
   assert.equal(await page.evaluate(() => window.fixtureWrites), 0);
