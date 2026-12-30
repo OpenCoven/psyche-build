@@ -5828,6 +5828,23 @@
     return !!token && token.policy === "suppress";
   }
 
+  // Use xterm's synchronous paste event, never a simulated key. Capture it
+  // before the usual input route so it can go through the guarded queue once.
+  function encodeImagePathPaste(thread, text) {
+    var term = thread.term;
+    if (!term?.modes?.bracketedPasteMode || !term.textarea || term.textarea.value ||
+        thread.attachmentPaste || /[\x00-\x1f\x7f-\x9f]/.test(text)) return null;
+    var chunks = [];
+    thread.attachmentPaste = chunks;
+    try {
+      term.paste(text);
+    } finally {
+      thread.attachmentPaste = null;
+    }
+    return chunks.length === 1 && chunks[0] === "\x1b[200~" + text + "\x1b[201~"
+      ? chunks[0] : null;
+  }
+
   function routeTerminalData(thread, data) {
     if (consumeTerminalDataSuppression(thread, data)) return false;
     noteShellInput(thread, data);
@@ -5915,8 +5932,17 @@
           root: thread.worktreePath, paths: paths,
         });
       },
-      send: function (text, validate, current) {
-        return sendToThread(thread, text, { validate: validate, current: current });
+      send: function (text, validate, current, imagePaste) {
+        if (imagePaste) {
+          text = encodeImagePathPaste(thread, text);
+          if (!text) return Promise.resolve(false);
+        }
+        return sendToThread(thread, text, {
+          validate: validate,
+          current: function () {
+            return current() && (!imagePaste || thread.term?.modes?.bracketedPasteMode === true);
+          },
+        });
       },
       notice: toast,
     });
@@ -5991,6 +6017,10 @@
         return registerTerminalLinkHandling(thread, term, container);
       },
       onData: function (data) {
+        if (thread.attachmentPaste) {
+          thread.attachmentPaste.push(data);
+          return;
+        }
         routeTerminalData(thread, data);
       },
       onBell: function () {

@@ -567,3 +567,23 @@ describe('attachment dispatch in the PTY input queue', () => {
     },
   );
 });
+
+describe('explicit Codex image path paste', () => {
+  it('uses xterm paste framing only with bracketed paste enabled and no composition', () => {
+    const encode = compileFunction<(thread: object, text: string) => string | null>(
+      functionSource('encodeImagePathPaste'), {},
+    );
+    const thread = { attachmentPaste: null as string[] | null, term: {
+      modes: { bracketedPasteMode: false }, textarea: { value: '' },
+      paste: (text: string) => thread.attachmentPaste?.push('\x1b[200~' + text + '\x1b[201~'),
+    } };
+    expect(encode(thread, "'/p/a.png'")).toBeNull();
+    thread.term.modes.bracketedPasteMode = true;
+    thread.term.textarea.value = 'draft';
+    expect(encode(thread, "'/p/a.png'")).toBeNull();
+    thread.term.textarea.value = '';
+    expect(encode(thread, "'/p/a.png'")).toBe("\x1b[200~'/p/a.png'\x1b[201~");
+    expect(thread.attachmentPaste).toBeNull();
+    expect(encode(thread, 'a\nb')).toBeNull();
+  });
+});
