@@ -62,6 +62,15 @@ updates:
       - dependency-name: tauri-runtime
       - dependency-name: tauri-macros
       - dependency-name: tauri-codegen
+      # Unlike the three above, these two are not ignored whole. The app's
+      # direct Windows dependencies must stay on the line that wry uses, or
+      # the Windows build fails on mismatched types, as #487 and #653 did.
+      # Patch releases on that line still arrive; the line itself moves by
+      # hand with tauri and wry.
+      - dependency-name: webview2-com
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: windows
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
 
   # Workflow and composite-action pins. Dependabot keeps the full commit SHA
   # and refreshes the trailing version comment.
