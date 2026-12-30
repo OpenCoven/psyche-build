@@ -409,6 +409,28 @@ describe('TerminalPaneController lifecycle', () => {
     expect(harness.terminals[0].writes).toHaveLength(1);
   });
 
+  it.each(['markPtyStarted', 'adoptRunningPty'] as const)(
+    'sends the current grid to the new generation after a resize during %s',
+    async activate => {
+      const { controller, frames, fits, invoke } = createHarness('resize-' + activate);
+      frames.flush();
+      await flushPromises();
+      const attempt = controller.prepareForPtyStart();
+      // Native launch captured the first grid. A fit while awaiting its reply
+      // cannot resize the new PTY yet, even if the invocation resolves.
+      fits[0].nextSize = { cols: 105, rows: 31 };
+      controller.scheduleFit();
+      frames.flush();
+      await flushPromises();
+      await controller[activate](attempt, 5);
+      frames.flush();
+      await flushPromises();
+      const bound = invoke.mock.calls.filter(([cmd, args]) => cmd === 'pty_resize' && args.generation === 5);
+      expect(bound).toHaveLength(1);
+      expect(bound[0][1]).toMatchObject({ cols: 105, rows: 31 });
+    },
+  );
+
   it('settles back to the acknowledged grid while a different resize is in flight', async () => {
     const { controller, frames, fits, invoke } = createHarness('resize-return');
     function fit(cols: number) {

@@ -843,6 +843,15 @@ export function createTerminalPaneController(
   };
   documentTarget?.addEventListener('visibilitychange', handleDocumentVisibility);
 
+  function refitActivatedPty(sync: Promise<boolean>, generation?: number): Promise<boolean> {
+    // The client commits the generation before starting visibility sync. A
+    // fit during launch may have reached no PTY, even if resize resolved.
+    if (generation !== undefined && ptyClient.currentPtyGeneration?.() === generation) {
+      controller.scheduleFit();
+    }
+    return sync;
+  }
+
   const fonts = terminal.element?.ownerDocument.fonts;
   const refit = () => controller.scheduleFit();
   const controller: TerminalPaneController = {
@@ -909,8 +918,10 @@ export function createTerminalPaneController(
     },
     prepareForPtyStart: () => ptyClient.prepareForPtyStart(),
     restoreAfterFailedPtyStart: (attempt) => ptyClient.restoreAfterFailedPtyStart(attempt),
-    adoptRunningPty: (attempt, generation) => ptyClient.adoptRunningPty(attempt, generation),
-    markPtyStarted: (attempt, generation) => ptyClient.markPtyStarted(attempt, generation),
+    adoptRunningPty: (attempt, generation) =>
+      refitActivatedPty(ptyClient.adoptRunningPty(attempt, generation), generation),
+    markPtyStarted: (attempt, generation) =>
+      refitActivatedPty(ptyClient.markPtyStarted(attempt, generation), generation),
     markPtyExited: (generation) => ptyClient.markPtyExited(generation),
     stopPtyDelivery: () => ptyClient.stopPtyDelivery(),
     dispose() {
