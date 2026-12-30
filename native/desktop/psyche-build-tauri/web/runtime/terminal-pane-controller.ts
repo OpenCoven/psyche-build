@@ -64,7 +64,14 @@ interface TerminalElement extends WidthProbe {
 export interface TerminalAdapter {
   element?: TerminalElement;
   // Optional dimensions from the same renderer used by the vendored FitAddon.
-  _core?: { _renderService?: { dimensions?: { device?: { cell?: { width?: number } } } } };
+  _core?: {
+    _renderService?: { dimensions?: { device?: { cell?: { width?: number } } } };
+    _bufferService?: { buffers?: { alt?: {
+      lines: { length: number; maxLength: number };
+      ybase: number;
+      resize(cols: number, rows: number): void;
+    } } };
+  };
   resize?(cols: number, rows: number): void;
   cols: number;
   rows: number;
@@ -271,7 +278,17 @@ export function canvasColumns(width: number, cell: number, reserved: number): nu
 // FitAddon truncates the parent width before subtracting the scroll track.
 // Keep its vertical sizing and fallback, but use the rendered horizontal
 // geometry when xterm exposes a measurable screen and scrollbar.
-function fitTerminal(terminal: TerminalAdapter, addon: FitAddonAdapter): void {
+export function fitTerminal(terminal: TerminalAdapter, addon: FitAddonAdapter): void {
+  // xterm 6 leaves the empty alternate buffer's capacity at its previous
+  // height on shrink. Once filled it can acquire a scroll offset even though
+  // alternate screens have no history. A subsequent grow can then leave
+  // fewer lines than rows, stalling the parser and its write callback.
+  // Reconcile only that stale capacity at the current grid, before fitting.
+  const alt = terminal._core?._bufferService?.buffers?.alt;
+  if (alt?.lines && alt.ybase > 0 && alt.lines.maxLength > terminal.rows &&
+      alt.lines.length === terminal.rows + alt.ybase && typeof alt.resize === 'function') {
+    alt.resize(terminal.cols, terminal.rows);
+  }
   const root = terminal.element;
   const screen = root?.querySelector('.xterm-screen');
   const scrollbar = root?.querySelector('.scrollbar.vertical');

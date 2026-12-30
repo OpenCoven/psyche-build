@@ -1096,3 +1096,37 @@ describe('whole CSS pixel xterm canvas', () => {
     }
   });
 });
+
+describe('vendored xterm alternate screen resize', () => {
+  it.each([44, 146])('preserves a full alternate grid through grow/shrink/grow at %i columns', async cols => {
+    const { createRequire } = await import('node:module');
+    const { fitTerminal } = await import('../native/desktop/psyche-build-tauri/web/runtime/terminal-pane-controller');
+    const { Terminal } = createRequire(import.meta.url)(resolve('native/desktop/psyche-build-tauri/web/xterm.js'));
+    const term = new Terminal({ allowProposedApi: true, cols: 80, rows: 24 });
+    const write = (text: string) => new Promise<void>(resolve => term.write(text, resolve));
+    const fit = (width: number, height: number) => fitTerminal(term, {
+      fit: () => term.resize(width, height), dispose() {},
+    });
+    try {
+      fit(57, 30);
+      fit(44, 22);
+      await write('normal history\r\n'.repeat(50));
+      await write('\x1b[?1049h' + '\r\n'.repeat(32) + '\x1b[21;1Hvisible');
+      fit(cols, 34);
+      expect(term.buffer.active.type).toBe('alternate');
+      expect(term.buffer.active.getLine(20).translateToString(true)).toBe('visible');
+      await write('\x1b[34;1H');
+      fit(122, 29);
+      fit(157, 37);
+      // Check before writing. A missing line stops xterm's parser and the
+      // callback that authorizes the next PTY acknowledgement never runs.
+      expect(term.buffer.active.length).toBe(term.rows);
+      await write('\x1b[H' + '\n'.repeat(36) + 'last');
+      expect(term.buffer.active.getLine(36).translateToString(true)).toBe('last');
+      await write('\x1b[?1049l');
+      expect(term.buffer.normal.getLine(0).translateToString(true)).toContain('normal history');
+    } finally {
+      term.dispose();
+    }
+  });
+});
