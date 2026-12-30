@@ -54,6 +54,10 @@ try {
           if (command === 'native_session_list') return sessionStorage.getItem('restore') ? ['a', 'b'] : [];
           if (command === 'workspace_metrics') {
             window.fixturePolls++;
+            if (window.holdNextPoll) {
+              window.holdNextPoll = false;
+              await new Promise(resolve => { window.releasePoll = resolve; });
+            }
             const threadId = args.scope?.threadId;
             const cpuPercent = threadId === 'a' ? 9 : threadId === 'b' ? 6 : 15;
             return {
@@ -157,6 +161,8 @@ try {
   await page.locator('#status-scope-focused').click();
   await perf.click();
   await expect(detail).toContainText('Peak 6%');
+  await page.evaluate(() => { window.holdNextPoll = true; });
+  await page.waitForFunction(() => typeof window.releasePoll === 'function');
   const beforeHide = await page.evaluate(() => {
     Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
     Object.defineProperty(document, 'hidden', { configurable: true, value: true });
@@ -166,7 +172,11 @@ try {
   await page.locator('.terminal-pane[data-thread-id="a"] .xterm').click();
   await expect(detail).toContainText('Build shell');
   await expect(detail).not.toContainText('Peak 6%');
+  await page.evaluate(() => window.releasePoll());
+  // Let the late native promise and the refresh queue drain before restoring visibility.
+  await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 0)));
   assert.equal(await page.evaluate(() => window.fixturePolls), beforeHide);
+  await expect(detail).not.toContainText('Peak 6%');
   await page.evaluate(() => {
     Reflect.deleteProperty(document, 'visibilityState');
     Reflect.deleteProperty(document, 'hidden');

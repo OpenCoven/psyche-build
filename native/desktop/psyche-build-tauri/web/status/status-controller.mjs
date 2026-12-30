@@ -2215,7 +2215,7 @@ export function createStatusController(options = {}) {
       }
       if (superseded) {
         // Snapshot applicability is scope-bound, but native bridge health is global.
-        refreshQueued = true;
+        if (!documentHidden(doc)) refreshQueued = true;
         return lastView;
       }
       context = currentContext;
@@ -2286,6 +2286,9 @@ export function createStatusController(options = {}) {
 
   function handleVisibilityChange() {
     if (documentHidden(doc)) {
+      // Drop automatic work from before suspension. Explicit requests made
+      // while hidden can still queue, and returning always requests fresh data.
+      refreshQueued = false;
       const status = resolveNativeHealthStatus(nativeHealth, now());
       if (!nativeHealth.error && ['ready', 'refreshing', 'paused'].includes(status)) {
         nativeHealth.samplingPhase = 'paused';
@@ -2494,7 +2497,10 @@ export function createStatusController(options = {}) {
 
   function render(sample) {
     if (sample) {
-      const sampledAt = finiteNumber(sample.sampledAt) ?? now();
+      // A selection update supplies context without sampling any measurements.
+      const contextOnly = sample.context && !sample.nativeSnapshot && !sample.activity && !sample.frame;
+      const sampledAt = finiteNumber(sample.sampledAt)
+        ?? (contextOnly ? lastSampleContext?.sampledAt : null) ?? now();
       const context = sample.context ?? getContext();
       const scopeState = sample.scopeState ?? effectiveScopeForContext(context);
       syncScope(context, scopeState);

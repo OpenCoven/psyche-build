@@ -2392,3 +2392,53 @@ it('updates visible stale labels on the reading deadline before the resumed brid
   expect(status()).toBe('Disconnected');
   controller.stop();
 });
+
+it('keeps the original measurement time when only the context changes', async () => {
+  const { controller, clock, doc } = createHarness({ fetchMetrics: async () => buildNativeSnapshot() });
+  controller.start();
+  await flushMicrotasks();
+  await clock.advance(0);
+  const before = controller.render()?.diagnostics.sampledAt;
+  expect(before).toBe(clock.now());
+  doc.hidden = true;
+  doc.dispatch('visibilitychange');
+  await clock.advance(15_000);
+  const after = controller.render({ context: { activeThreadId: null, threads: [] } });
+  expect(after?.diagnostics.sampledAt).toBe(before);
+  expect(after?.labels.performance).toBe('Stale');
+  controller.stop();
+});
+
+it.each([false, true])('defers superseded requests while hidden, queued before hide = %s', async queued => {
+  const pending = createDeferred<unknown>();
+  let calls = 0;
+  let selected = 'a';
+  const context = () => ({
+    activeThreadId: selected,
+    threads: ['a', 'b'].map(id => ({ id, name: id, processBacked: true })),
+  });
+  const { controller, doc, clock } = createHarness({
+    getContext: context,
+    fetchMetrics: async () => ++calls === 2 ? pending.promise : buildNativeSnapshot(),
+  });
+  controller.start();
+  await flushMicrotasks();
+  await clock.advance(0);
+  const inFlight = controller.setScope('focused');
+  await flushMicrotasks();
+  if (queued) controller.refresh();
+  doc.hidden = true;
+  doc.dispatch('visibilitychange');
+  selected = 'b';
+  controller.render({ context: context() });
+  pending.resolve(buildNativeSnapshot());
+  await inFlight;
+  await clock.advance(1000);
+  await flushMicrotasks();
+  expect(calls).toBe(2);
+  doc.hidden = false;
+  doc.dispatch('visibilitychange');
+  await flushMicrotasks();
+  expect(calls).toBe(3);
+  controller.stop();
+});
