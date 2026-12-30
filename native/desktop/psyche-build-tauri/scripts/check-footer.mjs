@@ -29,6 +29,7 @@ try {
   });
   await page.addInitScript(() => {
     window.fixtureWrites = 0;
+    window.fixturePolls = 0;
     window.__TAURI__ = {
       event: { listen: async () => () => {} },
       core: {
@@ -52,6 +53,7 @@ try {
           if (command === 'app_environment') return { main_document: 1, acceptance_profile: true };
           if (command === 'native_session_list') return sessionStorage.getItem('restore') ? ['a', 'b'] : [];
           if (command === 'workspace_metrics') {
+            window.fixturePolls++;
             const threadId = args.scope?.threadId;
             const cpuPercent = threadId === 'a' ? 9 : threadId === 'b' ? 6 : 15;
             return {
@@ -140,6 +142,17 @@ try {
   await expect(page.locator('#status-detail-scope-workspace')).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(detail).toBeHidden();
+  await more.click();
+  for (const key of ['more-later:performance', 'more-show:fps']) {
+    const control = page.locator(`[data-focus-key="${key}"]`);
+    await control.click();
+    await expect(control).toBeFocused();
+    const polls = await page.evaluate(() => window.fixturePolls);
+    await page.waitForFunction(before => window.fixturePolls > before, polls);
+    await expect(control).toBeFocused();
+  }
+  await page.keyboard.press('Escape');
+  await expect(more).toBeFocused();
   assert.equal(await page.evaluate(() => window.fixtureWrites), 0);
   await expect(page.locator('.boot-error')).toHaveCount(0);
   assert.deepEqual(errors, []);

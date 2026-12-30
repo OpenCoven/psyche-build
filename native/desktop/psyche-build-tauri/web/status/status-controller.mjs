@@ -2340,6 +2340,7 @@ export function createStatusController(options = {}) {
       openMetric(id, true);
       return;
     }
+    control.focus({ preventScroll: true });
     if (control.dataset.moreAction === 'move-earlier') {
       moveMetric(id, -1);
       return;
@@ -2360,6 +2361,7 @@ export function createStatusController(options = {}) {
 
     const id = control.dataset.metric;
     if (!id || !METRICS[id]) return;
+    control.focus({ preventScroll: true });
     toggleVisibleMetric(id, control.checked === true);
   }
 
