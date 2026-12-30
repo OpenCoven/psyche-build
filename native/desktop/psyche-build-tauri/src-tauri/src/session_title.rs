@@ -3,8 +3,11 @@
 //! Settings. The prompt goes to the CLI's standard input, so it never shows in
 //! a process list, and neither it nor the reply is logged or put in an error.
 
+use once_cell::sync::Lazy;
+use parking_lot::Mutex;
+use std::collections::HashSet;
 use std::io::{Read, Write};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 const TIMEOUT: Duration = Duration::from_secs(20);
@@ -52,7 +55,59 @@ fn has_ended(child: &mut Child) -> std::io::Result<bool> {
 /// Two at a time: starting several agents at once must not start as many CLIs.
 static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 
-fn title_from(claude: &str, prompt: &str, timeout: Duration) -> Result<String, String> {
+/// The process groups of the CLIs that run now. One leaves the list under the
+/// same lock as it is collected, so no number here can belong to anything else.
+#[derive(Default)]
+struct Running(Mutex<HashSet<u32>>);
+
+static RUNNING: Lazy<Running> = Lazy::new(Running::default);
+
+impl Running {
+    /// End the CLI and what it started, which also lets go of the pipes.
+    fn end(&self, child: &mut Child) -> std::io::Result<ExitStatus> {
+        let mut running = self.0.lock();
+        kill_group(child.id());
+        let _ = child.kill();
+        let status = child.wait();
+        running.remove(&child.id());
+        status
+    }
+
+    fn end_all(&self) {
+        // Quitting never waits long for this.
+        if let Some(running) = self.0.try_lock_for(Duration::from_secs(1)) {
+            running.iter().for_each(|group| kill_group(*group));
+        }
+    }
+}
+
+#[cfg(unix)]
+fn kill_group(group: u32) {
+    unsafe {
+        libc::kill(-(group as i32), libc::SIGKILL);
+    }
+}
+
+#[cfg(not(unix))]
+fn kill_group(_group: u32) {}
+
+/// Takes the running CLIs down with the app, which is what times them.
+pub(crate) fn plugin<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
+    tauri::plugin::Builder::new("session-title")
+        .on_event(|_, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                RUNNING.end_all();
+            }
+        })
+        .build()
+}
+
+fn title_from(
+    claude: &str,
+    prompt: &str,
+    timeout: Duration,
+    running: &Running,
+) -> Result<String, String> {
     let prompt = prompt
         .trim()
         .chars()
@@ -76,9 +131,14 @@ fn title_from(claude: &str, prompt: &str, timeout: Duration) -> Result<String, S
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
-    let mut child = command
-        .spawn()
-        .map_err(|_| "the Claude CLI did not start")?;
+    let mut child = {
+        let mut running = running.0.lock();
+        let child = command
+            .spawn()
+            .map_err(|_| "the Claude CLI did not start")?;
+        running.insert(child.id());
+        child
+    };
     let input = child.stdin.take();
     let output = child.stdout.take();
     // Threads, because a CLI that neither reads nor closes its input, or never
@@ -106,13 +166,7 @@ fn title_from(claude: &str, prompt: &str, timeout: Duration) -> Result<String, S
             _ => break false,
         }
     };
-    // What the CLI started goes with it, and lets go of the pipes.
-    #[cfg(unix)]
-    unsafe {
-        libc::kill(-(child.id() as i32), libc::SIGKILL);
-    }
-    let _ = child.kill();
-    let status = child.wait();
+    let status = running.end(&mut child);
     if !ended {
         return Err("the Claude CLI took too long".into());
     }
@@ -143,7 +197,7 @@ pub(crate) async fn session_title_generate(
     let _slot = SLOTS.acquire().await.map_err(|_| "titles are off")?;
     tauri::async_runtime::spawn_blocking(move || {
         let claude = crate::which_on_path("claude").ok_or("the Claude CLI is not installed")?;
-        title_from(&claude, &prompt, TIMEOUT)
+        title_from(&claude, &prompt, TIMEOUT, &RUNNING)
     })
     .await
     .map_err(|_| "the title request stopped".to_string())?
@@ -166,6 +220,10 @@ mod tests {
 
     fn read(folder: &Path, name: &str) -> String {
         std::fs::read_to_string(folder.join(name)).unwrap()
+    }
+
+    fn title_from(claude: &str, prompt: &str, timeout: Duration) -> Result<String, String> {
+        super::title_from(claude, prompt, timeout, &Running::default())
     }
 
     const SOON: Duration = Duration::from_secs(10);
@@ -253,13 +311,46 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let detach = "perl -MPOSIX -e 'POSIX::setsid(); sleep 8' &";
         for (body, timeout) in [
-            (format!("cat >/dev/null; {detach} echo 'Fix login'"), SOON),
+            // Time for the child to move away first.
+            (
+                format!("cat >/dev/null; {detach} sleep 0.5; echo 'Fix login'"),
+                SOON,
+            ),
             (format!("{detach} sleep 60"), Duration::from_millis(500)),
         ] {
             let started = Instant::now();
             let _ = title_from(&cli(folder.path(), &body), "fix the login", timeout);
             assert!(started.elapsed() < Duration::from_secs(4), "{body}");
         }
+    }
+
+    #[test]
+    fn a_cli_still_running_ends_with_the_app() {
+        let folder = tempfile::tempdir().unwrap();
+        let claude = cli(
+            folder.path(),
+            "sleep 60 & echo $! >\"$OUT/child\"; sleep 60",
+        );
+        let running = Running::default();
+        let started = Instant::now();
+        std::thread::scope(|scope| {
+            let title = scope.spawn(|| super::title_from(&claude, "fix the login", SOON, &running));
+            while !std::fs::read_to_string(folder.path().join("child"))
+                .is_ok_and(|pid| pid.ends_with('\n'))
+            {
+                assert!(started.elapsed() < Duration::from_secs(5));
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            running.end_all();
+            assert!(title.join().unwrap().is_err());
+        });
+        assert!(started.elapsed() < Duration::from_secs(8));
+        assert!(running.0.lock().is_empty());
+        let pid: i32 = read(folder.path(), "child").trim().parse().unwrap();
+        assert!((0..100).any(|_| {
+            std::thread::sleep(Duration::from_millis(20));
+            unsafe { libc::kill(pid, 0) == -1 }
+        }));
     }
 
     #[test]

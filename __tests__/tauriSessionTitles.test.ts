@@ -71,6 +71,7 @@ describe('titles from a model', () => {
     'I cannot help with that',
     "I'm not sure what to name this",
     "Here's a title",
+    'Here you go: Fix login',
   ])('rejects %j', (raw) => { expect(modelTitle(raw)).toBe(''); });
 });
 

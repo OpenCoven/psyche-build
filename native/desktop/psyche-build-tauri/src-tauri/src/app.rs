@@ -78,6 +78,7 @@ pub fn run() {
             )
             .plugin(tauri_plugin_dialog::init())
             .plugin(tauri_plugin_clipboard_manager::init())
+            .plugin(session_title::plugin())
     };
     builder
         .manage(runtime_diagnostics_state)

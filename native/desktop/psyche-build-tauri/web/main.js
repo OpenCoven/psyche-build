@@ -3599,6 +3599,8 @@
   function noteShellInput(thread, data) {
     if (!isShellThread(thread) || !thread.term || PsycheTerminalInput.isTerminalReport(data)) return;
     var suggestion = shellSuggestionState(thread);
+    // Ctrl+Z puts an agent aside. Look at once: titles are the shell's now.
+    if (data === "\x1a") scheduleSessionActivity(true);
     // Ctrl+B is tmux's prefix: the keys after it, copy mode's say, go to tmux,
     // not the shell, until the next look at the pane says otherwise.
     if (/[\r\x03\x04\x02]/.test(data)) {

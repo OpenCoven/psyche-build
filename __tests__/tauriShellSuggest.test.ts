@@ -517,6 +517,13 @@ describe('suggestions in a shell pane', () => {
     expect(pane.ghost()).toBe('tags');
   });
 
+  it('looks at the session again when Ctrl+Z puts an agent aside', async () => {
+    const pane = page();
+    pane.scheduleSessionActivity.mockClear();
+    await pane.type('\x1a');
+    expect(pane.scheduleSessionActivity).toHaveBeenCalledWith(true);
+  });
+
   it('records nothing half typed, when part of a line is not yet on screen', async () => {
     const pane = page();
     await pane.type('git push --ta');

@@ -294,6 +294,8 @@ type SeenTitles = HashMap<String, (i32, Option<String>)>;
 
 /// The title, once it is known to be the agent's own. The one it started under
 /// can be the shell's, which may spell out the command, so that one never counts.
+/// An agent that sets one title before it is first seen, and never another, goes
+/// without: there is no telling that title from the shell's.
 fn own_title(
     seen: &mut SeenTitles,
     id: &str,
@@ -313,11 +315,8 @@ fn own_title(
     title.filter(|title| before.1.as_ref() != Some(title) && !is_agent_command(title))
 }
 
-fn describe(
-    terminals: Vec<Terminal>,
-    processes: &[Process],
-    seen: &mut SeenTitles,
-) -> Vec<NativeSessionActivity> {
+/// What runs in front on each terminal.
+fn foreground(processes: &[Process]) -> HashMap<&str, Vec<&Process>> {
     let mut foreground: HashMap<&str, Vec<&Process>> = HashMap::new();
     for process in processes {
         if process.group == process.foreground {
@@ -329,6 +328,25 @@ fn describe(
         // some of those are other agents.
         group.sort_by_key(|process| (process.pid != process.group, process.pid));
     }
+    foreground
+}
+
+fn agent_of(group: &[&Process]) -> Option<(&'static str, i32)> {
+    group
+        .iter()
+        .find_map(|process| Some((agent_in(&process.command)?, process.pid)))
+}
+
+/// `processes` were listed before the terminals were read and `after` once they
+/// had been. Only an agent in front both times can have set the title between.
+fn describe(
+    terminals: Vec<Terminal>,
+    processes: &[Process],
+    after: &[Process],
+    seen: &mut SeenTitles,
+) -> Vec<NativeSessionActivity> {
+    let foreground_after = foreground(after);
+    let foreground = foreground(processes);
     seen.retain(|id, _| terminals.iter().any(|terminal| terminal.id == *id));
     terminals
         .into_iter()
@@ -337,12 +355,13 @@ fn describe(
                 .get(terminal.tty.as_str())
                 .map(Vec::as_slice)
                 .unwrap_or_default();
-            let found = group
-                .iter()
-                .find_map(|process| Some((agent_in(&process.command)?, process.pid)));
+            let found = agent_of(group);
+            let stayed = foreground_after
+                .get(terminal.tty.as_str())
+                .is_some_and(|group| agent_of(group) == found);
             let agent = found.map(|(agent, _)| agent);
             let process = found.map(|(_, process)| process);
-            let title = own_title(seen, &terminal.id, process, terminal.title);
+            let title = own_title(seen, &terminal.id, process, terminal.title).filter(|_| stayed);
             NativeSessionActivity {
                 id: terminal.id,
                 agent,
@@ -405,7 +424,17 @@ fn read_session_activity() -> Result<Vec<NativeSessionActivity>, String> {
         return Ok(Vec::new());
     }
     let processes = processes_on(&listing?, &terminals);
-    Ok(describe(terminals, &processes, &mut seen))
+    // Listed again, because an agent that quit in between leaves the shell's
+    // title behind. Without an agent there is no title to check.
+    let after = if processes
+        .iter()
+        .any(|process| agent_in(&process.command).is_some())
+    {
+        processes_on(&list_processes().unwrap_or_default(), &terminals)
+    } else {
+        Vec::new()
+    };
+    Ok(describe(terminals, &processes, &after, &mut seen))
 }
 
 #[tauri::command]
@@ -535,7 +564,7 @@ mod tests {
             for terminal in &mut terminals {
                 terminal.title = terminal.title.take().filter(|_| titled);
             }
-            describe(terminals, &processes, &mut seen)
+            describe(terminals, &processes, &processes, &mut seen)
         };
         poll(false);
         poll(true)
@@ -590,6 +619,35 @@ mod tests {
                 own_title(&mut seen, "a", *agent, title)
             })
             .collect()
+    }
+
+    #[test]
+    fn a_title_read_while_the_agent_quits_is_not_passed_on() {
+        let process = |pid, command: &str| Process {
+            pid,
+            group: pid,
+            foreground: pid,
+            tty: "ttys001".into(),
+            command: command.into(),
+        };
+        let poll = |after: Process| {
+            let terminal = |title: &str| Terminal {
+                id: "a".into(),
+                tty: "ttys001".into(),
+                cwd: "/repo".into(),
+                browsing: false,
+                title: Some(title.into()),
+            };
+            let agent = [process(10, "claude")];
+            let mut seen = HashMap::new();
+            describe(vec![terminal("~")], &agent, &agent, &mut seen);
+            describe(vec![terminal("my shell")], &agent, &[after], &mut seen)
+                .remove(0)
+                .title
+        };
+        assert_eq!(poll(process(5, "-zsh")), None);
+        assert_eq!(poll(process(20, "claude")), None);
+        assert_eq!(poll(process(10, "claude")).as_deref(), Some("my shell"));
     }
 
     #[test]
@@ -676,7 +734,7 @@ mod tests {
              300 300 300 ttys007 -zsh\n\
              junk\n",
         );
-        let sessions = describe(terminals, &processes, &mut HashMap::new());
+        let sessions = describe(terminals, &processes, &processes, &mut HashMap::new());
         let summary = sessions
             .iter()
             .map(|s| (s.id.as_str(), s.agent, s.at_prompt, s.cwd.as_deref()))
