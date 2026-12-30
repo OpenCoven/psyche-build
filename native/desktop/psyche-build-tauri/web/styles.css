@@ -5790,6 +5790,9 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
 }
 .attachment-strip:not([hidden]) {
   display: flex;
+  flex-wrap: wrap;
+  max-height: min(50%, 128px);
+  align-content: flex-start;
   align-items: center;
   flex: none;
   gap: 4px;
@@ -5800,11 +5803,12 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
   white-space: nowrap;
   border-bottom: 1px solid var(--border);
 }
-.attachment-strip > * { flex: none; }
+.attachment-strip > * { flex: none; max-width: 100%; }
+.attachment-strip [role="status"] { white-space: normal; overflow-wrap: anywhere; }
 .attachment-strip button { border-color: var(--border); }
 .attachment-strip .attachment-item {
   display: block;
-  max-width: 175px;
+  max-width: min(100%, 175px);
   overflow: hidden;
   text-overflow: ellipsis;
 }

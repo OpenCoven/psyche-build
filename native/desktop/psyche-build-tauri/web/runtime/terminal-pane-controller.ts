@@ -49,6 +49,7 @@ interface TerminalElement extends WidthProbe {
   querySelector(selector: string): WidthProbe | null;
   ownerDocument: {
     defaultView: {
+      devicePixelRatio?: number;
       getComputedStyle(root: TerminalElement): { paddingLeft: string; paddingRight: string };
     } | null;
     fonts?: {
@@ -62,6 +63,8 @@ interface TerminalElement extends WidthProbe {
 
 export interface TerminalAdapter {
   element?: TerminalElement;
+  // Optional dimensions from the same renderer used by the vendored FitAddon.
+  _core?: { _renderService?: { dimensions?: { device?: { cell?: { width?: number } } } } };
   resize?(cols: number, rows: number): void;
   cols: number;
   rows: number;
@@ -254,6 +257,17 @@ export function measuredColumns(width: number, cell: number, reserved: number): 
   return Math.floor((width - reserved) / cell + 1e-9);
 }
 
+// Both vendored renderers round the complete canvas to whole CSS pixels.
+// Dividing the previous rounded canvas by its column count compounds that
+// rounding error when a narrow pane becomes wide.
+export function canvasColumns(width: number, cell: number, reserved: number): number | null {
+  if (measuredColumns(width, cell, reserved) === null) return null;
+  const available = width - reserved;
+  const lower = Math.floor(available / cell);
+  if (Math.round(lower * cell) > available) return lower > 2 ? lower - 1 : null;
+  return Math.round((lower + 1) * cell) <= available ? lower + 1 : lower;
+}
+
 // FitAddon truncates the parent width before subtracting the scroll track.
 // Keep its vertical sizing and fallback, but use the rendered horizontal
 // geometry when xterm exposes a measurable screen and scrollbar.
@@ -271,7 +285,12 @@ function fitTerminal(terminal: TerminalAdapter, addon: FitAddonAdapter): void {
   // A faded scroll track still needs space when scrollback becomes active.
   if (!(track > 0)) return addon.fit();
   const cell = screen.getBoundingClientRect().width / terminal.cols;
-  const cols = measuredColumns(width, cell, Math.max(track, ruler));
+  const deviceCell = terminal._core?._renderService?.dimensions?.device?.cell?.width;
+  const scale = root.ownerDocument.defaultView?.devicePixelRatio;
+  const reserved = Math.max(track, ruler);
+  const cols = deviceCell && scale && Math.abs(deviceCell / scale * terminal.cols - screen.getBoundingClientRect().width) <= 0.51
+    ? canvasColumns(width, deviceCell / scale, reserved)
+    : measuredColumns(width, cell, reserved);
   if (cols === null) return addon.fit();
   if (cols !== terminal.cols || proposed.rows !== terminal.rows) terminal.resize(cols, proposed.rows);
 }

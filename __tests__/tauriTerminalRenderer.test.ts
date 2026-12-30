@@ -1078,3 +1078,21 @@ describe('measured terminal columns', () => {
     }
   });
 });
+
+describe('whole CSS pixel xterm canvas', () => {
+  it('fits the largest rounded canvas even when the previous grid rounded its cell up', async () => {
+    const { canvasColumns } = await import('../native/desktop/psyche-build-tauri/web/runtime/terminal-pane-controller');
+    expect(canvasColumns(288, 7.827, 14)).toBe(35);
+    expect(canvasColumns(1399.5, 7.827, 14)).toBe(177);
+    expect(canvasColumns(201.5, 7.5, 14)).toBe(24);
+    for (const cell of [7.25, 7.5, 7.827, 8.05, 8.4]) {
+      for (let q = 750; q <= 6000; q++) {
+        const available = q / 4 - 14;
+        const cols = canvasColumns(q / 4, cell, 14)!;
+        if (Math.round(cols * cell) > available || Math.round((cols + 1) * cell) <= available) {
+          throw new Error('non-maximal canvas at ' + available);
+        }
+      }
+    }
+  });
+});

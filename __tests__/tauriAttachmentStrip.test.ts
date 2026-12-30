@@ -130,3 +130,11 @@ it('requires explicit single-image paste intent and never adds Enter', async () 
   expect(f.send).toHaveBeenCalledWith(f.writes[0], expect.any(Function), expect.any(Function), true);
   expect(f.notice).toHaveBeenCalledWith(expect.stringContaining('preview'));
 });
+
+it('bounds review height and wraps controls instead of clipping them horizontally', async () => {
+  const { readFileSync } = await import('node:fs');
+  const css = readFileSync('native/desktop/psyche-build-tauri/web/styles.css', 'utf8');
+  const rule = css.match(/\.attachment-strip:not\(\[hidden\]\)\s*\{([^}]*)\}/)?.[1];
+  expect(rule).toContain('flex-wrap: wrap');
+  expect(rule).toMatch(/max-height: min\(/);
+});
