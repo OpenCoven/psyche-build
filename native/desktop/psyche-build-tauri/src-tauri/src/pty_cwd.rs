@@ -55,6 +55,12 @@ pub(crate) struct OpenedPtyCwd {
 }
 
 impl OpenedPtyCwd {
+    #[cfg(unix)]
+    pub(crate) fn directory_identity(&self) -> Option<(u64, u64)> {
+        let meta = self._directory.metadata().ok()?;
+        Some((meta.dev(), meta.ino()))
+    }
+
     pub(crate) fn configure_command_cwd(&self, command: &mut CommandBuilder) -> Result<(), String> {
         #[cfg(unix)]
         {

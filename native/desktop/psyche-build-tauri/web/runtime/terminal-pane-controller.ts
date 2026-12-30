@@ -41,7 +41,38 @@ export interface TerminalContainer {
   clientHeight: number;
 }
 
+interface WidthProbe {
+  getBoundingClientRect(): { width: number };
+}
+
+interface TerminalElement extends WidthProbe {
+  querySelector(selector: string): WidthProbe | null;
+  ownerDocument: {
+    defaultView: {
+      devicePixelRatio?: number;
+      getComputedStyle(root: TerminalElement): { paddingLeft: string; paddingRight: string };
+    } | null;
+    fonts?: {
+      status: string;
+      ready: Promise<unknown>;
+      addEventListener(name: string, listener: () => void): void;
+      removeEventListener(name: string, listener: () => void): void;
+    };
+  };
+}
+
 export interface TerminalAdapter {
+  element?: TerminalElement;
+  // Optional dimensions from the same renderer used by the vendored FitAddon.
+  _core?: {
+    _renderService?: { dimensions?: { device?: { cell?: { width?: number } } } };
+    _bufferService?: { buffers?: { alt?: {
+      lines: { length: number; maxLength: number };
+      ybase: number;
+      resize(cols: number, rows: number): void;
+    } } };
+  };
+  resize?(cols: number, rows: number): void;
   cols: number;
   rows: number;
   options?: Record<string, unknown>;
@@ -63,6 +94,7 @@ export interface TerminalAdapter {
 }
 
 export interface FitAddonAdapter extends TerminalDisposable {
+  proposeDimensions?(): { cols: number; rows: number } | undefined;
   fit(): void;
 }
 
@@ -226,6 +258,61 @@ function defaultTerminalFactory(options: Record<string, unknown>): TerminalAdapt
   return new Terminal(options);
 }
 
+export function measuredColumns(width: number, cell: number, reserved: number): number | null {
+  if (![width, cell, reserved].every(Number.isFinite) || cell <= 0 || reserved < 0 ||
+      width - reserved < 2 * cell) return null;
+  return Math.floor((width - reserved) / cell + 1e-9);
+}
+
+// Both vendored renderers round the complete canvas to whole CSS pixels.
+// Dividing the previous rounded canvas by its column count compounds that
+// rounding error when a narrow pane becomes wide.
+export function canvasColumns(width: number, cell: number, reserved: number): number | null {
+  if (measuredColumns(width, cell, reserved) === null) return null;
+  const available = width - reserved;
+  const lower = Math.floor(available / cell);
+  if (Math.round(lower * cell) > available) return lower > 2 ? lower - 1 : null;
+  return Math.round((lower + 1) * cell) <= available ? lower + 1 : lower;
+}
+
+// FitAddon truncates the parent width before subtracting the scroll track.
+// Keep its vertical sizing and fallback, but use the rendered horizontal
+// geometry when xterm exposes a measurable screen and scrollbar.
+export function fitTerminal(terminal: TerminalAdapter, addon: FitAddonAdapter): void {
+  // xterm 6 leaves the empty alternate buffer's capacity at its previous
+  // height on shrink. Once filled it can acquire a scroll offset even though
+  // alternate screens have no history. A subsequent grow can then leave
+  // fewer lines than rows, stalling the parser and its write callback.
+  // Reconcile only that stale capacity at the current grid, before fitting.
+  // Never touch a no-op refit. An internal resize resets scrolling margins.
+  const proposed = addon.proposeDimensions?.();
+  const alt = terminal._core?._bufferService?.buffers?.alt;
+  if (proposed && proposed.rows > terminal.rows && alt?.lines && alt.ybase > 0 && alt.lines.maxLength > terminal.rows &&
+      alt.lines.length === terminal.rows + alt.ybase && typeof alt.resize === 'function') {
+    alt.resize(terminal.cols, terminal.rows);
+  }
+  const root = terminal.element;
+  const screen = root?.querySelector('.xterm-screen');
+  const scrollbar = root?.querySelector('.scrollbar.vertical');
+  if (!root || !screen || !scrollbar || !terminal.resize || !proposed) return addon.fit();
+  const style = root.ownerDocument.defaultView?.getComputedStyle(root);
+  if (!style) return addon.fit();
+  const width = root.getBoundingClientRect().width - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+  const track = scrollbar.getBoundingClientRect().width;
+  const ruler = root.querySelector('.xterm-decoration-overview-ruler')?.getBoundingClientRect().width ?? 0;
+  // A faded scroll track still needs space when scrollback becomes active.
+  if (!(track > 0)) return addon.fit();
+  const cell = screen.getBoundingClientRect().width / terminal.cols;
+  const deviceCell = terminal._core?._renderService?.dimensions?.device?.cell?.width;
+  const scale = root.ownerDocument.defaultView?.devicePixelRatio;
+  const reserved = Math.max(track, ruler);
+  const cols = deviceCell && scale && Math.abs(deviceCell / scale * terminal.cols - screen.getBoundingClientRect().width) <= 0.51
+    ? canvasColumns(width, deviceCell / scale, reserved)
+    : measuredColumns(width, cell, reserved);
+  if (cols === null) return addon.fit();
+  if (cols !== terminal.cols || proposed.rows !== terminal.rows) terminal.resize(cols, proposed.rows);
+}
+
 function defaultFitAddonFactory(): FitAddonAdapter | null {
   const namespace = globalConstructor<{ FitAddon?: new () => FitAddonAdapter }>('FitAddon');
   return namespace?.FitAddon ? new namespace.FitAddon() : null;
@@ -312,8 +399,9 @@ export function createTerminalPaneController(
   let lastHiddenDrainAt = isEffectivelyVisible(visibility)
     ? Number.NEGATIVE_INFINITY
     : (options.now ?? Date.now)();
-  let lastSentDimensions: { cols: number; rows: number } | null = null;
-  let pendingDimensions: { cols: number; rows: number } | null = null;
+  type Grid = { cols: number; rows: number; generation: number | null };
+  let lastSentDimensions: Grid | null = null;
+  let pendingDimensions: Grid | null = null;
   let resizeFlight: Promise<void> | null = null;
   const ptyWrites: QueuedWrite[] = [];
   let syntheticWrite: QueuedWrite | null = null;
@@ -517,13 +605,19 @@ export function createTerminalPaneController(
     if (disposed || resizeFlight || !pendingDimensions) return;
     const dimensions = pendingDimensions;
     pendingDimensions = null;
+    const nativeGeneration = ptyClient.currentPtyGeneration?.() ?? null;
+    if (nativeGeneration !== dimensions.generation || !canFit()) {
+      fitPending = true;
+      if (canFit()) scheduleVisibleDelivery();
+      return;
+    }
     if (
-      lastSentDimensions?.cols === dimensions.cols &&
+      lastSentDimensions?.generation === nativeGeneration &&
+      lastSentDimensions.cols === dimensions.cols &&
       lastSentDimensions.rows === dimensions.rows
     ) {
       return;
     }
-    const nativeGeneration = ptyClient.currentPtyGeneration?.() ?? null;
     const resizeArgs: Record<string, unknown> = {
       threadId: options.threadId,
       thread_id: options.threadId,
@@ -550,18 +644,18 @@ export function createTerminalPaneController(
   function fitIfPossible(): void {
     if (!fitPending || !fitAddon || !canFit()) return;
     try {
-      fitAddon.fit();
+      fitTerminal(terminal, fitAddon);
       // Cleared only once a fit has actually landed: a throw here used to leave
       // the pane permanently unfitted at whatever size it happened to hold.
       fitPending = false;
-      const dimensions = { cols: terminal.cols, rows: terminal.rows };
-      if (
-        lastSentDimensions?.cols !== dimensions.cols ||
-        lastSentDimensions.rows !== dimensions.rows
-      ) {
-        pendingDimensions = dimensions;
-        sendPendingResize();
-      }
+      // An in-flight resize may supersede the last acknowledgment. Always
+      // replace the queued grid, even when the user returned to that old size.
+      pendingDimensions = {
+        cols: terminal.cols,
+        rows: terminal.rows,
+        generation: ptyClient.currentPtyGeneration?.() ?? null,
+      };
+      sendPendingResize();
     } catch (error) {
       reportError(error, 'fit');
     }
@@ -749,6 +843,17 @@ export function createTerminalPaneController(
   };
   documentTarget?.addEventListener('visibilitychange', handleDocumentVisibility);
 
+  function refitActivatedPty(sync: Promise<boolean>, generation?: number): Promise<boolean> {
+    // The client commits the generation before starting visibility sync. A
+    // fit during launch may have reached no PTY, even if resize resolved.
+    if (generation !== undefined && ptyClient.currentPtyGeneration?.() === generation) {
+      controller.scheduleFit();
+    }
+    return sync;
+  }
+
+  const fonts = terminal.element?.ownerDocument.fonts;
+  const refit = () => controller.scheduleFit();
   const controller: TerminalPaneController = {
     threadId: options.threadId,
     receive(batch) {
@@ -813,13 +918,16 @@ export function createTerminalPaneController(
     },
     prepareForPtyStart: () => ptyClient.prepareForPtyStart(),
     restoreAfterFailedPtyStart: (attempt) => ptyClient.restoreAfterFailedPtyStart(attempt),
-    adoptRunningPty: (attempt, generation) => ptyClient.adoptRunningPty(attempt, generation),
-    markPtyStarted: (attempt, generation) => ptyClient.markPtyStarted(attempt, generation),
+    adoptRunningPty: (attempt, generation) =>
+      refitActivatedPty(ptyClient.adoptRunningPty(attempt, generation), generation),
+    markPtyStarted: (attempt, generation) =>
+      refitActivatedPty(ptyClient.markPtyStarted(attempt, generation), generation),
     markPtyExited: (generation) => ptyClient.markPtyExited(generation),
     stopPtyDelivery: () => ptyClient.stopPtyDelivery(),
     dispose() {
       if (disposed) return;
       disposed = true;
+      fonts?.removeEventListener('loadingdone', refit);
       rendererState = 'disposed';
       rendererFallbackReason = null;
       controllers.delete(options.paneId);
@@ -844,6 +952,8 @@ export function createTerminalPaneController(
     },
   };
 
+  fonts?.addEventListener('loadingdone', refit);
+  if (fonts?.status === 'loading') void fonts.ready.then(refit);
   controllers.set(options.paneId, controller);
   controller.scheduleFit();
   return controller;

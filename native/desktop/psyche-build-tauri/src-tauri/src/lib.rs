@@ -89,6 +89,7 @@ mod session_title;
 mod support_bundle;
 #[cfg(unix)]
 mod support_store;
+mod terminal_files;
 mod update_check;
 mod update_manifest;
 mod workspace_contract;
@@ -190,6 +191,7 @@ use runtime_diagnostics::{fixture_start_request, DiagnosticsFixture};
 use runtime_diagnostics::{runtime_diagnostics, runtime_process_metrics, RuntimeDiagnosticsState};
 use session_activity::native_session_activity;
 use session_title::session_title_generate;
+use terminal_files::terminal_file_stamps;
 use update_check::{
     update_dismiss, update_set_checks_enabled, update_skip_version, update_status, UpdateCheck,
 };
@@ -262,6 +264,7 @@ fn ensure_trusted_project_caller(label: &str) -> Result<(), String> {
 #[derive(Default)]
 struct NativeProjectRootAuthority {
     in_flight_submissions: usize,
+    file_inspections: usize,
     revoking: bool,
 }
 
@@ -280,6 +283,7 @@ pub(crate) struct NativeProjectAuthority {
 }
 
 struct NativeProjectSubmissionLease {
+    file_inspection: bool,
     authority: NativeProjectAuthority,
     root: PathBuf,
 }
@@ -298,7 +302,8 @@ const OPEN_DOCUMENT_REPLACED: &str = "the window reloaded before this project op
 
 impl Drop for NativeProjectSubmissionLease {
     fn drop(&mut self) {
-        self.authority.release_submission(&self.root);
+        self.authority
+            .release_submission(&self.root, self.file_inspection);
     }
 }
 
@@ -529,6 +534,12 @@ impl NativeProjectAuthority {
             return Ok(false);
         };
         authority.revoking = true;
+        // A filesystem call on a disconnected volume may never return.
+        // Keep the lease and refuse new claims, but let the existing close
+        // retry queue retry removal instead of parking a worker indefinitely.
+        if authority.file_inspections != 0 {
+            return Err("project is closing while terminal files are being checked".into());
+        }
         while roots
             .get(&root)
             .is_some_and(|authority| authority.in_flight_submissions > 0)
@@ -558,6 +569,18 @@ impl NativeProjectAuthority {
         &self,
         root: &Path,
     ) -> Result<NativeProjectSubmissionLease, String> {
+        self.claim_project_lease(root, false)
+    }
+
+    fn claim_file_inspection(&self, root: &Path) -> Result<NativeProjectSubmissionLease, String> {
+        self.claim_project_lease(root, true)
+    }
+
+    fn claim_project_lease(
+        &self,
+        root: &Path,
+        file_inspection: bool,
+    ) -> Result<NativeProjectSubmissionLease, String> {
         let mut roots = self.inner.roots.lock();
         if !self.inner.startup_reconciled.load(Ordering::Acquire) {
             return Err("native project authority startup reconciliation is pending".to_string());
@@ -572,17 +595,24 @@ impl NativeProjectAuthority {
             .filter(|authority| !authority.revoking)
             .ok_or_else(|| "Coven launch project is not open in Psyche".to_string())?;
         authority.in_flight_submissions += 1;
+        if file_inspection {
+            authority.file_inspections += 1;
+        }
         Ok(NativeProjectSubmissionLease {
+            file_inspection,
             authority: self.clone(),
             root,
         })
     }
 
-    fn release_submission(&self, root: &Path) {
+    fn release_submission(&self, root: &Path, file_inspection: bool) {
         let mut roots = self.inner.roots.lock();
         let Some(authority) = roots.get_mut(root) else {
             return;
         };
+        if file_inspection {
+            authority.file_inspections -= 1;
+        }
         authority.in_flight_submissions = authority.in_flight_submissions.saturating_sub(1);
         if authority.in_flight_submissions == 0 {
             self.inner.changed.notify_all();

@@ -409,6 +409,50 @@ describe('TerminalPaneController lifecycle', () => {
     expect(harness.terminals[0].writes).toHaveLength(1);
   });
 
+  it.each(['markPtyStarted', 'adoptRunningPty'] as const)(
+    'sends the current grid to the new generation after a resize during %s',
+    async activate => {
+      const { controller, frames, fits, invoke } = createHarness('resize-' + activate);
+      frames.flush();
+      await flushPromises();
+      const attempt = controller.prepareForPtyStart();
+      // Native launch captured the first grid. A fit while awaiting its reply
+      // cannot resize the new PTY yet, even if the invocation resolves.
+      fits[0].nextSize = { cols: 105, rows: 31 };
+      controller.scheduleFit();
+      frames.flush();
+      await flushPromises();
+      await controller[activate](attempt, 5);
+      frames.flush();
+      await flushPromises();
+      const bound = invoke.mock.calls.filter(([cmd, args]) => cmd === 'pty_resize' && args.generation === 5);
+      expect(bound).toHaveLength(1);
+      expect(bound[0][1]).toMatchObject({ cols: 105, rows: 31 });
+    },
+  );
+
+  it('settles back to the acknowledged grid while a different resize is in flight', async () => {
+    const { controller, frames, fits, invoke } = createHarness('resize-return');
+    function fit(cols: number) {
+      fits[0].nextSize = { cols, rows: 30 };
+      controller.scheduleFit();
+      frames.flush();
+    }
+    fit(90);
+    await flushPromises();
+    let finish!: () => void;
+    invoke.mockImplementationOnce(() => new Promise<undefined>(resolve => {
+      finish = () => resolve(undefined);
+    }));
+    fit(120);
+    fit(105);
+    fit(90);
+    finish();
+    await flushPromises();
+    expect(invoke.mock.calls.filter(([cmd]) => cmd === 'pty_resize').map(([, args]) => args.cols))
+      .toEqual([90, 120, 90]);
+  });
+
   it('fits and resizes only while visible, connected, and measurably sized', async () => {
     const harness = createHarness('fit-guards');
     harness.element.clientWidth = 0;
@@ -1037,4 +1081,96 @@ describe('Tauri terminal controller integration', () => {
     expect(runtimeBundle).toContain('webgl_recovery_cooldown');
   });
 
+});
+
+describe('measured terminal columns', () => {
+  it('uses fractional parent widths and only the measured scrollbar reservation', async () => {
+    const { measuredColumns } = await import('../native/desktop/psyche-build-tauri/web/runtime/terminal-pane-controller');
+    expect(measuredColumns(201.5, 7.5, 14)).toBe(25);
+    expect(measuredColumns(201.25, 7.5, 14)).toBe(24);
+    expect(measuredColumns(201.5, 7.5, 0)).toBe(26);
+    expect(measuredColumns(201.5, 0, 14)).toBeNull();
+    for (const cell of [7.25, 7.5, 7.75, 8, 8.4]) {
+      for (let step = 800; step < 5600; step++) {
+        const width = step / 4 - 12;
+        const cols = measuredColumns(width, cell, 14)!;
+        const slack = width - 14 - cols * cell;
+        if (slack < -1e-8 || slack >= cell + 1e-8) throw Error('unexpected slack ' + slack);
+      }
+    }
+  });
+});
+
+describe('whole CSS pixel xterm canvas', () => {
+  it('fits the largest rounded canvas even when the previous grid rounded its cell up', async () => {
+    const { canvasColumns } = await import('../native/desktop/psyche-build-tauri/web/runtime/terminal-pane-controller');
+    expect(canvasColumns(288, 7.827, 14)).toBe(35);
+    expect(canvasColumns(1399.5, 7.827, 14)).toBe(177);
+    expect(canvasColumns(201.5, 7.5, 14)).toBe(24);
+    for (const cell of [7.25, 7.5, 7.827, 8.05, 8.4]) {
+      for (let q = 750; q <= 6000; q++) {
+        const available = q / 4 - 14;
+        const cols = canvasColumns(q / 4, cell, 14)!;
+        if (Math.round(cols * cell) > available || Math.round((cols + 1) * cell) <= available) {
+          throw new Error('non-maximal canvas at ' + available);
+        }
+      }
+    }
+  });
+});
+
+describe('vendored xterm alternate screen resize', () => {
+  it.each([44, 146])('preserves a full alternate grid through grow/shrink/grow at %i columns', async cols => {
+    const { createRequire } = await import('node:module');
+    const { fitTerminal } = await import('../native/desktop/psyche-build-tauri/web/runtime/terminal-pane-controller');
+    const { Terminal } = createRequire(import.meta.url)(resolve('native/desktop/psyche-build-tauri/web/xterm.js'));
+    const term = new Terminal({ allowProposedApi: true, cols: 80, rows: 24 });
+    const write = (text: string) => new Promise<void>(resolve => term.write(text, resolve));
+    const fit = (width: number, height: number) => fitTerminal(term, {
+      proposeDimensions: () => ({ cols: width, rows: height }),
+      fit: () => term.resize(width, height), dispose() {},
+    });
+    try {
+      fit(57, 30);
+      fit(44, 22);
+      await write('normal history\r\n'.repeat(50));
+      await write('\x1b[?1049h' + '\r\n'.repeat(32) + '\x1b[21;1Hvisible');
+      fit(cols, 34);
+      expect(term.buffer.active.type).toBe('alternate');
+      expect(term.buffer.active.getLine(20).translateToString(true)).toBe('visible');
+      await write('\x1b[34;1H');
+      fit(122, 29);
+      fit(157, 37);
+      // Check before writing. A missing line stops xterm's parser and the
+      // callback that authorizes the next PTY acknowledgement never runs.
+      expect(term.buffer.active.length).toBe(term.rows);
+      await write('\x1b[H' + '\n'.repeat(36) + 'last');
+      expect(term.buffer.active.getLine(36).translateToString(true)).toBe('last');
+      await write('\x1b[?1049l');
+      expect(term.buffer.normal.getLine(0).translateToString(true)).toContain('normal history');
+    } finally {
+      term.dispose();
+    }
+  });
+});
+
+it('keeps alternate scrolling margins and offset intact on a no-op fit', async () => {
+  const { createRequire } = await import('node:module');
+  const { fitTerminal } = await import('../native/desktop/psyche-build-tauri/web/runtime/terminal-pane-controller');
+  const { Terminal } = createRequire(import.meta.url)(resolve('native/desktop/psyche-build-tauri/web/xterm.js'));
+  const term = new Terminal({ allowProposedApi: true, cols: 57, rows: 30 });
+  try {
+    term.resize(44, 22);
+    await new Promise<void>(resolve => term.write('\x1b[?1049h' + '\r\n'.repeat(32) + '\x1b[4;15r', resolve));
+    const alt = term._core._bufferService.buffers.alt;
+    const before = [alt.scrollTop, alt.scrollBottom, alt.ybase];
+    expect(before).toEqual([3, 14, 8]);
+    fitTerminal(term, {
+      proposeDimensions: () => ({ cols: 44, rows: 22 }),
+      fit: () => term.resize(44, 22), dispose() {},
+    });
+    expect([alt.scrollTop, alt.scrollBottom, alt.ybase]).toEqual(before);
+  } finally {
+    term.dispose();
+  }
 });

@@ -20,6 +20,7 @@
 use super::*;
 
 pub(crate) struct PtySession {
+    pub(crate) attachment_workspace: Option<terminal_files::Workspace>,
     pub(crate) master: Arc<Mutex<Box<dyn MasterPty + Send>>>,
     pub(crate) writer: Arc<Mutex<Box<dyn Write + Send>>>,
     pub(crate) operation_lane: Arc<tokio::sync::Mutex<()>>,
