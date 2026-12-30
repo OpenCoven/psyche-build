@@ -474,6 +474,8 @@ describe('security and supply-chain baseline contract', () => {
         /^ {8}update-types: \["version-update:semver-major", "version-update:semver-minor"\]$/m,
       );
       expect(entry).not.toMatch(/semver-patch|versions:/);
+      // A repeated key would leave only the last one in force.
+      expect(entry.match(/update-types:/g)).toHaveLength(1);
     }
   });
 });
