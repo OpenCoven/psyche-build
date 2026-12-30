@@ -159,6 +159,11 @@ export function mountAttachments({ header, body, thread, current, pick, inspect,
     op.busy = true;
     op.source = dropped ? 'drop' : 'picker';
     show(op, 'Selecting files…', []);
+    // Move Escape off xterm synchronously. A later inspection reply must
+    // respect any new focus destination the user chose while waiting.
+    if (dropped && (document.activeElement === document.body || thread.pane?.contains(document.activeElement))) {
+      strip.querySelector('button')?.focus({ preventScroll: true });
+    }
     try {
       const paths = dropped || await pick(op.target.worktreePath);
       if (stale(op)) return false;

@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { runInNewContext } from 'node:vm';
+import { readShellFunction } from './tauriMainHarness.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -211,14 +211,14 @@ it('warns once on project switch during an unconfirmed write without replay', as
 
 describe('pane hover during attachment review', () => {
   const source = readFileSync('native/desktop/psyche-build-tauri/web/main.js', 'utf8');
-  const guard = source.slice(source.indexOf('function hoverFocusBlocked()'), source.indexOf('if (terminalHost) {', source.indexOf('function hoverFocusBlocked()')));
+  const guard = Function('document', 'editingContext', 'return (' + readShellFunction(source, 'hoverFocusBlocked') + ')()');
   function blocked(row: ElementStub, triggerFocused = false) {
     const doc = {
       body: { classList: { contains: () => false } },
       activeElement: { tagName: 'BUTTON', closest: (selector: string) => triggerFocused && selector === '.terminal-attach' },
       querySelector: (selector: string) => selector === '.attachment-strip:not([hidden])' && !row.hidden,
     };
-    return runInNewContext(guard + 'hoverFocusBlocked()', { document: doc, editingContext: null });
+    return guard(doc, null);
   }
 
   it('keeps keyboard navigation and review through picker and verification, then releases hover', async () => {
@@ -231,8 +231,7 @@ describe('pane hover during attachment review', () => {
     expect(blocked(f.row)).toBe(true);
     await picked;
     expect(blocked(f.row)).toBe(true);
-    const sent = f.row.action('Copilot');
-    await sent;
+    f.row.action('Copilot');
     const delivery = f.row.action('Copilot references');
     expect(blocked(f.row)).toBe(true);
     await delivery;
@@ -248,4 +247,28 @@ describe('pane hover during attachment review', () => {
     expect(blocked(f.row)).toBe(false);
     expect(f.writes).toEqual([]);
   });
+});
+
+it('moves focus into drop review before inspection and respects a later focus change', async () => {
+  const f = fixture();
+  const terminal = new ElementStub();
+  let active = terminal;
+  vi.stubGlobal('document', { createElement: () => new ElementStub(),
+    get activeElement() { return active; } });
+  Object.assign(f.thread, { pane: { contains: (node: ElementStub) => node === terminal } });
+  Object.assign(f.row, { contains: (node: ElementStub) => f.row.children.includes(node) });
+  const focus = vi.spyOn(ElementStub.prototype, 'focus').mockImplementation(function (this: ElementStub) {
+    active = this;
+  });
+  try {
+    const review = f.strip.drop(['/p/a.png']);
+    expect(active.textContent).toBe('Cancel');
+    const elsewhere = new ElementStub();
+    active = elsewhere;
+    await review;
+    expect(active).toBe(elsewhere);
+    expect(f.writes).toEqual([]);
+  } finally {
+    focus.mockRestore();
+  }
 });
