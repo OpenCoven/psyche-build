@@ -15,7 +15,7 @@ export function planInput(request) {
   const { intent, source, items, capabilities } = request;
   if (!['reference', 'image', 'startup-image'].includes(intent) ||
       !['picker', 'drop', 'clipboard'].includes(source) ||
-      !Array.isArray(items) || !Array.isArray(capabilities)) return invalid('shape');
+      !Array.isArray(items) || items.length > 16 || !Array.isArray(capabilities)) return invalid('shape');
   for (const capability of capabilities) {
     if (!token(capability)) return invalid('shape');
   }
@@ -24,7 +24,8 @@ export function planInput(request) {
   const ids = new Set();
   let mixed = false;
   for (const item of items) {
-    if (!hasFields(item, ['id', 'kind']) || !token(item.id)) return invalid('shape');
+    if (!hasFields(item, ['id', 'kind']) || typeof item.id !== 'string' ||
+        !/^[A-Za-z0-9_-]{1,64}$/.test(item.id)) return invalid('shape');
     if (ids.has(item.id)) return invalid('duplicate');
     if (item.kind !== 'image' && item.kind !== 'file') return invalid('kind');
     ids.add(item.id);
