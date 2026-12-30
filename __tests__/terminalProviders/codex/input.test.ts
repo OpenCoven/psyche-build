@@ -52,3 +52,20 @@ describe('reviewed attachments', () => {
     expect(await verifyFiles(rows, async () => [])).toBe(false);
   });
 });
+
+it('rejects target changes between Finder hover and drop, then accepts a fresh gesture', async () => {
+  const { createDragGuard } = await import(pathToFileURL(resolve(base, 'attachments.mjs')).href);
+  const guard = createDragGuard();
+  const thread = { id: 'a', projectId: 'p', worktreePath: '/p', ptyGeneration: 1, ptyLifecycleToken: 0, ptyStarted: true, status: 'running' };
+  expect(guard('enter', thread, 2)).toBe(true);
+  thread.ptyGeneration++;
+  expect(guard('over', thread, 2)).toBe(false);
+  expect(guard('drop', thread, 2)).toBe(false);
+  expect(guard('enter', thread, 2)).toBe(true);
+  expect(guard('drop', thread, 1)).toBe(false);
+  expect(guard('enter', null, 1)).toBe(true);
+  expect(guard('over', thread, 1)).toBe(true);
+  expect(guard('drop', { ...thread, projectId: 'other' }, 1)).toBe(false);
+  expect(guard('enter', thread, 1)).toBe(true);
+  expect(guard('drop', thread, 1)).toBe(true);
+});

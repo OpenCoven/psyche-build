@@ -22,3 +22,4 @@ export {
 } from './shell-suggest.mjs';
 export { mountAttachments } from './attachment-strip.mjs';
 export { planProviderInput } from './provider-registry.mjs';
+export { createDragGuard } from './attachments.mjs';

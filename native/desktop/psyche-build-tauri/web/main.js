@@ -1417,6 +1417,7 @@
   var paneTogglesInFlight = new Set();
   var imageDropScaleFactor = 1;
   var imageDropTarget = null;
+  var guardFileDrag = PsycheTerminalInput.createDragGuard();
   var covenEnsureFlights = new Map();
   var covenAttachInFlight = new Map();
   var covenDiscovery = PsycheSessions.createCovenDiscoveryState();
@@ -3885,6 +3886,7 @@
   async function handleTerminalImageDropEvent(event) {
     var payload = event && event.payload ? event.payload : {};
     if (payload.type === "leave") {
+      guardFileDrag("leave", null, imageDropScaleFactor);
       clearImageDropTarget();
       return false;
     }
@@ -3893,6 +3895,11 @@
     }
 
     var thread = resolveImageDropTarget(payload.position, imageDropScaleFactor);
+    if (!guardFileDrag(payload.type, thread, imageDropScaleFactor)) {
+      clearImageDropTarget();
+      if (payload.type === "drop") toast("Terminal changed. Drop the files again.");
+      return false;
+    }
     setImageDropTarget(thread);
     if (payload.type !== "drop") return !!thread;
 

@@ -278,6 +278,7 @@ describe('native terminal image drop events', () => {
     const handleTerminalImageDropEvent = compileFunction<
       (event: { payload: Record<string, unknown> }) => Promise<boolean>
     >(functionSource('handleTerminalImageDropEvent'), {
+      guardFileDrag: () => true,
       imageDropScaleFactor: 2,
       resolveImageDropTarget: (_position: unknown, scale: number) => {
         actions.push(`resolve:${scale}`);
@@ -311,6 +312,7 @@ describe('native terminal image drop events', () => {
     const handleTerminalImageDropEvent = compileFunction<
       (event: { payload: Record<string, unknown> }) => Promise<boolean>
     >(functionSource('handleTerminalImageDropEvent'), {
+      guardFileDrag: () => true,
       imageDropScaleFactor: 2,
       resolveImageDropTarget: () => thread,
       setImageDropTarget: () => actions.push('set'),
@@ -337,6 +339,7 @@ describe('native terminal image drop events', () => {
     const handleTerminalImageDropEvent = compileFunction<
       (event: { payload: Record<string, unknown> }) => Promise<boolean>
     >(functionSource('handleTerminalImageDropEvent'), {
+      guardFileDrag: () => true,
       imageDropScaleFactor: 1,
       resolveImageDropTarget: () => null,
       setImageDropTarget: () => actions.push('set'),

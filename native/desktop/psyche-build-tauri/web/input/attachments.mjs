@@ -55,3 +55,31 @@ export async function verifyFiles(rows, inspect) {
   return stamps.length === chosen.length &&
     chosen.every((row, i) => !!row.stamp && row.stamp === stamps[i]);
 }
+
+// One native gesture can span several asynchronous webview callbacks.
+export function createDragGuard() {
+  let origin = null;
+  let scale;
+  let cancelled = false;
+  return (type, thread, factor) => {
+    if (type === 'enter' || type === 'leave') {
+      origin = null;
+      scale = factor;
+      cancelled = false;
+    }
+    if (type === 'leave') return true;
+    if (scale !== undefined && scale !== factor) cancelled = true;
+    if (origin && thread && !targetMatches(origin, thread)) cancelled = true;
+    if (!origin && thread) {
+      origin = captureTarget(thread);
+      if (!origin) cancelled = true;
+    }
+    const allowed = !cancelled;
+    if (type === 'drop') {
+      origin = null;
+      scale = undefined;
+      cancelled = false;
+    }
+    return allowed;
+  };
+}
