@@ -18,6 +18,18 @@ const dependencyReviewWorkflowPath = path.resolve(
 );
 const dependabotConfigPath = path.resolve('.github/dependabot.yml');
 
+// The desktop crate's direct Windows dependencies that must stay on wry's line.
+const wryMatchedWindowsCrates = ['webview2-com', 'windows'];
+
+// One `- dependency-name:` entry of a Dependabot ignore block, without comments,
+// so a rule is checked only against the entry it belongs to.
+function ignoreEntry(ignoreBlock: string, name: string): string {
+  const entries = ignoreBlock
+    .replace(/^ *#.*\n/gm, '')
+    .split(/^(?= {6}- dependency-name: )/m);
+  return entries.find((entry) => entry.startsWith(`      - dependency-name: ${name}\n`)) ?? '';
+}
+
 // Every workflow and local composite action, so a newly added file cannot
 // escape the commit-pinning contract by not being named here.
 function allWorkflowAndActionSources(): Array<[string, string]> {
@@ -429,9 +441,39 @@ describe('security and supply-chain baseline contract', () => {
         .find((entry) => entry.startsWith('cargo\n')) ?? '';
     const ignoreBlock = /^    ignore:\n((?: {6}.*\n| *#.*\n)+)/m.exec(cargoEntry)?.[1] ?? '';
     const ignored = [...ignoreBlock.matchAll(/^ {6}- dependency-name: (\S+)$/gm)].map(([, name]) => name);
-    expect(ignored.sort()).toEqual(heldPins.sort());
+    expect(ignored.sort()).toEqual([...heldPins, ...wryMatchedWindowsCrates].sort());
     // Ignore the whole crate, not a version range, so no bump of a held pin
     // can arrive on its own.
-    expect(ignoreBlock).not.toMatch(/versions:|update-types:/);
+    for (const name of heldPins) {
+      expect(ignoreEntry(ignoreBlock, name)).not.toMatch(/versions:|update-types:/);
+    }
+  });
+
+  it('keeps the Windows crates that must match wry on their line', () => {
+    // The app's direct webview2-com and windows dependencies have to be on the
+    // same line as the ones wry uses, or the Windows build fails on mismatched
+    // types. Dependabot moved them alone in #487 and #653. A patch release on
+    // the line is safe, so only an update that leaves the line is ignored.
+    const manifest = readFileSync(
+      path.resolve('native/desktop/psyche-build-tauri/src-tauri/Cargo.toml'),
+      'utf8',
+    );
+    const windowsDependencies =
+      /^\[target\.'cfg\(target_os = "windows"\)'\.dependencies\]\n((?:(?!\[).*\n)*)/m.exec(manifest)?.[1] ?? '';
+    const config = readFileSync(dependabotConfigPath, 'utf8');
+    const cargoEntry =
+      config
+        .split(/^  - package-ecosystem: /m)
+        .find((entry) => entry.startsWith('cargo\n')) ?? '';
+    const ignoreBlock = /^    ignore:\n((?: {6}.*\n| *#.*\n)+)/m.exec(cargoEntry)?.[1] ?? '';
+
+    for (const name of wryMatchedWindowsCrates) {
+      expect(windowsDependencies).toMatch(new RegExp(`^${name} *=`, 'm'));
+      const entry = ignoreEntry(ignoreBlock, name);
+      expect(entry).toMatch(
+        /^ {8}update-types: \["version-update:semver-major", "version-update:semver-minor"\]$/m,
+      );
+      expect(entry).not.toMatch(/semver-patch|versions:/);
+    }
   });
 });
