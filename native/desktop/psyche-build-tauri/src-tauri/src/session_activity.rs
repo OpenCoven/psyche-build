@@ -180,7 +180,7 @@ fn is_agent_command(title: &str) -> bool {
     // An agent that writes its own name does so with a capital.
     words
         .first()
-        .is_some_and(|word| *word == word.to_lowercase())
+        .is_some_and(|word| word.contains('/') || *word == word.to_lowercase())
         && match_agent(&words.join(" "), AgentUse::FilterTitle).is_some()
 }
 
@@ -285,10 +285,16 @@ fn match_agent(command: &str, usage: AgentUse) -> Option<&'static str> {
     if !is_interpreter(&name) {
         return None;
     }
+    let node_script = matches!(name.as_str(), "node" | "bun");
     // The first word that isn't an option is the script.
     let script = loop {
         let word = words.next()?;
-        if word == "-c" || word == "-e" {
+        if word == "-c"
+            || word == "-e"
+            || (usage == AgentUse::Session
+                && node_script
+                && matches!(word, "--eval" | "--print" | "-p"))
+        {
             return None;
         }
         if word == "-m" {
@@ -301,12 +307,17 @@ fn match_agent(command: &str, usage: AgentUse) -> Option<&'static str> {
             break word;
         }
     };
-    let node_script = matches!(name.as_str(), "node" | "bun");
     let package_path = script
         .rsplit_once("/node_modules/")
         .map(|(_, path)| path)
         .or_else(|| script.strip_prefix("node_modules/"));
-    if node_script && package_path == Some("@anthropic-ai/claude-code/cli.js") {
+    if node_script
+        && package_path.is_some_and(|path| {
+            path == "@anthropic-ai/claude-code/cli.js"
+                || (usage == AgentUse::FilterTitle
+                    && path.split('/').any(|part| part == "claude-code"))
+        })
+    {
         return Some("claude");
     }
     let agent =
@@ -316,7 +327,11 @@ fn match_agent(command: &str, usage: AgentUse) -> Option<&'static str> {
         // from arbitrary local scripts or another scope's similarly named package.
         let launcher = match package_path {
             Some(path) => matches!(path, ".bin/claude" | ".bin/claude-code"),
-            None => matches!(script.rsplit('/').next()?, "claude" | "claude-code"),
+            None => {
+                matches!(script, "bin/claude" | "bin/claude-code")
+                    || script.ends_with("/bin/claude")
+                    || script.ends_with("/bin/claude-code")
+            }
         };
         if !launcher {
             return None;
@@ -550,6 +565,12 @@ mod tests {
     fn claude_lookalikes_are_neither_session_names_nor_safe_titles() {
         for command in [
             "node ./tools/claude.js",
+            "node ./tools/claude",
+            "node --eval claude",
+            "node --print claude",
+            "node -p claude",
+            "/Applications/Node/bin/node ./tools/claude.js",
+            "node node_modules/@other/claude-code/task.js",
             "node /opt/node_modules/@other/claude-code/task.js",
             "node /opt/node_modules/@anthropic-ai/claude-code/test.js",
             "/opt/claude/versions/2notes",
@@ -561,13 +582,17 @@ mod tests {
         for command in [
             "zsh /opt/bin/claude",
             "node /opt/bin/claude",
+            "/Applications/Node/bin/node node_modules/@anthropic-ai/claude-code/cli.js",
+            "/Applications/claude/versions/2.1.358",
             "node /opt/node_modules/.bin/claude",
             "node node_modules/@anthropic-ai/claude-code/cli.js",
             "node --require ./hook.js /opt/node_modules/@anthropic-ai/claude-code/cli.js",
             "/opt/claude/versions/2.1.358",
         ] {
             assert_eq!(agent_in(command), Some("claude"), "{command}");
+            assert!(is_agent_command(command), "{command}");
         }
+        assert!(!is_agent_command("Claude Code"));
     }
 
     #[test]
