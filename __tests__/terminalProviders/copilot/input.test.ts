@@ -26,6 +26,21 @@ describe('standalone Copilot CLI input advice', () => {
     });
   });
 
+  it('allows an explicit image path as text without implying native image paste', () => {
+    expect(planInput({ ...reference, items: [image] })).toStrictEqual({
+      status: 'planned', effect: 'reference', ids: ['first'],
+    });
+  });
+
+  it('accepts the host limits inclusively', () => {
+    const items = Array.from({ length: 16 }, (_, i) => ({
+      ...file, id: String(i).padStart(64, '_'),
+    }));
+    expect(planInput({ ...reference, items })).toStrictEqual({
+      status: 'planned', effect: 'reference', ids: items.map(item => item.id),
+    });
+  });
+
   it('requires a verified clipboard image route on each request', () => {
     expect(planInput(paste)).toStrictEqual({
       status: 'planned', effect: 'native-image-paste', ids: ['first'],
@@ -55,7 +70,9 @@ describe('standalone Copilot CLI input advice', () => {
     [{ ...reference, capabilities: ['reference', null] }, 'shape'],
     [{ ...reference, items: [] }, 'empty'],
     [{ ...reference, items: [file, file] }, 'duplicate'],
-    [{ ...reference, items: [image] }, 'kind'],
+    [{ ...reference, items: [{ ...file, id: 'dir/photo.png' }] }, 'shape'],
+    [{ ...reference, items: [{ ...file, id: 'a'.repeat(65) }] }, 'shape'],
+    [{ ...reference, items: Array.from({ length: 17 }, (_, i) => ({ ...file, id: String(i) })) }, 'shape'],
     [{ ...paste, items: [file] }, 'kind'],
     [{ ...reference, items: [null] }, 'shape'],
     [{ ...reference, items: [{ ...file, id: '' }] }, 'shape'],

@@ -17,7 +17,7 @@ export function planInput(request) {
   if (version !== 1) return invalid('version');
   if (!['reference', 'image', 'startup-image'].includes(intent)
     || !['picker', 'drop', 'clipboard'].includes(source)
-    || !Array.isArray(items) || !Array.isArray(capabilities)) return invalid('shape');
+    || !Array.isArray(items) || items.length > 16 || !Array.isArray(capabilities)) return invalid('shape');
   for (const capability of capabilities) {
     if (typeof capability !== 'string' || !capability) return invalid('shape');
   }
@@ -27,7 +27,7 @@ export function planInput(request) {
   const kinds = new Set();
   for (const item of items) {
     if (!hasFields(item, ['id', 'kind']) || typeof item.id !== 'string'
-      || !item.id.trim() || /[\x00-\x1f\x7f-\x9f]/.test(item.id)) return invalid('shape');
+      || !/^[a-zA-Z0-9_-]{1,64}$/.test(item.id)) return invalid('shape');
     if (item.kind !== 'file' && item.kind !== 'image') return invalid('kind');
     if (ids.has(item.id)) return invalid('duplicate');
     ids.add(item.id);
@@ -35,7 +35,7 @@ export function planInput(request) {
   }
   if (kinds.size !== 1) return unavailable();
   const reference = intent === 'reference';
-  if (!kinds.has(reference ? 'file' : 'image')) return invalid('kind');
+  if (!reference && !kinds.has('image')) return invalid('kind');
 
   // Copilot owns its interactive clipboard action. Never turn a drop into
   // a synthetic paste, split a batch, or start another CLI session.
