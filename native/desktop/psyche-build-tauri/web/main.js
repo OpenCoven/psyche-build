@@ -3870,6 +3870,7 @@
   }
 
   function setImageDropTarget(thread) {
+    if (thread?.attachments?.canReview && !thread.attachments.canReview()) thread = null;
     if (thread === imageDropTarget) return;
     clearImageDropTarget();
     if (!acceptsImageDrop(thread) || !thread.pane) return;

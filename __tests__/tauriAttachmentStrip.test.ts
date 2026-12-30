@@ -138,3 +138,28 @@ it('bounds review height and wraps controls instead of clipping them horizontall
   expect(rule).toContain('flex-wrap: wrap');
   expect(rule).toMatch(/max-height: min\(/);
 });
+
+it('releases the input queue on cancellation even if file inspection stalls', async () => {
+  const f = fixture();
+  await f.strip.drop(['/p/a.png']);
+  f.inspect.mockImplementationOnce(() => new Promise<string[]>(() => {}));
+  const result = f.row.action('Insert paths');
+  f.row.action('Cancel');
+  expect(await Promise.race([Promise.resolve(result).then(() => 'released'),
+    new Promise(resolve => setTimeout(() => resolve('blocked'), 100))])).toBe('released');
+  expect(f.writes).toEqual([]);
+});
+
+it('does not offer cancellation once a write has started', async () => {
+  const f = fixture();
+  await f.strip.drop(['/p/a.png']);
+  let cancelVisible = true;
+  f.send.mockImplementationOnce(async (_, verify) => {
+    await verify();
+    cancelVisible = f.row.children.some(item => item.textContent === 'Cancel');
+    throw Error('lost');
+  });
+  await f.row.action('Insert paths');
+  expect(cancelVisible).toBe(false);
+  expect(f.notice).toHaveBeenCalledWith(expect.stringContaining('uncertain'));
+});

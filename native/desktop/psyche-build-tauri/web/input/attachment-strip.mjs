@@ -26,6 +26,7 @@ export function mountAttachments({ header, body, thread, current, pick, inspect,
   const active = op => !!op && pending === op && targetMatches(op.target, current());
   function dismiss(restore = false) {
     const focus = restore && active(pending);
+    pending?.cancelCheck?.();
     pending = null;
     strip.hidden = true;
     strip.replaceChildren();
@@ -36,7 +37,8 @@ export function mountAttachments({ header, body, thread, current, pick, inspect,
     if (active(op)) return false;
     if (pending === op) {
       dismiss();
-      notice('Terminal changed. Selection cancelled.');
+      notice(op.committed ? 'Terminal changed during delivery. Inspect the original terminal.'
+        : 'Terminal changed. Selection cancelled.');
     }
     return true;
   }
@@ -44,10 +46,11 @@ export function mountAttachments({ header, body, thread, current, pick, inspect,
     const restoreControl = strip.contains?.(document.activeElement);
     strip.hidden = false;
     trigger.setAttribute('aria-expanded', 'true');
-    strip.replaceChildren(status, ...controls, button('Cancel', () => dismiss(true)));
+    strip.replaceChildren(status, ...controls);
+    if (!op.committed) strip.appendChild(button('Cancel', () => dismiss(true)));
     status.textContent = message;
     strip.setAttribute('aria-busy', String(op.busy));
-    if (restoreControl) strip.querySelector('button')?.focus();
+    if (restoreControl && !op.committed) strip.querySelector('button')?.focus();
   }
   function providers(op) {
     return Object.entries(names).map(([key, label]) => button(label, () => {
@@ -107,11 +110,25 @@ export function mountAttachments({ header, body, thread, current, pick, inspect,
     const text = rows.map(row => (provider === 'codex' && !imagePaste ? '@' : '') + quotePosixPath(row.path)).join(' ');
     op.busy = true;
     show(op, 'Checking files…', []);
-    let attempted = false;
+
     try {
       const delivered = await send(text, async () => {
-        if (!active(op) || !await verifyFiles(rows, inspect) || !active(op)) return false;
-        attempted = true;
+        if (!active(op)) return false;
+        // Release the queued input slot even if native storage stops answering.
+        // A late metadata reply has no authority to resume this operation.
+        let timeout;
+        const cancelled = new Promise(resolve => {
+          op.cancelCheck = () => resolve(false);
+          timeout = setTimeout(op.cancelCheck, 1500);
+        });
+        try {
+          if (!await Promise.race([verifyFiles(rows, inspect), cancelled]) || !active(op)) return false;
+        } finally {
+          clearTimeout(timeout);
+          op.cancelCheck = null;
+        }
+        op.committed = true;
+        show(op, 'Sending to terminal…', []);
         return true;
       }, () => active(op), imagePaste);
       if (stale(op)) return;
@@ -125,7 +142,7 @@ export function mountAttachments({ header, body, thread, current, pick, inspect,
     } catch { /* Report bounded status only. */ }
     if (stale(op)) return;
     op.busy = false;
-    if (attempted) {
+    if (op.committed) {
       dismiss();
       notice('Delivery uncertain. Inspect the terminal before continuing.');
     } else {
@@ -201,8 +218,9 @@ export function mountAttachments({ header, body, thread, current, pick, inspect,
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
-      dismiss(true);
+      if (!pending?.committed) dismiss(true);
     }
   });
-  return { drop: start, cancelIfStale: () => { if (pending) stale(pending); }, dismiss };
+  const canReview = () => !pending && targetMatches(captureTarget(thread), current());
+  return { drop: start, canReview, cancelIfStale: () => { if (pending) stale(pending); }, dismiss };
 }

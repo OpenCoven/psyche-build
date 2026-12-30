@@ -241,6 +241,8 @@ describe('native terminal image drop targeting', () => {
       target: () => typeof thread | null;
     };
 
+    controls.set(Object.assign({}, thread, { attachments: { canReview: () => false } }));
+    expect(controls.target()).toBeNull();
     controls.set(thread);
     controls.set(thread);
     expect(controls.target()).toBe(thread);
