@@ -1765,7 +1765,7 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
     0 0 0 1px rgba(var(--rgb-accent), 0.16);
 }
 .terminal-pane.image-drop-target::after {
-  content: "Drop images to insert paths";
+  content: "Drop files to review";
   position: absolute;
   left: 50%;
   top: 50%;
@@ -5748,4 +5748,80 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
   .file-tree .file-row.is-folding {
     animation: none;
   }
+}
+
+/* Keep the existing header and footer tracks. Review takes one line from
+   the terminal only while open, so xterm observes its actual free height. */
+.terminal-pane-header:has(.terminal-attach) {
+  grid-template-columns: auto minmax(0, 1fr) repeat(5, auto);
+  gap: 5px;
+}
+.terminal-pane-body:has(.attachment-strip) {
+  display: flex;
+  flex-direction: column;
+}
+.terminal-pane-body:has(.attachment-strip) .term-instance { flex: 1 1 0; }
+.terminal-attach, .attachment-strip button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 26px;
+  height: 26px;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-soft);
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.terminal-attach:hover, .terminal-attach[aria-expanded="true"], .attachment-strip button:hover {
+  background: var(--surface-3);
+  color: var(--text);
+  border-color: var(--border);
+}
+.terminal-attach:focus-visible, .attachment-strip button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.attachment-strip:not([hidden]) {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 4px;
+  overflow: auto;
+  padding: 2px 0 4px;
+  color: var(--text);
+  font-size: 12px;
+  white-space: nowrap;
+  border-bottom: 1px solid var(--border);
+}
+.attachment-strip > * { flex: none; }
+.attachment-strip button { border-color: var(--border); }
+.attachment-strip .attachment-item {
+  display: block;
+  max-width: 175px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.attachment-strip [data-rejected] { color: var(--text); border-style: dashed; }
+.attachment-strip[aria-busy="true"] { color: var(--muted); }
+.app .terminal-pane.image-drop-target { box-shadow: inset 0 0 0 2px var(--accent); }
+@container pane (max-width: 400px) {
+  .terminal-attach span { display: none; }
+  .terminal-attach { padding: 0; }
+}
+@container pane (max-width: 260px) {
+  .terminal-pane-header:has(.terminal-attach) .terminal-pane-glyph { display: none; }
+  .terminal-pane-header:has(.terminal-attach) { grid-template-columns: minmax(0, 1fr) repeat(5, auto); gap: 2px; }
+}
+@media (forced-colors: active) {
+  .terminal-attach, .attachment-strip button { border-color: ButtonText; }
+  .terminal-attach:focus-visible, .attachment-strip button:focus-visible { outline-color: Highlight; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .terminal-attach, .attachment-strip button { transition: none; }
 }

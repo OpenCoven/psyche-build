@@ -1,0 +1,100 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+const { mountAttachments } = await import(pathToFileURL(resolve(
+  'native/desktop/psyche-build-tauri/web/input/attachment-strip.mjs',
+)).href);
+
+class ElementStub {
+  children: ElementStub[] = [];
+  hidden = false;
+  dataset = {};
+  textContent = '';
+  handlers = new Map<string, () => unknown>();
+  focus() {}
+  addEventListener(name: string, handler: () => unknown) { this.handlers.set(name, handler); }
+  setAttribute() {}
+  prepend(child: ElementStub) { this.children.unshift(child); }
+  appendChild(child: ElementStub) { this.children.push(child); }
+  replaceChildren(...children: ElementStub[]) { this.children = children; }
+  querySelector() { return this.children[1]; }
+  click() { return this.handlers.get('click')!(); }
+  action(label: string) { return this.children.find(child => child.textContent === label)!.click(); }
+}
+
+function fixture() {
+  vi.stubGlobal('document', { createElement: () => new ElementStub() });
+  const header = new ElementStub(), body = new ElementStub();
+  const thread = { id: 'a', projectId: 'p', worktreePath: '/p', ptyGeneration: 2, ptyLifecycleToken: 1,
+    status: 'running', ptyStarted: true, terminalController: { focus: vi.fn() } };
+  const pick = vi.fn(async () => ['/p/a b.png']);
+  const inspect = vi.fn(async (paths: string[]) => paths.map(() => 'stamp'));
+  const notice = vi.fn();
+  const writes: string[] = [];
+  const send = vi.fn(async (text: string, check: () => Promise<boolean>) => {
+    if (!await check()) return false;
+    writes.push(text);
+    return true;
+  });
+  const strip = mountAttachments({ header, body, thread, current: () => thread, pick, inspect, notice, send });
+  return { trigger: header.children[0], row: body.children[0], thread, strip, pick, inspect, writes, notice, send };
+}
+
+afterEach(() => vi.unstubAllGlobals());
+
+describe('terminal selection strip', () => {
+  it('stages mixed Finder items, removes one and inserts only explicit shell text once', async () => {
+    const f = fixture();
+    await f.strip.drop(['/p/a.png', "/p/b's 雪.txt", '/elsewhere/x']);
+    expect(f.writes).toEqual([]);
+    expect(f.row.children[0].textContent).toContain('2 selected');
+    f.row.children[1].click();
+    await f.row.action('Insert paths');
+    expect(f.writes).toEqual(["'/p/b'\\''s 雪.txt'"]);
+    expect(f.row.hidden).toBe(true);
+  });
+  it('rejects a changed generation during picking without validation or focus', async () => {
+    const f = fixture();
+    f.trigger.click();
+    const result = f.row.action('Choose files…');
+    f.thread.ptyGeneration++;
+    await result;
+    expect(f.inspect).not.toHaveBeenCalled();
+    expect(f.row.hidden).toBe(true);
+    expect(f.thread.terminalController.focus).not.toHaveBeenCalled();
+  });
+  it('cancels during a drop and does not restore a stale selection', async () => {
+    const f = fixture();
+    const pending = f.strip.drop(['/p/a.png']);
+    f.row.action('Cancel');
+    await pending;
+    expect(f.row.hidden).toBe(true);
+    expect(f.send).not.toHaveBeenCalled();
+  });
+  it('checks file identity again and refuses a changed file', async () => {
+    const f = fixture();
+    await f.strip.drop(['/p/a.png']);
+    f.inspect.mockResolvedValueOnce(['other']);
+    await f.row.action('Insert paths');
+    expect(f.writes).toEqual([]);
+    expect(f.row.children[0].textContent).toContain('changed');
+  });
+  it('does not retry uncertain delivery', async () => {
+    const f = fixture();
+    f.send.mockImplementationOnce(async (_, check) => { await check(); throw Error('lost'); });
+    await f.strip.drop(['/p/a.png']);
+    await f.row.action('Insert paths');
+    expect(f.notice).toHaveBeenCalledWith(expect.stringContaining('uncertain'));
+    expect(f.row.hidden).toBe(true);
+    expect(f.send).toHaveBeenCalledTimes(1);
+  });
+  it('leaves clipboard paste and startup to the user', () => {
+    const f = fixture();
+    f.trigger.click();
+    f.row.action('Startup images');
+    f.row.action('Paste image in Codex');
+    expect(f.notice).toHaveBeenCalledWith(expect.stringContaining('Control-V'));
+    expect(f.send).not.toHaveBeenCalled();
+    expect(f.pick).not.toHaveBeenCalled();
+  });
+});

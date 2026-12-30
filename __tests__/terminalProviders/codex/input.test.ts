@@ -41,3 +41,14 @@ describe('attachment ownership', () => {
     expect(classifyPaths(Array(1000).fill(paths[0]), '/project').length).toBeLessThanOrEqual(17);
   });
 });
+
+describe('reviewed attachments', () => {
+  it('rejects a changed selection and never retries an uncertain dispatch', async () => {
+    const { reviewFiles, verifyFiles } = await import(pathToFileURL(resolve(base, 'attachments.mjs')).href);
+    const rows = await reviewFiles(['/p/a.png', '/p/b.txt', '/p/b.txt'], '/p', async () => ['1', '2']);
+    expect(rows.map((r: { error: string }) => r.error)).toEqual([null, null, 'Duplicate']);
+    expect(await verifyFiles(rows, async () => ['1', '3'])).toBe(false);
+    expect(await verifyFiles(rows, async () => ['1', '2'])).toBe(true);
+    expect(await verifyFiles(rows, async () => [])).toBe(false);
+  });
+});

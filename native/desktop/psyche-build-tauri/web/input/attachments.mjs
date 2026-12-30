@@ -34,3 +34,24 @@ export function classifyPaths(paths, root) {
   if (paths.length > 16) rows.push({ name: '+' + (paths.length - 16), error: '16 file limit' });
   return rows;
 }
+
+export async function reviewFiles(paths, root, inspect) {
+  const rows = classifyPaths(paths, root);
+  const candidates = rows.filter(row => !row.error);
+  if (!candidates.length) return rows;
+  const stamps = await inspect(candidates.map(row => row.path));
+  candidates.forEach((row, index) => {
+    const stamp = stamps[index];
+    if (typeof stamp === 'string' && stamp) row.stamp = stamp;
+    else row.error = 'Unavailable, linked, not a file or over 32 MiB';
+  });
+  return rows;
+}
+
+export async function verifyFiles(rows, inspect) {
+  const chosen = rows.filter(row => !row.error);
+  if (!chosen.length) return false;
+  const stamps = await inspect(chosen.map(row => row.path));
+  return stamps.length === chosen.length &&
+    chosen.every((row, i) => !!row.stamp && row.stamp === stamps[i]);
+}

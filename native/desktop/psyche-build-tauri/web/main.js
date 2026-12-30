@@ -1681,6 +1681,9 @@
   function assignActiveProjectId(id, options) {
     if (state.activeProjectId === id) return false;
     state.activeProjectId = id;
+    if (state.threads) state.threads.forEach(function (item) {
+      if (item.attachments) item.attachments.dismiss();
+    });
     if (!options || options.resetAgentControl !== false) {
       resetAgentControlProject(findProject(id));
     }
@@ -3874,47 +3877,9 @@
   }
 
   async function insertDroppedImages(thread, paths) {
-    var insertion = PsycheTerminalInput.buildImageDropInsertion(paths);
-    if (!insertion.accepted.length) {
-      toast("No supported images in this drop");
-      return false;
-    }
-
-    try {
-      if (!(await focusThread(thread.id))) {
-        setStatus("image drop focus failed", "warn");
-        return false;
-      }
-    } catch (_error) {
-      setStatus("image drop focus failed", "warn");
-      return false;
-    }
-
-    thread = findThread(thread.id);
-    if (!acceptsImageDrop(thread)) {
-      setStatus("image drop target is no longer available", "warn");
-      return false;
-    }
-
-    try {
-      if (!(await sendToThread(thread, insertion.text))) {
-        setStatus("image drop write failed", "error");
-        return false;
-      }
-    } catch (_error) {
-      setStatus("image drop write failed", "error");
-      return false;
-    }
-
-    if (insertion.skipped.length) {
-      toast(
-        "Inserted " + insertion.accepted.length + " image" +
-        (insertion.accepted.length === 1 ? "" : "s") +
-        "; skipped " + insertion.skipped.length + " unsupported file" +
-        (insertion.skipped.length === 1 ? "" : "s")
-      );
-    }
-    return true;
+    // Selection only. Entering a pane, focusing it or dropping a file is
+    // never consent to send bytes to its current foreground process.
+    return thread.attachments ? thread.attachments.drop(paths) : false;
   }
 
   async function handleTerminalImageDropEvent(event) {
@@ -3933,7 +3898,7 @@
 
     clearImageDropTarget();
     if (!thread) {
-      toast("Drop images onto a running terminal pane");
+      toast("Drop files onto a running terminal pane");
       return false;
     }
     return insertDroppedImages(thread, Array.isArray(payload.paths) ? payload.paths : []);
@@ -5928,6 +5893,33 @@
     header.appendChild(glyph);
     header.appendChild(label);
     header.appendChild(attention);
+    var body = document.createElement("div");
+    body.className = "terminal-pane-body";
+    thread.attachments = PsycheTerminalInput.mountAttachments({
+      header: header, body: body, thread: thread,
+      current: function () {
+        var project = findProject(thread.projectId);
+        if (!project || project.closing || state.activeProjectId !== project.id ||
+            state.activeThreadId !== thread.id || activeWorkspaceRoot(project) !== thread.worktreePath ||
+            !thread.pane || !thread.pane.isConnected || document.hidden) return null;
+        return findThread(thread.id);
+      },
+      pick: function (root) {
+        return invoke("plugin:dialog|open", {
+          options: { multiple: true, directory: false, defaultPath: root, title: "Choose project files" },
+        });
+      },
+      inspect: function (paths) {
+        return invoke("terminal_file_stamps", {
+          document: state.env.main_document, threadId: thread.id, generation: thread.ptyGeneration,
+          root: thread.worktreePath, paths: paths,
+        });
+      },
+      send: function (text, validate, current) {
+        return sendToThread(thread, text, { validate: validate, current: current });
+      },
+      notice: toast,
+    });
     header.appendChild(hide);
     header.appendChild(maximize);
     header.appendChild(close);
@@ -5955,8 +5947,6 @@
         { label: "Stop and close", danger: true, run: function () { closeThread(thread.id); } },
       ]);
     });
-    var body = document.createElement("div");
-    body.className = "terminal-pane-body";
     var container = document.createElement("div");
     container.className = "term-instance";
     container.dataset.threadId = thread.id;
@@ -6657,6 +6647,9 @@
 
   function renderPaneWorkspace(options) {
     if (!terminalHost) return;
+    if (state.threads) state.threads.forEach(function (item) {
+      if (item.attachments) item.attachments.cancelIfStale();
+    });
     var focusTargetThread = options && options.focusTargetThread || null;
     var preserveTerminalFocus = !focusTargetThread &&
       (!options || options.preserveTerminalFocus !== false);
@@ -12651,7 +12644,7 @@
       commandInput.focus();
     });
   }
-  function sendToThread(thread, text) {
+  function sendToThread(thread, text, attachment) {
     if (!thread || thread.kind === "web") return Promise.resolve(false);
     var queue = thread.ptyIoQueue;
     if (!queue) {
@@ -12664,18 +12657,23 @@
     if (queue.closed ||
         pendingBytes + encoded.length > MAX_PENDING_PTY_INPUT_BYTES ||
         pendingWrites >= MAX_PENDING_PTY_INPUT_WRITES) {
-      if (thread.terminalController) {
+      if (!attachment && thread.terminalController) {
         thread.terminalController.write("\r\n\x1b[31m[pty_write]\x1b[0m input queue is full\r\n");
       }
       return Promise.resolve(false);
     }
     var bytes = Array.from(encoded);
-    noteThreadInput(thread, text);
+    if (!attachment) noteThreadInput(thread, text);
+    var originalGeneration = thread.ptyGeneration;
     queue.pendingInputBytes = pendingBytes + bytes.length;
     queue.pendingInputWrites = pendingWrites + 1;
     var previous = queue.inputTail;
-    var result = previous.then(function () {
+    var result = previous.then(async function () {
       if (queue.closed) return false;
+      if (attachment && (!Number.isSafeInteger(originalGeneration) || originalGeneration <= 0 ||
+          !attachment.current() || !(await attachment.validate()) || queue.closed ||
+          thread.ptyIoQueue !== queue || thread.ptyGeneration !== originalGeneration ||
+          !attachment.current())) return false;
       var args = {
         threadId: thread.id,
         thread_id: thread.id,
@@ -12689,7 +12687,7 @@
         return true;
       });
     }).catch(function (err) {
-      if (thread.terminalController) {
+      if (!attachment && thread.terminalController) {
         thread.terminalController.write("\r\n\x1b[31m[pty_write]\x1b[0m " + err + "\r\n");
       }
       return false;
@@ -15449,6 +15447,7 @@
   document.addEventListener("keydown", function (e) {
     // The add-project dialog has the keyboard to itself while it is open.
     if (addProjectController.isOpen()) return;
+    if (e.target?.closest?.(".attachment-strip") && e.key === "Escape") return;
     routeGlobalShortcut(e);
   }, true);
   // ---- Side rails ----

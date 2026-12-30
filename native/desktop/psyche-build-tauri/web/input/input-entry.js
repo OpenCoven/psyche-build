@@ -20,3 +20,4 @@ export {
   SUBCOMMANDS,
   typedAtPrompt,
 } from './shell-suggest.mjs';
+export { mountAttachments } from './attachment-strip.mjs';
