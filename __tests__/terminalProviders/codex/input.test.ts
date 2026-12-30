@@ -34,6 +34,13 @@ describe('attachment ownership', () => {
     }
     expect(captureTarget({ ...thread, ptyGeneration: null })).toBeNull();
   });
+  it('reserves Git metadata components regardless of case while allowing similar names', () => {
+    const paths = ['/p/.GiT/config', '/p/sub/.GIT', '/p/.github/readme', '/p/.gitignore'];
+    const rows = classifyPaths(paths, '/p');
+    expect(rows.map((row: { error: string | null }) => row.error)).toEqual([
+      'Outside project or reserved', 'Outside project or reserved', null, null,
+    ]);
+  });
   it('bounds ordered paths and rejects unsafe names, duplicates and traversal', () => {
     const paths = ["/project/a b's.png", '/project/雪.txt', '/project/雪.txt', '/projectile/x', '/project/../x', '/project/\n.png', '/project/\u202e.png'];
     const rows = classifyPaths(paths, '/project');

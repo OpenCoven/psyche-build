@@ -26,7 +26,7 @@ export function classifyPaths(paths, root) {
     const name = path.split('/').at(-1) || 'Unnamed';
     const relative = path.slice(root.length + 1);
     const error = !path.startsWith(root + '/') || relative.split('/').some(part =>
-      !part || part === '.' || part === '..' || part === '.git') ? 'Outside project or reserved' :
+      !part || part === '.' || part === '..' || part.toLowerCase() === '.git') ? 'Outside project or reserved' :
       seen.has(path) ? 'Duplicate' : null;
     seen.add(path);
     rows.push({ name, path, kind: isSupportedImagePath(path) ? 'image' : 'file', error });
