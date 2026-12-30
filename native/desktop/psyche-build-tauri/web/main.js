@@ -5823,6 +5823,10 @@
   }
 
   function consumeTerminalDataSuppression(thread, data) {
+    if (thread && thread.attachmentPaste) {
+      thread.attachmentPaste.push(data);
+      return true;
+    }
     if (!thread || !isTerminalFocusReport(data)) return false;
     var token = consumeTerminalFocusReportToken(thread, data);
     return !!token && token.policy === "suppress";
@@ -6017,10 +6021,6 @@
         return registerTerminalLinkHandling(thread, term, container);
       },
       onData: function (data) {
-        if (thread.attachmentPaste) {
-          thread.attachmentPaste.push(data);
-          return;
-        }
         routeTerminalData(thread, data);
       },
       onBell: function () {

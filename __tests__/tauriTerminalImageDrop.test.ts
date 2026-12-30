@@ -587,3 +587,13 @@ describe('explicit Codex image path paste', () => {
     expect(encode(thread, 'a\nb')).toBeNull();
   });
 });
+
+it('captures a synchronous xterm paste without a second ordinary input write', () => {
+  const consume = compileFunction<(target: object, data: string) => boolean>(
+    functionSource('consumeTerminalDataSuppression'), { isTerminalFocusReport: () => false },
+  );
+  const thread = { attachmentPaste: [] as string[] };
+  expect(consume(thread, 'reference')).toBe(true);
+  expect(thread.attachmentPaste).toEqual(['reference']);
+  expect(consume({}, 'ordinary')).toBe(false);
+});

@@ -41,8 +41,27 @@ export interface TerminalContainer {
   clientHeight: number;
 }
 
+interface WidthProbe {
+  getBoundingClientRect(): { width: number };
+}
+
+interface TerminalElement extends WidthProbe {
+  querySelector(selector: string): WidthProbe | null;
+  ownerDocument: {
+    defaultView: {
+      getComputedStyle(root: TerminalElement): { paddingLeft: string; paddingRight: string };
+    } | null;
+    fonts?: {
+      status: string;
+      ready: Promise<unknown>;
+      addEventListener(name: string, listener: () => void): void;
+      removeEventListener(name: string, listener: () => void): void;
+    };
+  };
+}
+
 export interface TerminalAdapter {
-  element?: HTMLElement;
+  element?: TerminalElement;
   resize?(cols: number, rows: number): void;
   cols: number;
   rows: number;
@@ -240,11 +259,12 @@ export function measuredColumns(width: number, cell: number, reserved: number): 
 // geometry when xterm exposes a measurable screen and scrollbar.
 function fitTerminal(terminal: TerminalAdapter, addon: FitAddonAdapter): void {
   const root = terminal.element;
-  const screen = root?.querySelector<HTMLElement>('.xterm-screen');
-  const scrollbar = root?.querySelector<HTMLElement>('.scrollbar.vertical');
+  const screen = root?.querySelector('.xterm-screen');
+  const scrollbar = root?.querySelector('.scrollbar.vertical');
   const proposed = addon.proposeDimensions?.();
   if (!root || !screen || !scrollbar || !terminal.resize || !proposed) return addon.fit();
-  const style = getComputedStyle(root);
+  const style = root.ownerDocument.defaultView?.getComputedStyle(root);
+  if (!style) return addon.fit();
   const width = root.getBoundingClientRect().width - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
   const track = scrollbar.getBoundingClientRect().width;
   const ruler = root.querySelector('.xterm-decoration-overview-ruler')?.getBoundingClientRect().width ?? 0;
