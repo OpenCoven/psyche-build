@@ -24,7 +24,7 @@ class ElementStub {
   action(label: string) { return this.children.find(child => child.textContent === label)!.click(); }
 }
 
-function fixture() {
+function fixture(selected = () => true) {
   vi.stubGlobal('document', { createElement: () => new ElementStub() });
   const header = new ElementStub(), body = new ElementStub();
   const thread = { id: 'a', projectId: 'p', worktreePath: '/p', ptyGeneration: 2, ptyLifecycleToken: 1,
@@ -38,7 +38,7 @@ function fixture() {
     writes.push(text);
     return true;
   });
-  const strip = mountAttachments({ header, body, thread, current: () => thread, pick, inspect, notice, send });
+  const strip = mountAttachments({ header, body, thread, current: () => selected() ? thread : null, pick, inspect, notice, send });
   return { trigger: header.children[0], row: body.children[0], thread, strip, pick, inspect, writes, notice, send };
 }
 
@@ -271,4 +271,52 @@ it('moves focus into drop review before inspection and respects a later focus ch
   } finally {
     focus.mockRestore();
   }
+});
+
+it('invalidates a pending write when Files takes focus even if the terminal is reselected', async () => {
+  const state = { activeThreadId: 'a', activeProjectId: 'p', threads: [] as unknown[] };
+  const f = fixture(() => state.activeThreadId === 'a');
+  state.threads.push(f.thread);
+  Object.assign(f.thread, { attachments: f.strip });
+  const source = readFileSync('native/desktop/psyche-build-tauri/web/main.js', 'utf8');
+  const focusFiles = Function('state', 'findProject', 'paneLayoutFor', 'PsychePanes', 'refreshSidebar',
+    'return (' + readShellFunction(source, 'focusCanvasSurface') + ')')(
+    state, () => null, () => ({ root: {} }), { findLeafByThreadId: () => ({ id: 'files' }), leafIds: () => [] }, () => {},
+  );
+  await f.strip.drop(['/p/a.png']);
+  const delivery = f.row.action('Insert paths');
+  expect(focusFiles({ kind: 'files', id: 'files', projectId: 'p' })).toBe(true);
+  state.activeThreadId = 'a';
+  f.strip.cancelIfStale();
+  await delivery;
+  expect(f.writes).toEqual([]);
+  expect(f.row.hidden).toBe(true);
+});
+
+it.each(['picker', 'delivery'])('preserves focus in another input after delayed %s', async stage => {
+  const f = fixture();
+  const doc = { createElement: () => new ElementStub(), body: new ElementStub(), activeElement: new ElementStub() };
+  vi.stubGlobal('document', doc);
+  f.trigger.click();
+  if (stage === 'picker') f.pick.mockResolvedValueOnce([]);
+  await f.row.action('Choose files…');
+  if (stage === 'delivery') await f.row.action('Insert paths');
+  expect(f.thread.terminalController.focus).not.toHaveBeenCalled();
+});
+
+it('distinguishes same-named project files and withholds outside directories', async () => {
+  const f = fixture();
+  await f.strip.drop(['/p/one/a.txt', '/p/two/a.txt', '/outside/a.txt']);
+  const labels = f.row.children.map(child => child.textContent).join(' ');
+  expect(labels).toContain('one/a.txt');
+  expect(labels).toContain('two/a.txt');
+  expect(labels).not.toContain('outside/');
+});
+
+it('explains that a workspace without a verified project binding cannot select files', async () => {
+  const f = fixture();
+  f.inspect.mockRejectedValueOnce('Project unavailable');
+  await f.strip.drop(['/p/a.png']);
+  expect(f.row.children[0].textContent).toContain('open this workspace as a project');
+  expect(f.writes).toEqual([]);
 });

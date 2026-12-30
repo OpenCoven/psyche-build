@@ -6904,6 +6904,11 @@
       else Object.assign(state, { activeProjectId: project.id });
     }
     state.activeThreadId = null;
+    // Files can take focus without a project switch or a workspace render.
+    // Invalidate now, before a return to this pane could revive its review.
+    if (state.threads) state.threads.forEach(function (item) {
+      if (item.attachments) item.attachments.cancelIfStale();
+    });
     var layout = paneLayoutFor(surface.projectId, surface.workspaceRoot);
     var leaf = layout && layout.root
       ? PsychePanes.findLeafByThreadId(layout.root, surface.id)

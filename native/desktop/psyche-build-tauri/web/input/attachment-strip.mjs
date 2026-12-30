@@ -38,6 +38,11 @@ export function mountAttachments({ header, body, thread, current, pick, inspect,
     trigger.setAttribute('aria-expanded', 'false');
     if (focus) thread.terminalController?.focus();
   }
+  function finish() {
+    // A picker or write reply can arrive after the user moved to another input.
+    const focused = document.activeElement;
+    dismiss(!focused || focused === document.body || strip.contains?.(focused));
+  }
   function stale(op) {
     if (active(op)) return false;
     if (pending === op) {
@@ -68,7 +73,9 @@ export function mountAttachments({ header, body, thread, current, pick, inspect,
   function review(op) {
     const selected = op.rows.filter(row => !row.error);
     const controls = op.rows.map(row => {
-      const label = row.name + ' · ' + (row.error || row.kind);
+      const ambiguous = !row.error && selected.some(other => other !== row && other.name === row.name);
+      const name = ambiguous ? row.path.slice(op.target.worktreePath.length + 1) : row.name;
+      const label = name + ' · ' + (row.error || row.kind);
       const remove = button(label + ' ×', () => {
         op.rows = op.rows.filter(other => other !== row);
         if (op.rows.length) review(op);
@@ -138,7 +145,7 @@ export function mountAttachments({ header, body, thread, current, pick, inspect,
       }, () => active(op), imagePaste);
       if (stale(op)) return;
       if (delivered) {
-        dismiss(true);
+        finish();
         notice(imagePaste
           ? 'Pasted a path. Check Codex for an image preview before submitting.'
           : 'Inserted text only. Check the draft before submitting.');
@@ -167,16 +174,19 @@ export function mountAttachments({ header, body, thread, current, pick, inspect,
     try {
       const paths = dropped || await pick(op.target.worktreePath);
       if (stale(op)) return false;
-      if (!paths?.length) { dismiss(true); return false; }
+      if (!paths?.length) { finish(); return false; }
       op.rows = await reviewFiles(paths, op.target.worktreePath, inspect);
       if (stale(op)) return false;
       op.busy = false;
       review(op);
       return true;
-    } catch {
+    } catch (error) {
       if (!stale(op)) {
         op.busy = false;
-        show(op, 'Files unavailable', [button('Retry', () => choose(op))]);
+        const message = error === 'Project unavailable'
+          ? 'Files unavailable. Check project access or open this workspace as a project.'
+          : 'Files unavailable';
+        show(op, message, [button('Retry', () => choose(op))]);
       }
       return false;
     }
