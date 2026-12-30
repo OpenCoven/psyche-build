@@ -45,6 +45,17 @@ describe('community health contract', () => {
     expect(security).not.toMatch(/\bBeads?\b/);
   });
 
+  it('states one first-response target, the same as the security acknowledgement', () => {
+    const support = read('SUPPORT.md');
+    const security = read('SECURITY.md');
+    const supportTarget = /first response within \*\*(\d+) business days\*\*/i.exec(support)?.[1];
+    const securityTarget = /acknowledge receipt within \*\*(\d+) business days\*\*/i.exec(security)?.[1];
+    expect(supportTarget, 'SUPPORT.md should state a first-response target').toBeDefined();
+    expect(supportTarget).toBe(securityTarget);
+    // A target to aim for, not a guarantee or a claim that it has been met.
+    expect(support).toMatch(/a target, not a service-level agreement/i);
+  });
+
   it('keeps the bug-form recovery-impact question optional and recovery-focused', () => {
     const bug = read('.github/ISSUE_TEMPLATE/bug.yml');
     const start = bug.indexOf('id: recovery_impact');

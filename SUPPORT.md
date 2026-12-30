@@ -55,4 +55,6 @@ Use synthetic names and paths, remove unrelated lines, replace identifiers consi
 
 ## Maintainer response
 
-Response time depends on severity, reproducibility, maintainer availability, and whether the report falls inside the supported surface. Maintainers may close reports that cannot be reproduced, duplicate an existing outcome, concern an explicitly unsupported path, or cannot be made safe for a public tracker. A closure should explain the controlling support or evidence boundary.
+A maintainer gives every new issue a first response within **3 business days**: a label, a question, or a closure that gives its reason. This is a target, not a service-level agreement. Security reports follow [`SECURITY.md`](SECURITY.md) instead.
+
+Beyond that first response, the time to resolve a report depends on severity, reproducibility, maintainer availability, and whether the report falls inside the supported surface. Maintainers may close reports that cannot be reproduced, duplicate an existing outcome, concern an explicitly unsupported path, or cannot be made safe for a public tracker. A closure should explain the controlling support or evidence boundary.
