@@ -38,15 +38,9 @@ reason = "Yanked; Linux only, through gtk 0.18, which the held Tauri line pins. 
 
 [[advisories.ignore]]
 id = "RUSTSEC-2026-0620"
-reason = "curve25519-dalek 4.1.3 (through ed25519-dalek, the update-manifest verifier) enables its AVX-512 backend only on a nightly compiler; releases build with the pinned stable toolchain, whose backends are unaffected. The fix needs curve25519-dalek 5.1 or later."
+reason = "curve25519-dalek 4.1.3 (through ed25519-dalek, the update-manifest verifier) enables its AVX-512 backend only on a nightly compiler; releases build with the pinned stable toolchain, whose backends are unaffected. curve25519-dalek 4.1.4 backports the fix: moving the verifier to it is a change of its own, with its own review."
 allow = ["ed25519-dalek"]
 expiry = "2027-06-30"
-
-[[advisories.ignore]]
-id = "RUSTSEC-2026-0724"
-reason = "zbus comes only through tauri-plugin-opener on Linux, and no Linux build is published; the macOS graph has no zbus. zbus 5.19.1 fixes it but was a day old when this was written: move to it, then remove this ignore."
-allow = ["tauri-plugin-opener"]
-expiry = "2027-01-31"
 
 # Unsound.
 
