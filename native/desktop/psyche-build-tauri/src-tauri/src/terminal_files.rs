@@ -157,7 +157,7 @@ pub(crate) async fn terminal_file_stamps(
         .try_acquire()
         .map_err(|_| "File inspection busy")?;
     let lease = authority
-        .claim_admitted_submission(&root)
+        .claim_file_inspection(&root)
         .map_err(|_| "Project unavailable")?;
     let result = tauri::async_runtime::spawn_blocking(move || {
         let _permit = permit;
@@ -169,7 +169,7 @@ pub(crate) async fn terminal_file_stamps(
     })
     .await
     .map_err(|_| "File inspection failed")?;
-    if current().is_none() {
+    if current().is_none() || authority.claim_admitted_submission(&root).is_err() {
         return Err("Terminal changed".into());
     }
     Ok(result)
@@ -257,4 +257,29 @@ mod binding_tests {
         assert!(take("attachment-fixture", "different", 37).is_none());
         assert!(take("attachment-fixture", "attachment-fixture", 37).is_none());
     }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn stalled_inspection_keeps_revocation_closed_and_retryable() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let authority = NativeProjectAuthority::default();
+    authority.reconcile_startup_roots(&[]).unwrap();
+    authority.authorize_native_open(&root).unwrap();
+    let lease = authority.claim_file_inspection(&root).unwrap();
+    let closer = authority.clone();
+    let path = root.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let _ = tx.send(closer.revoke_native_open(&path));
+    });
+    let result = rx.recv_timeout(std::time::Duration::from_secs(2));
+    let closed = authority.claim_admitted_submission(&root).is_err();
+    drop(lease);
+    worker.join().unwrap();
+    assert!(matches!(result, Ok(Err(_))));
+    assert!(closed);
+    assert!(authority.revoke_native_open(&root).unwrap());
+    assert!(authority.open_project_roots().is_empty());
 }
