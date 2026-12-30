@@ -316,7 +316,11 @@ function nextNativeHealthTransitionDelay(health, sampledAt) {
   const ageMs = bridgeAgeMs(health, sampledAt);
   if (ageMs == null) return null;
   if (ageMs < FAILURE_DEGRADED_WINDOW_MS) {
-    return FAILURE_DEGRADED_WINDOW_MS - ageMs;
+    // The reading can become stale before the first resumed request is overdue.
+    const readingAge = staleAgeMs(health, sampledAt);
+    const nextAge = readingAge != null && readingAge < FAILURE_DEGRADED_WINDOW_MS
+      ? Math.max(ageMs, readingAge) : ageMs;
+    return FAILURE_DEGRADED_WINDOW_MS - nextAge;
   }
   if (ageMs < FAILURE_DISCONNECTED_WINDOW_MS) {
     return FAILURE_DISCONNECTED_WINDOW_MS - ageMs;

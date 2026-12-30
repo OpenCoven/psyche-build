@@ -2361,3 +2361,34 @@ it('times a hung request from restore without resetting the reading timestamp', 
   expect(controller.render()?.labels.connection).toBe('Disconnected');
   controller.stop();
 });
+
+it('updates visible stale labels on the reading deadline before the resumed bridge deadline', async () => {
+  let calls = 0;
+  const { controller, elements, doc, clock } = createHarness({
+    fetchMetrics: async () => ++calls === 1 ? buildNativeSnapshot() : new Promise<never>(() => {}),
+    nativePollTimeoutMs: 60_000,
+  });
+  controller.start();
+  await flushMicrotasks();
+  await clock.advance(0);
+  doc.hidden = true;
+  doc.dispatch('visibilitychange');
+  await clock.advance(9_500);
+  doc.hidden = false;
+  doc.dispatch('visibilitychange');
+  await flushMicrotasks();
+  const status = () => elements.metrics.querySelector('.status-connection-text')?.textContent;
+  const performance = () => elements.metrics.querySelector('[data-metric="performance"]')
+    ?.querySelector('.status-metric-value')?.textContent;
+  await clock.advance(499);
+  expect(status()).toBe('Connected');
+  expect(performance()).toBe('12% 256M');
+  await clock.advance(1);
+  expect(status()).toBe('Refreshing');
+  expect(performance()).toBe('Stale');
+  await clock.advance(9_500);
+  expect(status()).toBe('Degraded');
+  await clock.advance(20_000);
+  expect(status()).toBe('Disconnected');
+  controller.stop();
+});
