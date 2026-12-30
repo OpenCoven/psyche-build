@@ -2,6 +2,8 @@ import { captureTarget, targetMatches, reviewFiles, verifyFiles } from './attach
 import { quotePosixPath } from './terminal-drop.mjs';
 import { planProviderInput } from './provider-registry.mjs';
 
+const names = { codex: 'Codex', claude: 'Claude', agy: 'Antigravity', copilot: 'Copilot', grok: 'Grok' };
+
 function button(label, action) {
   const node = document.createElement('button');
   node.type = 'button';
@@ -39,11 +41,21 @@ export function mountAttachments({ header, body, thread, current, pick, inspect,
     return true;
   }
   function show(op, message, controls) {
+    const restoreControl = strip.contains?.(document.activeElement);
     strip.hidden = false;
     trigger.setAttribute('aria-expanded', 'true');
     strip.replaceChildren(status, ...controls, button('Cancel', () => dismiss(true)));
     status.textContent = message;
     strip.setAttribute('aria-busy', String(op.busy));
+    if (restoreControl) strip.querySelector('button')?.focus();
+  }
+  function providers(op) {
+    return Object.entries(names).map(([key, label]) => button(label, () => {
+      if (stale(op) || op.busy) return;
+      op.provider = key;
+      if (op.rows.length) review(op);
+      else menu(op);
+    }));
   }
   function review(op) {
     const selected = op.rows.filter(row => !row.error);
@@ -61,22 +73,38 @@ export function mountAttachments({ header, body, thread, current, pick, inspect,
       return remove;
     });
     if (selected.length) {
-      controls.push(button('Insert paths', () => insert(op, false)));
-      controls.push(button('Codex references', () => insert(op, true)));
+      const actions = [button('Insert paths', () => insert(op, null))];
+      if (op.provider) {
+        actions.push(button(names[op.provider] + ' references', () => insert(op, op.provider)));
+        if (op.provider === 'codex' && selected.length === 1 && selected[0].kind === 'image') {
+          actions.push(button('Paste image path', () => insert(op, 'codex', true)));
+        }
+        actions.push(button('Change CLI', () => { op.provider = null; review(op); }));
+      } else {
+        actions.push(...providers(op));
+      }
+      controls.push(...actions);
     }
     controls.push(button('Clear', () => menu(op)));
     if (selected.length !== op.rows.length) controls.push(button('Retry', () => choose(op)));
     show(op, selected.length + ' selected · text only', controls);
   }
-  async function insert(op, codex) {
+  async function insert(op, provider, imagePaste = false) {
     if (stale(op) || op.busy) return;
     const rows = op.rows.filter(row => !row.error);
-    if (codex) {
-      const plan = planProviderInput('codex', { version: 1, intent: 'reference', source: op.source,
+    if (provider) {
+      if (new Set(rows.map(row => row.kind)).size > 1) {
+        notice('Select one type of file for a CLI reference.');
+        return;
+      }
+      const plan = planProviderInput(provider, { version: 1, intent: 'reference', source: op.source,
         capabilities: ['reference'], items: rows.map((row, i) => ({ id: String(i), kind: row.kind })) });
-      if (plan.status !== 'planned' || plan.effect !== 'reference') return;
+      if (plan.status !== 'planned' || plan.effect !== 'reference') {
+        notice('This CLI does not support the selected reference.');
+        return;
+      }
     }
-    const text = rows.map(row => (codex ? '@' : '') + quotePosixPath(row.path)).join(' ');
+    const text = rows.map(row => (provider === 'codex' && !imagePaste ? '@' : '') + quotePosixPath(row.path)).join(' ');
     op.busy = true;
     show(op, 'Checking files…', []);
     let attempted = false;
@@ -85,11 +113,13 @@ export function mountAttachments({ header, body, thread, current, pick, inspect,
         if (!active(op) || !await verifyFiles(rows, inspect) || !active(op)) return false;
         attempted = true;
         return true;
-      }, () => active(op));
+      }, () => active(op), imagePaste);
       if (stale(op)) return;
       if (delivered) {
         dismiss(true);
-        notice('Inserted text only. Check the draft before submitting.');
+        notice(imagePaste
+          ? 'Pasted a path. Check Codex for an image preview before submitting.'
+          : 'Inserted text only. Check the draft before submitting.');
         return;
       }
     } catch { /* Report bounded status only. */ }
@@ -99,7 +129,7 @@ export function mountAttachments({ header, body, thread, current, pick, inspect,
       dismiss();
       notice('Delivery uncertain. Inspect the terminal before continuing.');
     } else {
-      show(op, 'Selection changed or unavailable', [button('Choose again', () => choose(op))]);
+      show(op, imagePaste ? 'File or bracketed paste unavailable' : 'Selection changed or unavailable', [button('Choose again', () => choose(op))]);
     }
   }
   async function choose(op, dropped) {
@@ -126,8 +156,9 @@ export function mountAttachments({ header, body, thread, current, pick, inspect,
   }
   function menu(op) {
     op.rows = [];
-    show(op, 'Attach', [
-      button('Choose files…', () => choose(op)),
+    const controls = [button('Choose files…', () => choose(op))];
+    if (!op.provider) controls.push(...providers(op));
+    if (op.provider === 'codex') controls.push(
       button('Paste image in Codex', () => {
         if (stale(op)) return;
         dismiss(true);
@@ -137,7 +168,9 @@ export function mountAttachments({ header, body, thread, current, pick, inspect,
         if (stale(op)) return;
         notice('In a new shell, use codex --image FILE with an initial prompt. Nothing was sent.');
       }),
-    ]);
+    );
+    if (op.provider) controls.push(button('Change CLI', () => { op.provider = null; menu(op); }));
+    show(op, op.provider ? names[op.provider] + ' · ' + (op.provider === 'codex' ? 'check composer' : 'path text only') : 'Attach', controls);
   }
   function start(paths) {
     if (pending?.busy) return false;
@@ -159,7 +192,7 @@ export function mountAttachments({ header, body, thread, current, pick, inspect,
   }
   const trigger = button('', () => start());
   trigger.className = 'terminal-attach';
-  trigger.title = 'Attach project files or paste an image in Codex';
+  trigger.title = 'Attach project files or choose a CLI';
   trigger.setAttribute('aria-label', 'Attach to ' + thread.name);
   trigger.setAttribute('aria-expanded', 'false');
   trigger.innerHTML = '<svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M21 11 12 20a6 6 0 0 1-8.5-8.5L13 2a4 4 0 0 1 5.7 5.7L9 17.4a2 2 0 0 1-2.8-2.8L15 5.8"/></svg><span>Attach</span>';

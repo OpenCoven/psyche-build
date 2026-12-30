@@ -91,10 +91,42 @@ describe('terminal selection strip', () => {
   it('leaves clipboard paste and startup to the user', () => {
     const f = fixture();
     f.trigger.click();
+    f.row.action('Codex');
     f.row.action('Startup images');
     f.row.action('Paste image in Codex');
     expect(f.notice).toHaveBeenCalledWith(expect.stringContaining('Control-V'));
     expect(f.send).not.toHaveBeenCalled();
     expect(f.pick).not.toHaveBeenCalled();
   });
+});
+
+describe('explicit provider choice', () => {
+  it.each(['Claude', 'Antigravity', 'Copilot', 'Grok', 'Codex'])('keeps %s references user initiated', async label => {
+    const f = fixture();
+    f.trigger.click();
+    f.row.action(label);
+    expect(f.writes).toEqual([]);
+    await f.row.action('Choose files…');
+    expect(f.writes).toEqual([]);
+    await f.row.action(label + ' references');
+    expect(f.writes).toEqual([(label === 'Codex' ? '@' : '') + "'/p/a b.png'"]);
+  });
+  it('declines mixed provider batches without converting them to shell writes', async () => {
+    const f = fixture();
+    await f.strip.drop(['/p/a.png', '/p/b.txt']);
+    f.row.action('Claude');
+    await f.row.action('Claude references');
+    expect(f.writes).toEqual([]);
+    expect(f.notice).toHaveBeenCalledWith(expect.stringContaining('one type'));
+  });
+});
+it('requires explicit single-image paste intent and never adds Enter', async () => {
+  const f = fixture();
+  await f.strip.drop(["/p/a b's.png"]);
+  f.row.action('Codex');
+  expect(f.writes).toEqual([]);
+  await f.row.action('Paste image path');
+  expect(f.writes).toEqual(["'/p/a b'\\''s.png'"]);
+  expect(f.send).toHaveBeenCalledWith(f.writes[0], expect.any(Function), expect.any(Function), true);
+  expect(f.notice).toHaveBeenCalledWith(expect.stringContaining('preview'));
 });
