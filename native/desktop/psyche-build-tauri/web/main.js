@@ -15367,6 +15367,7 @@
   }
 
   async function routeGlobalShortcut(e) {
+    if (e.target?.closest?.(".attachment-strip") && e.key === "Escape") return;
     if (e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
       if (e.code === "KeyT") {
         e.preventDefault();
@@ -15447,7 +15448,6 @@
   document.addEventListener("keydown", function (e) {
     // The add-project dialog has the keyboard to itself while it is open.
     if (addProjectController.isOpen()) return;
-    if (e.target?.closest?.(".attachment-strip") && e.key === "Escape") return;
     routeGlobalShortcut(e);
   }, true);
   // ---- Side rails ----

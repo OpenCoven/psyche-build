@@ -5737,6 +5737,7 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
 @keyframes tree-row-out { to { opacity: 0; transform: translateY(-3px); } }
 
 @media (prefers-reduced-motion: reduce) {
+  .terminal-attach, .attachment-strip button { transition: none; }
   .session-list .is-unfolding > :last-child,
   .session-list .is-folding > .tree-ghost,
   .session-list .is-tree-shifting,
@@ -5821,7 +5822,4 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
 @media (forced-colors: active) {
   .terminal-attach, .attachment-strip button { border-color: ButtonText; }
   .terminal-attach:focus-visible, .attachment-strip button:focus-visible { outline-color: Highlight; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .terminal-attach, .attachment-strip button { transition: none; }
 }
