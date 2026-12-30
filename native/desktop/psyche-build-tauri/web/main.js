@@ -1683,7 +1683,7 @@
     if (state.activeProjectId === id) return false;
     state.activeProjectId = id;
     if (state.threads) state.threads.forEach(function (item) {
-      if (item.attachments) item.attachments.dismiss();
+      if (item.attachments) item.attachments.cancelIfStale();
     });
     if (!options || options.resetAgentControl !== false) {
       resetAgentControlProject(findProject(id));

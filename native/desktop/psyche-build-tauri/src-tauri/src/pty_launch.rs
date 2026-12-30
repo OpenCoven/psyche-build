@@ -30,7 +30,6 @@ use super::*;
 pub(crate) struct PendingPtyStart {
     pub(crate) token: PtySessionToken,
     completed: bool,
-    attachment_workspace: Option<terminal_files::Workspace>,
 }
 
 impl PendingPtyStart {
@@ -42,7 +41,6 @@ impl PendingPtyStart {
         Ok(Self {
             token,
             completed: false,
-            attachment_workspace: None,
         })
     }
 
@@ -115,16 +113,13 @@ pub(crate) fn prepare_pty_start(
     options: &StartOptions,
 ) -> Result<(PendingPtyStart, OpenedPtyCwd), String> {
     let thread_id = options.thread_id.clone();
-    let mut pending_start = PendingPtyStart::reserve(&thread_id)?;
-    let document = current_main_document();
+    let pending_start = PendingPtyStart::reserve(&thread_id)?;
     let project_root = options
         .project_root
         .as_deref()
         .ok_or_else(|| "projectRoot is required".to_string())?;
     let cwd = options.cwd.as_deref().unwrap_or(project_root);
     let resolved_cwd = open_pty_cwd(project_root, cwd)?;
-    pending_start.attachment_workspace =
-        terminal_files::Workspace::capture(&resolved_cwd, document);
     Ok((pending_start, resolved_cwd))
 }
 
@@ -288,7 +283,9 @@ fn pty_start_blocking_with_launch(
         }
     }
     let thread_id = options.thread_id.clone();
+    let document = current_main_document();
     let (pending_start, resolved_cwd) = prepare_pty_start(&options)?;
+    let workspace = terminal_files::Workspace::capture(&resolved_cwd, document);
     validate_coven_launch(&options)?;
 
     let pty_system = native_pty_system();
@@ -341,7 +338,15 @@ fn pty_start_blocking_with_launch(
     resolved_cwd.configure_command_cwd(&mut cmd)?;
     let child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
     drop(resolved_cwd);
-    register_pty_client(app, thread_id, pending_start, pair, child, stock_pty_writer)
+    register_pty_client(
+        app,
+        thread_id,
+        pending_start,
+        pair,
+        child,
+        stock_pty_writer,
+        workspace,
+    )
 }
 
 /// Creates the input writer for a PTY client. `register_pty_client` calls it
@@ -404,6 +409,7 @@ fn register_pty_client(
     pair: portable_pty::PtyPair,
     mut child: Box<dyn Child + Send + Sync>,
     take_writer: PtyWriterFactory,
+    attachment_workspace: Option<terminal_files::Workspace>,
 ) -> Result<PtyStartResult, String> {
     let spawn_time_unix_secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -422,7 +428,6 @@ fn register_pty_client(
     pump.start_worker(move |payload| app_for_output.output(payload))
         .map_err(|e| e.to_string())?;
 
-    let attachment_workspace = pending_start.attachment_workspace.clone();
     let (session_token, install_outcome) = pending_start.install(PtySession {
         attachment_workspace,
         master: Arc::new(Mutex::new(pair.master)),
@@ -568,9 +573,8 @@ fn pty_attach_blocking(
     socket: &std::path::Path,
 ) -> Result<PtyStartResult, String> {
     let attach_args = native_sessions::build_attach_args(socket, &options.session_id)?;
-    let mut pending_start = PendingPtyStart::reserve(&options.thread_id)?;
-    pending_start.attachment_workspace =
-        terminal_files::take(&options.session_id, &options.thread_id, document);
+    let pending_start = PendingPtyStart::reserve(&options.thread_id)?;
+    let workspace = terminal_files::take(&options.session_id, &options.thread_id, document);
     let pty_system = native_pty_system();
     let pair = pty_system
         .openpty(PtySize {
@@ -600,6 +604,7 @@ fn pty_attach_blocking(
         pair,
         child,
         attach_client_writer,
+        workspace,
     )?;
     if !ATTACH_CLIENTS
         .lock()

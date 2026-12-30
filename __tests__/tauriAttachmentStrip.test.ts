@@ -178,3 +178,31 @@ it('restores keyboard reachability when WebKit routes a control click through th
   control.click();
   expect(focus).toHaveBeenCalledTimes(1);
 });
+
+it('warns once on project switch during an unconfirmed write without replay', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { readShellFunction } = await import('./tauriMainHarness.js');
+  const source = readFileSync('native/desktop/psyche-build-tauri/web/main.js', 'utf8');
+  const f = fixture();
+  await f.strip.drop(['/p/a.png']);
+  const state = { activeProjectId: 'p', threads: [{ attachments: f.strip }] };
+  const switchProject = Function('state', 'syncFilesPanelScope',
+    'return (' + readShellFunction(source, 'assignActiveProjectId') + ')')(state, () => {});
+  let release!: () => void;
+  const write = new Promise<void>(resolve => { release = resolve; });
+  f.send.mockImplementationOnce(async (_, check) => {
+    if (!await check()) return false;
+    f.thread.ptyGeneration++;
+    switchProject('q', { resetAgentControl: false });
+    await write;
+    throw Error('reply lost');
+  });
+  const result = f.row.action('Insert paths');
+  await vi.waitFor(() => expect(state.activeProjectId).toBe('q'));
+  release();
+  await result;
+  expect(f.notice).toHaveBeenCalledTimes(1);
+  expect(f.notice).toHaveBeenCalledWith(expect.stringContaining('during delivery'));
+  expect(f.send).toHaveBeenCalledTimes(1);
+  expect(f.thread.terminalController.focus).not.toHaveBeenCalled();
+});
