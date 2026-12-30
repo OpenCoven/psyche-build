@@ -431,6 +431,23 @@ describe('TerminalPaneController lifecycle', () => {
     },
   );
 
+  it('retries a rejected bound resize once and stops after a second rejection', async () => {
+    const { controller, frames, fits, invoke } = createHarness('resize-retry', { reportError: vi.fn() });
+    await controller.markPtyStarted(controller.prepareForPtyStart(), 5);
+    frames.flush();
+    await flushPromises();
+    invoke.mockClear();
+    invoke.mockRejectedValue(new Error('busy'));
+    fits[0].nextSize = { cols: 104, rows: 30 };
+    controller.scheduleFit();
+    for (let i = 0; i < 6; i++) {
+      frames.flush();
+      await flushPromises();
+    }
+    expect(invoke.mock.calls.map(([name, args]) => [name, args.generation, args.cols]))
+      .toEqual([['pty_resize', 5, 104], ['pty_resize', 5, 104]]);
+  });
+
   it('settles back to the acknowledged grid while a different resize is in flight', async () => {
     const { controller, frames, fits, invoke } = createHarness('resize-return');
     function fit(cols: number) {
@@ -705,8 +722,11 @@ describe('TerminalPaneController lifecycle', () => {
     });
     harness.frames.flush();
 
+    harness.fits[0].nextSize = { cols: 104, rows: 31 };
     expect(() => first.loseContext()).not.toThrow();
     expect(() => harness.frames.flush(32)).not.toThrow();
+    harness.frames.flush(48);
+    expect(harness.terminals[0].cols).toBe(104);
 
     const snapshot = harness.controller.rendererSnapshot();
     expect(snapshot.state).toBe('fallback');
@@ -732,6 +752,8 @@ describe('TerminalPaneController lifecycle', () => {
     first.loseContext();
     harness.frames.flush(32);
 
+    harness.frames.flush(40);
+    harness.fits[0].nextSize = { cols: 103, rows: 31 };
     timestamp += 29_999;
     recovered.loseContext();
 
@@ -742,6 +764,7 @@ describe('TerminalPaneController lifecycle', () => {
     expect(recovered.contextLossDisposals).toBe(1);
     expect(recovered.disposeCalls).toBe(1);
     harness.frames.flush(48);
+    expect(harness.terminals[0].cols).toBe(103);
     expect(factory).toHaveBeenCalledTimes(2);
   });
 
@@ -794,6 +817,8 @@ describe('TerminalPaneController lifecycle', () => {
     expect(harness.controller.rendererSnapshot().state).toBe('webgl');
     expect(factory).toHaveBeenCalledTimes(3);
 
+    harness.frames.flush(40);
+    harness.fits[0].nextSize = { cols: 103, rows: 31 };
     timestamp += 29_999;
     const secondRecovery = harness.terminals[0].loadedAddons.at(-1) as FakeWebglAddon;
     secondRecovery.loseContext();
@@ -1172,5 +1197,29 @@ it('keeps alternate scrolling margins and offset intact on a no-op fit', async (
     expect([alt.scrollTop, alt.scrollBottom, alt.ybase]).toEqual(before);
   } finally {
     term.dispose();
+  }
+});
+
+it('keeps the last row at a rounded canvas boundary across repeated fits', async () => {
+  const { fitTerminal } = await import('../native/desktop/psyche-build-tauri/web/runtime/terminal-pane-controller');
+  const rect = (width: number, height: number) => ({ getBoundingClientRect: () => ({width, height}) });
+  const terminal = {
+    cols: 100, rows: 45,
+    _core: { _renderService: { dimensions: { device: { cell: { width: 16, height: 37 } } } } },
+    element: {
+      ...rect(814, 444), parentElement: rect(814, 833),
+      querySelector: (selector: string) => selector === '.xterm-screen' ? rect(800, Math.round(terminal.rows * 18.5))
+        : selector === '.scrollbar.vertical' ? rect(14, 833) : null,
+      ownerDocument: { defaultView: { devicePixelRatio: 2, getComputedStyle: () => ({
+        paddingLeft: '0', paddingRight: '0', paddingTop: '0', paddingBottom: '0',
+      }) } },
+    },
+    resize(_cols: number, rows: number) { this.rows = rows; },
+  };
+  for (let i = 0; i < 4; i++) {
+    fitTerminal(terminal as unknown as Parameters<typeof fitTerminal>[0], {
+      proposeDimensions: () => ({ cols: 100, rows: 44 }), fit() {}, dispose() {},
+    });
+    expect(terminal.rows).toBe(45);
   }
 });

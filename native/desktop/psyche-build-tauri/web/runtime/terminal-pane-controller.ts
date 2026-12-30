@@ -41,16 +41,16 @@ export interface TerminalContainer {
   clientHeight: number;
 }
 
-interface WidthProbe {
-  getBoundingClientRect(): { width: number };
+interface BoxProbe {
+  getBoundingClientRect(): { width: number; height?: number };
 }
 
-interface TerminalElement extends WidthProbe {
-  querySelector(selector: string): WidthProbe | null;
+interface TerminalElement extends BoxProbe {
+  querySelector(selector: string): BoxProbe | null;
   ownerDocument: {
     defaultView: {
       devicePixelRatio?: number;
-      getComputedStyle(root: TerminalElement): { paddingLeft: string; paddingRight: string };
+      getComputedStyle(root: TerminalElement): { paddingLeft: string; paddingRight: string; paddingTop?: string; paddingBottom?: string };
     } | null;
     fonts?: {
       status: string;
@@ -65,7 +65,7 @@ export interface TerminalAdapter {
   element?: TerminalElement;
   // Optional dimensions from the same renderer used by the vendored FitAddon.
   _core?: {
-    _renderService?: { dimensions?: { device?: { cell?: { width?: number } } } };
+    _renderService?: { dimensions?: { device?: { cell?: { width?: number; height?: number } } } };
     _bufferService?: { buffers?: { alt?: {
       lines: { length: number; maxLength: number };
       ybase: number;
@@ -275,9 +275,23 @@ export function canvasColumns(width: number, cell: number, reserved: number): nu
   return Math.round((lower + 1) * cell) <= available ? lower + 1 : lower;
 }
 
-// FitAddon truncates the parent width before subtracting the scroll track.
-// Keep its vertical sizing and fallback, but use the rendered horizontal
-// geometry when xterm exposes a measurable screen and scrollbar.
+// FitAddon divides by the previous rounded canvas per row. At 833px,
+// 833 / (833 / 45) floors to 44, then the next fit returns 45.
+function canvasRows(terminal: TerminalAdapter, fallback: number): number {
+  const root = terminal.element;
+  const view = root?.ownerDocument.defaultView;
+  const scale = view?.devicePixelRatio;
+  const device = terminal._core?._renderService?.dimensions?.device?.cell?.height;
+  if (!root || !view || !scale || !device) return fallback;
+  const screen = root.querySelector('.xterm-screen')?.getBoundingClientRect().height;
+  // The xterm root can shrink-wrap its current grid. Fit its host instead.
+  const height = root.parentElement?.getBoundingClientRect().height;
+  if (!height || !screen || Math.abs(device / scale * terminal.rows - screen) > 0.51) return fallback;
+  const style = view.getComputedStyle(root);
+  const available = height - parseFloat(style.paddingTop ?? '0') - parseFloat(style.paddingBottom ?? '0');
+  return canvasColumns(available, device / scale, 0) ?? fallback;
+}
+
 export function fitTerminal(terminal: TerminalAdapter, addon: FitAddonAdapter): void {
   // xterm 6 leaves the empty alternate buffer's capacity at its previous
   // height on shrink. Once filled it can acquire a scroll offset even though
@@ -286,15 +300,16 @@ export function fitTerminal(terminal: TerminalAdapter, addon: FitAddonAdapter): 
   // Reconcile only that stale capacity at the current grid, before fitting.
   // Never touch a no-op refit. An internal resize resets scrolling margins.
   const proposed = addon.proposeDimensions?.();
+  const rows = proposed && canvasRows(terminal, proposed.rows);
   const alt = terminal._core?._bufferService?.buffers?.alt;
-  if (proposed && proposed.rows > terminal.rows && alt?.lines && alt.ybase > 0 && alt.lines.maxLength > terminal.rows &&
+  if (rows && rows > terminal.rows && alt?.lines && alt.ybase > 0 && alt.lines.maxLength > terminal.rows &&
       alt.lines.length === terminal.rows + alt.ybase && typeof alt.resize === 'function') {
     alt.resize(terminal.cols, terminal.rows);
   }
   const root = terminal.element;
   const screen = root?.querySelector('.xterm-screen');
   const scrollbar = root?.querySelector('.scrollbar.vertical');
-  if (!root || !screen || !scrollbar || !terminal.resize || !proposed) return addon.fit();
+  if (!root || !screen || !scrollbar || !terminal.resize || !rows) return addon.fit();
   const style = root.ownerDocument.defaultView?.getComputedStyle(root);
   if (!style) return addon.fit();
   const width = root.getBoundingClientRect().width - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
@@ -310,7 +325,7 @@ export function fitTerminal(terminal: TerminalAdapter, addon: FitAddonAdapter): 
     ? canvasColumns(width, deviceCell / scale, reserved)
     : measuredColumns(width, cell, reserved);
   if (cols === null) return addon.fit();
-  if (cols !== terminal.cols || proposed.rows !== terminal.rows) terminal.resize(cols, proposed.rows);
+  if (cols !== terminal.cols || rows !== terminal.rows) terminal.resize(cols, rows);
 }
 
 function defaultFitAddonFactory(): FitAddonAdapter | null {
@@ -402,6 +417,7 @@ export function createTerminalPaneController(
   type Grid = { cols: number; rows: number; generation: number | null };
   let lastSentDimensions: Grid | null = null;
   let pendingDimensions: Grid | null = null;
+  let retriedGrid: Grid | null = null;
   let resizeFlight: Promise<void> | null = null;
   const ptyWrites: QueuedWrite[] = [];
   let syntheticWrite: QueuedWrite | null = null;
@@ -478,6 +494,10 @@ export function createTerminalPaneController(
     if (disposed) return;
     rendererState = 'fallback';
     rendererFallbackReason = reason;
+    if (reason === 'webgl_recovery_failed' || reason === 'webgl_recovery_cooldown') {
+      fitPending = true;
+      if (canFit()) scheduleVisibleDelivery();
+    }
   }
 
   function disposeWebglRecoveryAttempt(
@@ -631,9 +651,21 @@ export function createTerminalPaneController(
       if (
         !disposed &&
         (ptyClient.currentPtyGeneration?.() ?? null) === nativeGeneration
-      ) lastSentDimensions = dimensions;
+      ) {
+        lastSentDimensions = dimensions;
+        retriedGrid = null;
+      }
     }).catch((error) => {
       reportError(error, 'PTY resize');
+      // Retry only a bound resize, once, by measuring the latest visible grid.
+      // A queued replacement takes priority. Never replay terminal input.
+      if (disposed || pendingDimensions || nativeGeneration === null ||
+          ptyClient.currentPtyGeneration?.() !== nativeGeneration || !canFit()) return;
+      if (retriedGrid?.generation === nativeGeneration &&
+          retriedGrid.cols === dimensions.cols && retriedGrid.rows === dimensions.rows) return;
+      retriedGrid = dimensions;
+      fitPending = true;
+      scheduleVisibleDelivery();
     }).then(() => undefined).finally(() => {
       if (resizeFlight === flight) resizeFlight = null;
       if (!disposed && pendingDimensions) sendPendingResize();
