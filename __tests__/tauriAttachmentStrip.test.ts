@@ -320,3 +320,55 @@ it('explains that a workspace without a verified project binding cannot select f
   expect(f.row.children[0].textContent).toContain('open this workspace as a project');
   expect(f.writes).toEqual([]);
 });
+
+it('offers a fresh terminal for missing workspace proof but retries busy inspection', async () => {
+  const f = fixture();
+  f.inspect.mockRejectedValueOnce('Terminal workspace unavailable');
+  await f.strip.drop(['/p/a.png']);
+  expect(f.row.children[0].textContent).toContain('new terminal');
+  expect(f.row.children.map(item => item.textContent)).not.toContain('Retry');
+  f.row.action('Cancel');
+  f.inspect.mockRejectedValueOnce('File inspection busy');
+  await f.strip.drop(['/p/a.png']);
+  expect(f.row.children.map(item => item.textContent)).toContain('Retry');
+  expect(f.writes).toEqual([]);
+});
+
+it('refreshes the accessible attachment target when the pane name changes', () => {
+  const f = fixture();
+  const update = vi.spyOn(f.trigger, 'setAttribute');
+  const source = readFileSync('native/desktop/psyche-build-tauri/web/main.js', 'utf8');
+  const code = ['syncThreadPaneMetadata', 'nameSession', 'renameThread']
+    .map(name => readShellFunction(source, name)).join('\n');
+  const { nameSession, renameThread } = Function(
+    'findThread', 'state', 'PsycheSessions', 'paneLayoutForThread', 'saveWorkspaceSoon',
+    code + '\nreturn { nameSession, renameThread };',
+  )(() => f.thread, {}, { agentMark: () => null }, () => null, () => {});
+  Object.assign(f.thread, { attachments: f.strip });
+  nameSession(f.thread, 'Automatic title', 'auto');
+  expect(update).toHaveBeenLastCalledWith('aria-label', 'Attach to Automatic title');
+  renameThread(f.thread.id, 'Renamed session');
+  expect(update).toHaveBeenLastCalledWith('aria-label', 'Attach to Renamed session');
+});
+
+it('restores review focus after a remount only for the same current selection', async () => {
+  const f = fixture();
+  await f.strip.drop(['/p/a.png']);
+  const control = f.row.children[1];
+  const focus = vi.spyOn(control, 'focus');
+  Object.assign(control, { isConnected: true });
+  Object.assign(f.row, { contains: (node: ElementStub) => f.row.children.includes(node) });
+  const doc = { activeElement: control, body: new ElementStub() };
+  vi.stubGlobal('document', doc);
+  const restore = f.strip.captureFocus();
+  doc.activeElement = doc.body;
+  restore();
+  expect(focus).toHaveBeenCalledTimes(1);
+  doc.activeElement = new ElementStub();
+  restore();
+  doc.activeElement = doc.body;
+  f.thread.ptyGeneration++;
+  restore();
+  expect(focus).toHaveBeenCalledTimes(1);
+  expect(f.writes).toEqual([]);
+});

@@ -183,6 +183,10 @@ export function mountAttachments({ header, body, thread, current, pick, inspect,
     } catch (error) {
       if (!stale(op)) {
         op.busy = false;
+        if (error === 'Terminal workspace unavailable') {
+          show(op, 'Workspace unavailable. Open a new terminal in this project to select files.', []);
+          return false;
+        }
         const message = error === 'Project unavailable'
           ? 'Files unavailable. Check project access or open this workspace as a project.'
           : 'Files unavailable';
@@ -230,7 +234,8 @@ export function mountAttachments({ header, body, thread, current, pick, inspect,
   const trigger = button('', () => start());
   trigger.className = 'terminal-attach';
   trigger.title = 'Attach project files or choose a CLI';
-  trigger.setAttribute('aria-label', 'Attach to ' + thread.name);
+  const syncName = () => trigger.setAttribute('aria-label', 'Attach to ' + thread.name);
+  syncName();
   trigger.setAttribute('aria-expanded', 'false');
   trigger.innerHTML = '<svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M21 11 12 20a6 6 0 0 1-8.5-8.5L13 2a4 4 0 0 1 5.7 5.7L9 17.4a2 2 0 0 1-2.8-2.8L15 5.8"/></svg><span>Attach</span>';
   header.appendChild(trigger);
@@ -242,5 +247,20 @@ export function mountAttachments({ header, body, thread, current, pick, inspect,
     }
   });
   const canReview = () => !pending && targetMatches(captureTarget(thread), current());
-  return { drop: start, canReview, cancelIfStale: () => { if (pending) stale(pending); }, dismiss };
+  // Rebuilding the pane tree detaches focused controls even on unrelated PTY exits.
+  function captureFocus() {
+    const op = pending;
+    const control = document.activeElement;
+    if (!active(op) || !strip.contains(control)) return null;
+    return () => {
+      if (document.activeElement === document.body && active(op) &&
+          control.isConnected && strip.contains(control)) {
+        control.focus({ preventScroll: true });
+      }
+    };
+  }
+  return {
+    drop: start, canReview, syncName, captureFocus, dismiss,
+    cancelIfStale: () => { if (pending) stale(pending); },
+  };
 }
