@@ -30,6 +30,7 @@ use super::*;
 pub(crate) struct PendingPtyStart {
     pub(crate) token: PtySessionToken,
     completed: bool,
+    attachment_workspace: Option<terminal_files::Workspace>,
 }
 
 impl PendingPtyStart {
@@ -41,6 +42,7 @@ impl PendingPtyStart {
         Ok(Self {
             token,
             completed: false,
+            attachment_workspace: None,
         })
     }
 
@@ -113,13 +115,16 @@ pub(crate) fn prepare_pty_start(
     options: &StartOptions,
 ) -> Result<(PendingPtyStart, OpenedPtyCwd), String> {
     let thread_id = options.thread_id.clone();
-    let pending_start = PendingPtyStart::reserve(&thread_id)?;
+    let mut pending_start = PendingPtyStart::reserve(&thread_id)?;
+    let document = current_main_document();
     let project_root = options
         .project_root
         .as_deref()
         .ok_or_else(|| "projectRoot is required".to_string())?;
     let cwd = options.cwd.as_deref().unwrap_or(project_root);
     let resolved_cwd = open_pty_cwd(project_root, cwd)?;
+    pending_start.attachment_workspace =
+        terminal_files::Workspace::capture(&resolved_cwd, document);
     Ok((pending_start, resolved_cwd))
 }
 
@@ -417,7 +422,9 @@ fn register_pty_client(
     pump.start_worker(move |payload| app_for_output.output(payload))
         .map_err(|e| e.to_string())?;
 
+    let attachment_workspace = pending_start.attachment_workspace.clone();
     let (session_token, install_outcome) = pending_start.install(PtySession {
+        attachment_workspace,
         master: Arc::new(Mutex::new(pair.master)),
         writer: Arc::new(Mutex::new(writer)),
         operation_lane: Arc::new(tokio::sync::Mutex::new(())),
@@ -561,7 +568,9 @@ fn pty_attach_blocking(
     socket: &std::path::Path,
 ) -> Result<PtyStartResult, String> {
     let attach_args = native_sessions::build_attach_args(socket, &options.session_id)?;
-    let pending_start = PendingPtyStart::reserve(&options.thread_id)?;
+    let mut pending_start = PendingPtyStart::reserve(&options.thread_id)?;
+    pending_start.attachment_workspace =
+        terminal_files::take(&options.session_id, &options.thread_id, document);
     let pty_system = native_pty_system();
     let pair = pty_system
         .openpty(PtySize {

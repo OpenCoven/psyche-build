@@ -28,6 +28,7 @@ impl TestLivePtySession {
             .unwrap();
         let (token, install_outcome) = pending
             .install(PtySession {
+                attachment_workspace: None,
                 master: Arc::new(Mutex::new(pair.master)),
                 writer: Arc::new(Mutex::new(writer)),
                 operation_lane: Arc::new(tokio::sync::Mutex::new(())),
