@@ -82,6 +82,8 @@ export class FakeEvent {
   target: FakeElement;
   key: string;
   shiftKey: boolean;
+  altKey: boolean;
+  detail: number;
   clientX: number;
   clientY: number;
   propagationStopped = false;
@@ -90,11 +92,15 @@ export class FakeEvent {
   constructor(
     target: FakeElement,
     key = '',
-    options: { shiftKey?: boolean; clientX?: number; clientY?: number } = {},
+    options: {
+      shiftKey?: boolean; altKey?: boolean; detail?: number; clientX?: number; clientY?: number;
+    } = {},
   ) {
     this.target = target;
     this.key = key;
     this.shiftKey = Boolean(options.shiftKey);
+    this.altKey = Boolean(options.altKey);
+    this.detail = options.detail ?? 1;
     this.clientX = options.clientX ?? 0;
     this.clientY = options.clientY ?? 0;
   }
@@ -372,6 +378,8 @@ export class FakeElement {
       target?: FakeElement;
       key?: string;
       shiftKey?: boolean;
+      altKey?: boolean;
+      detail?: number;
       clientX?: number;
       clientY?: number;
     } = {},
@@ -456,6 +464,8 @@ class FakeDocument {
       target?: FakeElement;
       key?: string;
       shiftKey?: boolean;
+      altKey?: boolean;
+      detail?: number;
       clientX?: number;
       clientY?: number;
     } = {},
@@ -477,6 +487,7 @@ export type Project = {
   name: string;
   root: string;
   collapsed?: boolean;
+  sessionOrder?: string[];
   selectedWorktreePath?: string;
   worktrees?: Array<{
     path: string;
@@ -574,7 +585,10 @@ export function createRenderer(options: {
     threads: options.threads ?? [],
     activeProjectId: options.activeProjectId ?? null,
     activeThreadId: options.activeThreadId ?? null,
+    workspaceRestorePending: false,
+    startingThreads: [] as LocalThread[],
   };
+  const reorderPress = vi.fn<(...args: unknown[]) => unknown>();
   const discovery = {
     phase: options.phase ?? 'ready',
     sessionsByProject: PsycheSessions.groupCovenSessions(options.sessions ?? []),
@@ -737,6 +751,11 @@ export function createRenderer(options: {
     extractFunctionSource(mainJs, 'setSessionGlyph'),
     extractFunctionSource(mainJs, 'wireLocalRow'),
     extractFunctionSource(mainJs, 'wireCovenRow'),
+    extractFunctionSource(mainJs, 'syncSessionOrder'),
+    extractFunctionSource(mainJs, 'moveSessionRow'),
+    extractFunctionSource(mainJs, 'nudgeSessionRow'),
+    // Dragging is exercised in tauriSessionReorder.test.ts.
+    'var sessionReorder = { paint: function () {}, press: seedReorderPress };',
     extractFunctionSource(mainJs, 'renderSessionList'),
   ];
   const harness = Function(
@@ -752,6 +771,7 @@ export function createRenderer(options: {
     'saveWorkspaceSoon', 'activateProjectWorktree', 'showProjectFiles', 'setSessionTypeFilter',
     'openSessionContextMenu', 'openProjectAppearancePopover', 'removeProject',
     'invoke', 'refreshCovenSessions', 'localStorage', 'seedStatusAlertEl', 'seedToastEl',
+    'seedReorderPress',
     `"use strict"; ${sources.join('\n')}; return {
       render: function () {
         renderSessionList();
@@ -762,6 +782,7 @@ export function createRenderer(options: {
       disarmSessionClose: disarmSessionClose,
       closeCovenSession: closeCovenSession,
       handleTreeKeydown: handleSessionTreeKeydown,
+      moveSessionRow: moveSessionRow,
       saveProjectAppearances: saveProjectAppearances,
       applyProjectAppearance: applyProjectAppearance,
       browserPaneLifecycle: browserPaneLifecycle,
@@ -834,6 +855,7 @@ export function createRenderer(options: {
     localStorage,
     statusAlertEl,
     toastEl,
+    reorderPress,
   ) as {
     render: () => void;
     setDiscovery: (value: typeof discovery) => void;
@@ -843,6 +865,7 @@ export function createRenderer(options: {
     disarmSessionClose: (options?: { restoreFocus?: boolean }) => void;
     closeCovenSession: (session: RemoteSession) => Promise<boolean>;
     handleTreeKeydown: (event: FakeEvent) => void;
+    moveSessionRow: (projectId: string, key: string, targetKey: string, after: boolean) => boolean;
     saveProjectAppearances: () => boolean;
     applyProjectAppearance: (
       project: Project | null | undefined,
@@ -859,6 +882,7 @@ export function createRenderer(options: {
 
   return {
     ...harness,
+    reorderPress,
     document,
     sessionListEl,
     composerInputEl,

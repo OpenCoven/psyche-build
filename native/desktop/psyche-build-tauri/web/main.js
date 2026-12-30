@@ -2551,8 +2551,17 @@
     ensureBrowserModel(project);
     return project.browsersByWorktree;
   }
+  // A session still starting has nothing behind it yet, so its place isn't saved.
+  function persistableSessionOrder(project) {
+    var starting = (state.startingThreads || []).map(function (thread) {
+      return "psyche:" + thread.id;
+    });
+    return (project.sessionOrder || []).filter(function (key) {
+      return starting.indexOf(key) === -1;
+    });
+  }
   function persistableProject(project) {
-    return { id: project.id, name: project.name, root: project.root, collapsed: !!project.collapsed, selectedWorktreePath: project.selectedWorktreePath, worktreePresentation: (project.worktrees || []).map(function (worktree) { return { path: worktree.path, collapsed: !!worktree.collapsed }; }), browsersByWorktree: persistableBrowsers(project) };
+    return { id: project.id, name: project.name, root: project.root, collapsed: !!project.collapsed, selectedWorktreePath: project.selectedWorktreePath, sessionOrder: persistableSessionOrder(project), worktreePresentation: (project.worktrees || []).map(function (worktree) { return { path: worktree.path, collapsed: !!worktree.collapsed }; }), browsersByWorktree: persistableBrowsers(project) };
   }
   function persistableSession(thread) {
     if (!thread || !thread.launch ||
@@ -2835,6 +2844,7 @@
       name: saved.name || String(saved.root).split("/").pop() || saved.root,
       root: saved.root,
       collapsed: saved.collapsed === true,
+      sessionOrder: PsycheSessions.sanitizeSessionOrder(saved.sessionOrder),
       selectedWorktreePath: saved.selectedWorktreePath || saved.root,
       worktrees: Array.isArray(saved.worktreePresentation) ? saved.worktreePresentation : [],
       browsersByWorktree: {},
@@ -8223,6 +8233,25 @@
     });
   }
   var sidebarView = "sessions";
+  var sessionReorder = PsycheSessions.createSessionReorder({
+    list: sessionListEl,
+    view: window,
+    move: moveSessionRow,
+    rowsOf: function (projectId) {
+      return Array.prototype.filter.call(
+        sessionListEl.querySelectorAll(".session-project"),
+        function (group) { return group.dataset.projectId === projectId; }
+      ).flatMap(function (group) {
+        return Array.prototype.map.call(group.querySelectorAll(".session-row"), function (row) {
+          return {
+            key: row.dataset.treeKey,
+            classList: row.parentNode.classList,
+            getBoundingClientRect: function () { return row.getBoundingClientRect(); },
+          };
+        });
+      });
+    },
+  });
 
   // The file tree renders lazily: switching to it is the only thing that has to
   // ask the filesystem, and the sessions rail should not pay for that.
@@ -9655,6 +9684,13 @@
     if (index === -1) return;
     sessionTreeFocusKey = item.dataset.treeKey || "";
 
+    if (event.altKey && item.dataset.treeItem === "session" &&
+        (event.key === "ArrowUp" || event.key === "ArrowDown")) {
+      event.preventDefault();
+      nudgeSessionRow(item, event.key === "ArrowUp" ? -1 : 1);
+      return;
+    }
+
     var virtualState = sessionListEl && sessionListEl.__psycheVirtualState;
     if (virtualState && virtualState.virtualized &&
         (event.key === "ArrowDown" || event.key === "ArrowUp" ||
@@ -9918,6 +9954,50 @@
     saveSettings();
   }
 
+  /** The project's rows top first, with new sessions added and closed ones dropped. */
+  function syncSessionOrder(project, covenRows) {
+    var saved = project.sessionOrder || [];
+    // Until the workspace is back, a missing session may only be late.
+    var restoring = Boolean(state.workspaceRestorePending) || isRestoringWorkspace;
+    var order = PsycheSessions.reconcileSessionOrder(saved, {
+      local: state.threads.filter(function (thread) {
+        return thread.projectId === project.id;
+      }).map(function (thread) {
+        var covenId = threadCovenSessionId(thread);
+        return { key: "psyche:" + thread.id, covenKey: covenId ? "coven:" + covenId : null };
+      }),
+      coven: covenRows.map(function (session) { return "coven:" + session.id; }),
+      keepMissingLocal: restoring,
+      keepMissingCoven: restoring || covenDiscovery.phase !== "ready",
+    });
+    if (order !== saved) {
+      project.sessionOrder = order;
+      if (!restoring) saveWorkspaceSoon();
+    }
+    return order;
+  }
+
+  function moveSessionRow(projectId, key, targetKey, after) {
+    var project = findProject(projectId);
+    if (!project) return false;
+    var saved = project.sessionOrder || [];
+    var order = PsycheSessions.moveSessionKey(saved, key, targetKey, after);
+    if (order === saved) return false;
+    project.sessionOrder = order;
+    saveWorkspaceSoon();
+    renderSessionList();
+    return true;
+  }
+
+  /** Swap a row with the one shown above (-1) or below (1) it in its project. */
+  function nudgeSessionRow(item, step) {
+    var key = item.dataset.treeKey;
+    var shown = sessionListEl.__psycheVirtualState.logicalKeys;
+    var neighbour = shown[shown.indexOf(key) + step];
+    if (!neighbour || neighbour.indexOf("project:") === 0) return false;
+    return moveSessionRow(parentSessionTreeItem(item).dataset.projectId, key, neighbour, step > 0);
+  }
+
   function renderSessionList(options) {
     if (!sessionListEl) return;
     if (editingContext && editingContext.surface === "sidebar") return;
@@ -10041,7 +10121,7 @@
         covenSessions: remoteRows,
         query: currentSearchQuery,
         filter: sessionTypeFilter,
-        selectedKey: selectedKey,
+        order: syncSessionOrder(project, remoteRows),
         now: now,
       });
       matched += projectModel.visibleCount;
@@ -10186,7 +10266,7 @@
             rowWindow.beforeCount * sessionRowHeight
           ));
         }
-        projectModel.rows.forEach(function (rowModel) {
+        projectModel.rows.forEach(function (rowModel, position) {
           if (sessionVisibleKeys && !sessionVisibleKeys.has(rowModel.key)) return;
           var presentation = PsycheSessions.sessionRowOptions(rowModel, {
             selectedKey, query: currentSearchQuery, onCanvasIds,
@@ -10196,6 +10276,12 @@
           });
           var row = rowParts.row;
           row.dataset.virtualKey = rowModel.key;
+          row.setAttribute("aria-posinset", String(position + 1));
+          row.setAttribute("aria-setsize", String(projectModel.rows.length));
+          row.addEventListener("pointerdown", function (event) {
+            if (event.target.closest("button")) return;
+            sessionReorder.press(event, { projectId: project.id, key: rowModel.key });
+          });
           if (rowModel.source === "coven") wireCovenRow(project, rowModel, row);
           else wireLocalRow(project, rowModel, rowParts);
           rowGroup.appendChild(rowParts.wrapper);
@@ -10230,6 +10316,7 @@
     }
 
     settleSessionTreeMotion(priorTreeMotion);
+    sessionReorder.paint();
 
     var renderedItems = Array.prototype.slice.call(
       sessionListEl.querySelectorAll("[data-tree-item]")
@@ -12558,11 +12645,6 @@
 
   function buildSessionSearchEntries(query) {
     var now = Date.now();
-    var selectedThread = findThread(state.activeThreadId);
-    var selectedProject = selectedThread && findProject(selectedThread.projectId);
-    var selectedKey = selectedThread && selectedProject
-      ? PsycheSessions.localSidebarSelectionKey(selectedProject, selectedThread)
-      : settings.selectedSessionKey;
     var assignments = covenSessionAssignments();
     var projectModels = state.projects.map(function (project) {
       var projectModel = PsycheSessions.buildSidebarProjectModel({
@@ -12574,7 +12656,7 @@
         covenSessions: covenSessionsForProject(project, assignments),
         query: query,
         filter: sessionTypeFilter,
-        selectedKey: selectedKey,
+        order: project.sessionOrder,
         now: now,
       });
       return projectModel.visibleCount === 0 ? null : projectModel;
@@ -15617,6 +15699,7 @@
     ["Open or focus Git", "⌘G"],
     ["Close the focused file or project", "⌘W"],
     ["Rename a session", "double-click"],
+    ["Move a session in the list", "drag · ⌥↑ ⌥↓"],
     ["Cycle file tabs", "⌘[ · ⌘]"],
     ["Save the focused file", "⌘S"],
     ["Return from the Files pane", "esc"],

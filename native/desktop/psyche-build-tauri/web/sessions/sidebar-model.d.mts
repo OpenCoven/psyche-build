@@ -71,13 +71,6 @@ export interface SidebarProjectInput {
 export interface SidebarSelectionRow {
   source?: 'coven' | 'psyche' | string;
   id?: string;
-  projectRoot?: string;
-  worktreePath?: string | null;
-  kind?: string;
-  baseTitle?: string;
-  title?: string;
-  discriminator?: string;
-  command?: string;
 }
 
 export type SidebarMatchRange = [number, number];
@@ -96,16 +89,10 @@ export interface SidebarRowBase<T = unknown> {
   baseTitle: string;
   meta: string;
   command: string;
-  discriminator: string;
   status: SidebarStatusPresentation;
   needsAttention: boolean;
   lastActiveAt: number;
   value: T;
-  /**
-   * Local rows include the live thread id as the final component so duplicate
-   * panes remain distinct within the current runtime, even though PTYs are not
-   * restored across relaunches.
-   */
   selectionKey: string;
   searchText: string;
   titleMatches: SidebarMatchRange[];
@@ -201,7 +188,8 @@ export function buildSidebarProjectModel<
   covenSessions?: C[];
   query?: string;
   filter?: string;
-  selectedKey?: string;
+  /** Row keys, top first. Rows it does not list come above them. */
+  order?: string[];
   now?: number;
 }): SidebarProjectModel<L, C>;
 export function flattenSidebarSearchResults<

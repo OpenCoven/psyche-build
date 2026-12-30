@@ -1,6 +1,7 @@
 import { agentMark } from './agent-marks.mjs';
 import { hasWorkingIndicators } from './attention.mjs';
 import { buildProjectRailModel, statusPresentation } from './session-model.mjs';
+import { orderSessionRows } from './session-order.mjs';
 
 export const SIDEBAR_FILTERS = Object.freeze([
   'all',
@@ -51,14 +52,6 @@ const STATUS_PRESENTATION = Object.freeze({
   }),
 });
 
-const SORT_ORDER = Object.freeze({
-  attention: 0,
-  busy: 1,
-  active: 2,
-  idle: 3,
-  disconnected: 4,
-  exited: 5,
-});
 const NON_LIVE_LOCAL_STATUSES = new Set(['exited', 'failed']);
 
 function text(value) {
@@ -92,10 +85,6 @@ function searchValue(parts) {
     .filter(Boolean)
     .join('\n')
     .toLowerCase();
-}
-
-function statusKeyForSort(status) {
-  return SORT_ORDER[status?.key] ?? SORT_ORDER.idle;
 }
 
 function projectTitle(project) {
@@ -184,7 +173,6 @@ function normalizeLocalRow(project, worktree, ownedRow, thread, now) {
   const command = commandLabel(thread);
   const status = deriveLocalSidebarStatus(thread, now);
   const type = localRowType(thread);
-  const discriminator = command || text(thread?.id);
   const agent = agentMark(thread?.agent);
   const row = {
     key: `psyche:${text(thread?.id)}`,
@@ -202,7 +190,6 @@ function normalizeLocalRow(project, worktree, ownedRow, thread, now) {
       ? 'disconnected'
       : agent?.label || command || (type === 'agents' && kind !== 'agent' && !isToolRow({ kind }) ? kind : ''),
     command,
-    discriminator,
     status,
     agent,
     needsAttention: status.key === 'attention',
@@ -236,7 +223,6 @@ function normalizeCovenRow(project, worktree, ownedRow, session) {
     baseTitle: text(session?.title || session?.id),
     meta: [harness, lower(session?.status) || status.label.toLowerCase()].filter(Boolean).join(' · '),
     command: '',
-    discriminator: text(session?.id),
     status,
     agent: agentMark(lower(session?.harness)) || agentMark('coven'),
     needsAttention: status.key === 'attention',
@@ -300,22 +286,6 @@ function differentiateDuplicateTitles(rows) {
   return rows;
 }
 
-function sortRows(rows, selectedKey) {
-  return [...rows].sort((left, right) => {
-    const leftSelected = left.selectionKey === selectedKey;
-    const rightSelected = right.selectionKey === selectedKey;
-    if (leftSelected !== rightSelected) return Number(rightSelected) - Number(leftSelected);
-
-    const statusDifference = statusKeyForSort(left.status) - statusKeyForSort(right.status);
-    if (statusDifference) return statusDifference;
-
-    const activityDifference = numericValue(right.lastActiveAt) - numericValue(left.lastActiveAt);
-    if (activityDifference) return activityDifference;
-
-    return compareRowKeys(left.key, right.key);
-  });
-}
-
 function presentRow(row, branch, query) {
   return {
     ...row,
@@ -370,35 +340,13 @@ export function deriveCovenSidebarStatus(session) {
   return STATUS_PRESENTATION.exited;
 }
 
+/** A selection follows the session itself, so it survives a rename. */
 export function sidebarSelectionKey(row) {
-  if (row?.source === 'coven') return `coven:${text(row?.id)}`;
-
-  return [
-    'psyche:',
-    text(row?.projectRoot),
-    '\u0000',
-    text(row?.worktreePath),
-    '\u0000',
-    text(row?.kind) || 'shell',
-    '\u0000',
-    text(row?.baseTitle || row?.title),
-    '\u0000',
-    text(row?.discriminator || row?.command || row?.id),
-    '\u0000',
-    text(row?.id),
-  ].join('');
+  return `${row?.source === 'coven' ? 'coven' : 'psyche'}:${text(row?.id)}`;
 }
 
-export function localSidebarSelectionKey(project, thread) {
-  return sidebarSelectionKey({
-    source: 'psyche',
-    id: thread?.id,
-    projectRoot: project?.root,
-    worktreePath: thread?.worktreePath,
-    kind: thread?.kind || 'shell',
-    baseTitle: localRowTitle(thread),
-    discriminator: commandLabel(thread) || thread?.id,
-  });
+export function localSidebarSelectionKey(_project, thread) {
+  return sidebarSelectionKey({ source: 'psyche', id: thread?.id });
 }
 
 export function matchTextRanges(value, query) {
@@ -425,7 +373,7 @@ export function buildSidebarProjectModel(options) {
     covenSessions = [],
     query = '',
     filter = 'all',
-    selectedKey = '',
+    order = [],
     now = Date.now(),
   } = options ?? {};
 
@@ -451,8 +399,7 @@ export function buildSidebarProjectModel(options) {
   }
 
   // Sessions sit directly under their project and each one carries its branch.
-  // Rows stay together by branch, then agents, tools, and shells.
-  const rows = branchEntries.flatMap((entry) => {
+  const rows = orderSessionRows(branchEntries.flatMap((entry) => {
     const worktree = entry.worktree;
     const branchSearch = searchValue([worktree?.branch, worktree?.path]);
     const branchMatches = Boolean(normalizedQuery) && branchSearch.includes(normalizedQuery);
@@ -468,17 +415,11 @@ export function buildSidebarProjectModel(options) {
         : normalizeLocalRow(project, worktree, ownedRow, ownedRow.value, now)
     )));
 
-    const branchRows = sortRows(normalizedRows.filter((row) => {
+    return normalizedRows.filter((row) => {
       if (!matchesFilter(row, normalizedFilter)) return false;
       return projectMatches || branchMatches || rowMatchesQuery(row, normalizedQuery);
-    }), selectedKey);
-
-    return [
-      ...branchRows.filter((row) => row.type === 'agents' && !isToolRow(row)),
-      ...branchRows.filter((row) => row.type === 'agents' && isToolRow(row)),
-      ...branchRows.filter((row) => row.type === 'shells'),
-    ].map((row) => presentRow(row, branch, normalizedQuery));
-  });
+    }).map((row) => presentRow(row, branch, normalizedQuery));
+  }), order);
   const title = projectTitle(project);
 
   return {

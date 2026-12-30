@@ -650,6 +650,8 @@ function compileRenderSessionListFocusHarness(initial: {
       },
     };
     ${functionSource('isDormantThread')}
+    function syncSessionOrder() { return []; }
+    var sessionReorder = { paint: function () {}, press: function () {} };
     ${functionSource('renderSessionList')}
     return {
       renderSessionList: renderSessionList,

@@ -33,6 +33,12 @@ export {
   SIDEBAR_ACTIVE_WINDOW_MS,
   SIDEBAR_FILTERS,
 } from './sidebar-model.mjs';
+export {
+  moveSessionKey,
+  reconcileSessionOrder,
+  sanitizeSessionOrder,
+} from './session-order.mjs';
+export { createSessionReorder } from './session-reorder.mjs';
 export { agentMark, createAgentMark } from './agent-marks.mjs';
 export {
   describeProjectFilter,

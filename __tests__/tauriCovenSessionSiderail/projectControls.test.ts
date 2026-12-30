@@ -82,6 +82,7 @@ describe('Tauri Coven session project rail', () => {
     });
 
     renderer.render();
+    renderer.saveWorkspaceSoon.mockClear();
     const project = renderer.sessionListEl.querySelector('.session-project');
     project?.focus();
     const projectLeft = new FakeEvent(project!, 'ArrowLeft');
@@ -127,6 +128,7 @@ describe('Tauri Coven session project rail', () => {
     });
 
     renderer.render();
+    renderer.saveWorkspaceSoon.mockClear();
     const project = renderer.sessionListEl.querySelector('.session-project');
     const disclosures = renderer.sessionListEl.querySelectorAll('.session-disclosure');
     expect(renderer.composerInputEl.value).toBe('? matching');
@@ -168,6 +170,7 @@ describe('Tauri Coven session project rail', () => {
     });
 
     renderer.render();
+    renderer.saveWorkspaceSoon.mockClear();
     const project = renderer.sessionListEl.querySelector('.session-project');
     const session = renderer.sessionListEl.querySelector('.session-row');
     expect(project).not.toBeNull();

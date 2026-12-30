@@ -160,7 +160,7 @@ describe('Tauri sidebar model', () => {
   it('offers reconnection without claiming an unattached persistent shell exited or is ready', () => {
     const shell = localSession('panel', { status: 'failed', persistentLive: true, launch: { launchKind: 'shell' } });
     const result = buildSidebarProjectModel({
-      project: baseProject, localSessions: [shell], covenSessions: [], query: '', filter: 'all', selectedKey: '',
+      project: baseProject, localSessions: [shell], covenSessions: [], query: '', filter: 'all',
     });
     expect(result.rows[0]).toMatchObject({
       meta: 'disconnected',
@@ -213,34 +213,15 @@ describe('Tauri sidebar model', () => {
     expect(normalizeSidebarFilter()).toBe('all');
   });
 
-  it('builds stable Coven and local selection keys', () => {
+  it('keys a selection by session, so a rename keeps it', () => {
     expect(sidebarSelectionKey({ source: 'coven', id: 'coven-1' })).toBe('coven:coven-1');
-    expect(localSidebarSelectionKey(
-      { root: '/repo/psyche-build' },
-      {
-        id: 'shell-api',
-        name: 'shell 8',
-        kind: 'shell',
-        worktreePath: '/repo/psyche-build-wt',
-        launch: { command: '/opt/homebrew/bin/pnpm', args: ['dev', '--host'] },
-      },
-    )).toBe(
-      'psyche:/repo/psyche-build\u0000/repo/psyche-build-wt\u0000shell\u0000shell 8\u0000pnpm dev\u0000shell-api',
-    );
-    expect(localSidebarSelectionKey(
-      { root: '/repo/psyche-build' },
-      {
-        id: 'shell-no-command',
-        name: 'shell 7',
-        kind: 'shell',
-        worktreePath: '/repo/psyche-build-wt',
-      },
-    )).toBe(
-      'psyche:/repo/psyche-build\u0000/repo/psyche-build-wt\u0000shell\u0000shell 7\u0000shell-no-command\u0000shell-no-command',
-    );
+    const thread = localSession('shell-api', { name: 'shell 8' });
+    const before = localSidebarSelectionKey(baseProject, thread);
+    expect(before).toBe('psyche:shell-api');
+    expect(localSidebarSelectionKey(baseProject, { ...thread, name: 'API' })).toBe(before);
   });
 
-  it('lists agents before shells and differentiates duplicate shell labels', () => {
+  it('differentiates duplicate shell labels', () => {
     const result = buildSidebarProjectModel({
       project: baseProject,
       localSessions: [
@@ -255,10 +236,10 @@ describe('Tauri sidebar model', () => {
           lastOutputAt: 8_500,
         }),
       ],
+      order: ['coven:coven-1', 'psyche:shell-api', 'psyche:shell-tests'],
       covenSessions: [covenSession('coven-1', { title: 'Agent Coven' })],
       query: '',
       filter: 'all',
-      selectedKey: '',
       now: 10_000,
     });
 
@@ -275,7 +256,7 @@ describe('Tauri sidebar model', () => {
     ]);
   });
 
-  it('lists sessions directly under their project, together by branch, each naming its branch', () => {
+  it('lists sessions directly under their project, each naming its branch', () => {
     const result = buildSidebarProjectModel({
       project: {
         ...baseProject,
@@ -291,6 +272,7 @@ describe('Tauri sidebar model', () => {
         localSession('two-git', { worktreePath: '/repo/two', kind: 'git' }),
         localSession('two-agent', { worktreePath: '/repo/two', kind: 'agent' }),
       ],
+      order: ['psyche:two-shell', 'psyche:one-shell', 'psyche:two-git', 'psyche:two-agent'],
       covenSessions: [],
       now: 10_000,
     });
@@ -298,12 +280,12 @@ describe('Tauri sidebar model', () => {
     // A branch folded by an older version still shows its sessions: the tree
     // no longer has a branch level to unfold.
     expect(result.rows.map((row) => [row.branch.title, row.id])).toEqual([
-      ['one', 'one-shell'],
-      ['two', 'two-agent'],
-      ['two', 'two-git'],
       ['two', 'two-shell'],
+      ['one', 'one-shell'],
+      ['two', 'two-git'],
+      ['two', 'two-agent'],
     ]);
-    expect(result.rows[0].branch.worktree).toMatchObject({ path: '/repo/one', dirty: true });
+    expect(result.rows[1].branch.worktree).toMatchObject({ path: '/repo/one', dirty: true });
     expect(result).not.toHaveProperty('branches');
   });
 
@@ -343,10 +325,10 @@ describe('Tauri sidebar model', () => {
           lastOutputAt: 8_500,
         }),
       ],
+      order: ['coven:coven-1', 'psyche:shell-api', 'psyche:shell-tests'],
       covenSessions: [covenSession('coven-1', { title: 'Review agent' })],
       query: '',
       filter: 'all',
-      selectedKey: '',
       now: 10_000,
     });
 
@@ -404,7 +386,6 @@ describe('Tauri sidebar model', () => {
       covenSessions: [],
       query: ' API ',
       filter: 'all',
-      selectedKey: '',
       now: 10_000,
     });
 
@@ -429,7 +410,6 @@ describe('Tauri sidebar model', () => {
       covenSessions: [],
       query: '',
       filter: 'all',
-      selectedKey: '',
       now: 10_000,
     });
     const reversed = buildSidebarProjectModel({
@@ -438,7 +418,6 @@ describe('Tauri sidebar model', () => {
       covenSessions: [],
       query: '',
       filter: 'all',
-      selectedKey: '',
       now: 10_000,
     });
 
@@ -467,7 +446,6 @@ describe('Tauri sidebar model', () => {
       covenSessions: [],
       query: '',
       filter: 'all',
-      selectedKey: '',
       now: 10_000,
     });
 
@@ -476,41 +454,45 @@ describe('Tauri sidebar model', () => {
       'shell-z': 'shell 8 · pnpm dev · 2',
     });
     expect(result.rows.map((row) => row.selectionKey)).toEqual([
-      'psyche:/repo/psyche-build\u0000/repo/psyche-build-wt\u0000shell\u0000shell 8\u0000pnpm dev\u0000shell-a',
-      'psyche:/repo/psyche-build\u0000/repo/psyche-build-wt\u0000shell\u0000shell 8\u0000pnpm dev\u0000shell-z',
+      'psyche:shell-a',
+      'psyche:shell-z',
     ]);
   });
 
-  it('sorts selected, attention, busy, active, idle, exited, then recency and key', () => {
+  it('lists rows in the saved order whatever is waiting or recently active', () => {
     const sessions = [
-      localSession('z-idle', { name: 'idle-z', lastOutputAt: 1_000 }),
+      localSession('idle', { name: 'idle', lastOutputAt: 1_000 }),
       localSession('selected', { name: 'selected', lastOutputAt: 1_000 }),
-      localSession('recent-active', { name: 'recent-active', lastOutputAt: 9_000 }),
       localSession('attention', { name: 'attention', needsAttention: true, lastOutputAt: 9_000 }),
       localSession('busy', { name: 'busy', status: 'starting', spawning: true }),
-      localSession('exited', { name: 'exited', status: 'exited' }),
-      localSession('a-idle', { name: 'idle-a', lastOutputAt: 1_000 }),
+      localSession('agent', { name: 'agent', kind: 'coven-code' }),
     ];
-    const selectedKey = localSidebarSelectionKey(baseProject, sessions[1]);
-    const result = buildSidebarProjectModel({
+    const options = {
       project: baseProject,
       localSessions: sessions,
       covenSessions: [],
       query: '',
       filter: 'all',
-      selectedKey,
+      now: 10_000,
+      order: ['psyche:idle', 'psyche:agent', 'psyche:busy', 'psyche:gone', 'psyche:selected', 'psyche:attention'],
+    };
+    const expected = ['idle', 'agent', 'busy', 'selected', 'attention'];
+
+    expect(rowIds(buildSidebarProjectModel(options))).toEqual(expected);
+    expect(rowIds(buildSidebarProjectModel({ ...options, now: 99_000 }))).toEqual(expected);
+  });
+
+  it('puts sessions missing from the saved order first, newest at the top', () => {
+    const result = buildSidebarProjectModel({
+      project: baseProject,
+      localSessions: [
+        localSession('old', {}), localSession('newer', {}), localSession('newest', {}),
+      ],
+      covenSessions: [],
+      order: ['psyche:old'],
       now: 10_000,
     });
-
-    expect(result.rows.map((row) => row.title)).toEqual([
-      'selected',
-      'attention',
-      'busy',
-      'recent-active',
-      'idle-a',
-      'idle-z',
-      'exited',
-    ]);
+    expect(rowIds(result)).toEqual(['newest', 'newer', 'old']);
   });
 
   it('searches across project, branch, category, title, id, kind, command, status, harness, cwd, and metadata', () => {
@@ -543,7 +525,6 @@ describe('Tauri sidebar model', () => {
         }),
       ],
       filter: 'all',
-      selectedKey: '',
       now: 10_000,
     };
 
@@ -582,12 +563,11 @@ describe('Tauri sidebar model', () => {
       covenSessions: [covenSession('coven-attention', { status: 'waiting' })],
       query: '',
       filter: 'active',
-      selectedKey: '',
       now: 10_000,
     });
 
     expect(result.visibleCount).toBe(2);
-    expect(rowIds(result)).toEqual(['agent-busy', 'shell-active']);
+    expect(rowIds(result).sort()).toEqual(['agent-busy', 'shell-active']);
 
     expect(buildSidebarProjectModel({
       project: baseProject,
@@ -595,7 +575,6 @@ describe('Tauri sidebar model', () => {
       covenSessions: [covenSession('coven-busy')],
       query: '',
       filter: 'agents',
-      selectedKey: '',
       now: 10_000,
     }).rows.map((row) => row.type)).toEqual(['agents']);
 
@@ -605,7 +584,6 @@ describe('Tauri sidebar model', () => {
       covenSessions: [covenSession('coven-attention', { status: 'waiting' })],
       query: '',
       filter: 'attention',
-      selectedKey: '',
       now: 10_000,
     }).visibleCount).toBe(2);
 
@@ -618,7 +596,6 @@ describe('Tauri sidebar model', () => {
       covenSessions: [covenSession('coven-attention', { status: 'waiting' })],
       query: '',
       filter: 'shells',
-      selectedKey: '',
       now: 10_000,
     });
 
@@ -637,7 +614,6 @@ describe('Tauri sidebar model', () => {
       covenSessions: [covenSession('coven-attention', { status: 'waiting' })],
       query: '',
       filter: 'all',
-      selectedKey: '',
       now: 10_000,
     });
 
@@ -648,50 +624,6 @@ describe('Tauri sidebar model', () => {
       attentionCount: 2,
     });
     expect(result.rows.map((row) => row.type)).toEqual(['agents', 'agents', 'shells', 'shells']);
-  });
-
-  it('sorts same-status rows by recency before key fallback', () => {
-    const result = buildSidebarProjectModel({
-      project: baseProject,
-      localSessions: [
-        localSession('active-older', { name: 'active-older', lastOutputAt: 8_500 }),
-        localSession('active-newer', { name: 'active-newer', lastOutputAt: 9_000 }),
-        localSession('active-oldest', { name: 'active-oldest', lastOutputAt: 8_100 }),
-      ],
-      covenSessions: [],
-      query: '',
-      filter: 'all',
-      selectedKey: '',
-      now: 10_000,
-    });
-
-    expect(rowIds(result)).toEqual([
-      'active-newer',
-      'active-older',
-      'active-oldest',
-    ]);
-  });
-
-  it('uses code-unit row keys as the final locale-independent sort tiebreaker', () => {
-    const result = buildSidebarProjectModel({
-      project: baseProject,
-      localSessions: [
-        localSession('shell-ä', { name: 'ä', status: 'exited' }),
-        localSession('shell-Z', { name: 'Z', status: 'exited' }),
-        localSession('shell-a', { name: 'a', status: 'exited' }),
-      ],
-      covenSessions: [],
-      query: '',
-      filter: 'all',
-      selectedKey: '',
-      now: 10_000,
-    });
-
-    expect(rowIds(result)).toEqual([
-      'shell-Z',
-      'shell-a',
-      'shell-ä',
-    ]);
   });
 
   it('returns case-insensitive non-overlapping match ranges and highlights project, branch, title, and metadata', () => {
@@ -710,7 +642,6 @@ describe('Tauri sidebar model', () => {
       ],
       covenSessions: [covenSession('agent-coven', { title: 'Agent Coven' })],
       filter: 'all',
-      selectedKey: '',
       now: 10_000,
     };
     const result = buildSidebarProjectModel({ ...options, query: 'agent' });
@@ -739,7 +670,6 @@ describe('Tauri sidebar model', () => {
         status: 'waiting',
       })],
       filter: 'all',
-      selectedKey: '',
       now: 10_000,
     };
 
@@ -763,7 +693,6 @@ describe('Tauri sidebar model', () => {
       covenSessions: [covenSession('coven-1')],
       query: 'psyche-build',
       filter: 'bad-filter',
-      selectedKey: '',
       now: 10_000,
     });
 
@@ -786,7 +715,6 @@ describe('Tauri sidebar model', () => {
       })],
       query: '',
       filter: 'all',
-      selectedKey: '',
       now: 10_000,
     });
 

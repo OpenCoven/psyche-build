@@ -536,6 +536,25 @@ kbd {
 }
 .session-row-wrap .session-row { padding-right: var(--session-close-space); }
 .session-row.inline-edit-hidden { visibility: hidden; }
+/* Dragging a session: the row fades where it was, and a line shows where it
+   will land. */
+.session-list.is-reordering,
+.session-list.is-reordering .session-row { cursor: grabbing; user-select: none; -webkit-user-select: none; }
+.session-row-wrap.is-dragged .session-row { opacity: 0.45; }
+.session-row-wrap.is-drop-before::after,
+.session-row-wrap.is-drop-after::after {
+  content: "";
+  position: absolute;
+  z-index: 2;
+  right: 4px;
+  left: 0;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--accent);
+  pointer-events: none;
+}
+.session-row-wrap.is-drop-before::after { top: -1px; }
+.session-row-wrap.is-drop-after::after { bottom: -1px; }
 .session-row-wrap > .inline-edit {
   position: absolute;
   z-index: 1;

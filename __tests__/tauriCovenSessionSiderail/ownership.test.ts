@@ -65,9 +65,9 @@ describe('Tauri Coven session project rail', () => {
     renderer.render();
     const rows = renderer.sessionListEl.querySelectorAll('.session-row');
     expect(rows.map((row) => row.dataset.threadId ?? row.dataset.sessionId))
-      .toEqual(['remote', 'attached']);
-    expect(rows[0].title).toContain('Focus attachment');
-    expect(rows[0].querySelector('.session-status-label')?.textContent).toBe('REPLY');
+      .toEqual(['attached', 'remote']);
+    expect(rows[1].title).toContain('Focus attachment');
+    expect(rows[1].querySelector('.session-status-label')?.textContent).toBe('REPLY');
   });
 
   it('renders only the one Psyche-owned active Coven row among noisy same-project records', () => {
@@ -99,7 +99,7 @@ describe('Tauri Coven session project rail', () => {
     expect(covenRows(renderer.sessionListEl)[0]?.dataset.sessionId)
       .toBe('visible');
     expect(localRows(renderer.sessionListEl).map((row) => row.dataset.threadId))
-      .toEqual(['local-agent', 'local-shell']);
+      .toEqual(['local-shell', 'local-agent']);
   });
 
   it('deduplicates the project root from its hydrated main worktree', () => {

@@ -212,7 +212,7 @@ describe('Tauri Coven session project rail', () => {
 
       const wrappers = renderer.sessionListEl.querySelectorAll('.session-row-wrap');
       const close = wrappers[0].querySelector('.session-close');
-      expect(close?.title).toBe('Stop and close Local');
+      expect(close?.title).toBe('Stop and close Other');
 
       await close?.emit('click');
 

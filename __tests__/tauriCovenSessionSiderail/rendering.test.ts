@@ -19,6 +19,10 @@ describe('Tauri Coven session project rail', () => {
         name: 'PSYCHE-BUILD',
         root: '/repo/psyche-build',
         collapsed: false,
+        sessionOrder: [
+          'psyche:shell-10', 'psyche:shell-9', 'psyche:shell-8-api', 'psyche:shell-7',
+          'psyche:shell-8-tests',
+        ],
         selectedWorktreePath: '/repo/psyche-wt',
         worktrees: [{
           path: '/repo/psyche-wt',
@@ -469,6 +473,7 @@ describe('Tauri Coven session project rail', () => {
     });
 
     renderer.render();
+    renderer.saveWorkspaceSoon.mockClear();
     const disclosures = renderer.sessionListEl.querySelectorAll('.session-disclosure');
     expect(disclosures).toHaveLength(1);
     await disclosures[0].emit('click');
@@ -506,6 +511,7 @@ describe('Tauri Coven session project rail', () => {
     });
 
     renderer.render();
+    renderer.saveWorkspaceSoon.mockClear();
     const project = renderer.sessionListEl.querySelector('.session-project');
     expect(project).not.toBeNull();
 

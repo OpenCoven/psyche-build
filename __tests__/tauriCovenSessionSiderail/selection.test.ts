@@ -229,7 +229,7 @@ describe('Tauri Coven session project rail', () => {
     expect(localRow.getAttribute('aria-current')).toBe('true');
     expect(close?.getAttribute('tabindex')).toBe('-1');
     await localRow.emit('click');
-    expect(renderer.settings.selectedSessionKey).toContain('psyche:/alpha');
+    expect(renderer.settings.selectedSessionKey).toBe('psyche:local');
     expect(renderer.saveSettings).toHaveBeenCalled();
     expect(renderer.setActiveProject).toHaveBeenCalledWith('alpha');
     expect(renderer.focusThread).toHaveBeenCalledWith('local');
@@ -332,6 +332,7 @@ describe('Tauri Coven session project rail', () => {
         id: 'alpha',
         name: 'Alpha',
         root: '/alpha',
+        sessionOrder: ['psyche:first', 'psyche:second'],
         selectedWorktreePath: '/alpha',
         worktrees: [{
           path: '/alpha',

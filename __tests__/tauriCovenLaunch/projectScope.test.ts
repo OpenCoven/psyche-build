@@ -337,7 +337,9 @@ describe('Tauri Coven launch project scope', () => {
   it('ignores retired layout state while sanitizing saved projects', () => {
     const sanitizeSavedProject = compileFunction<
       (saved: Record<string, unknown>) => Record<string, unknown>
-    >(functionSource('sanitizeSavedProject'), {});
+    >(functionSource('sanitizeSavedProject'), {
+      PsycheSessions: { sanitizeSessionOrder: () => [] },
+    });
     const project = sanitizeSavedProject({
       id: 'saved',
       root: '/repo',
