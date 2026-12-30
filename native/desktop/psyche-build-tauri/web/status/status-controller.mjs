@@ -121,40 +121,17 @@ function parseTimestamp(value) {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
-function firstMeaningfulString(...values) {
-  for (const value of values) {
-    if (typeof value === 'string' && value.trim()) {
-      return value.trim();
-    }
-  }
-  return '';
-}
-
+// Never relay arbitrary provider messages, paths or exception text.
 function formatError(error) {
-  if (error instanceof Error && error.message) return error.message;
-  if (typeof error === 'string') return error;
-
-  const input = asObject(error);
-  const nested = input.error != null && input.error !== error
-    ? formatError(input.error)
-    : '';
-  const message = firstMeaningfulString(
-    input.formattedError,
-    input.formatted,
-    input.message,
-    nested,
-  );
-  const code = firstMeaningfulString(
-    input.code,
-    input.name === 'Error' ? '' : input.name,
-  );
-
-  if (message && code && !message.includes(code)) {
-    return `${message} (${code})`;
+  const message = typeof error === 'string' ? error : error?.message;
+  if (error?.name === 'NativeMetricsTimeoutError' && /^Native metrics timed out after [0-9]{1,6}m?s$/.test(message)) {
+    return message;
   }
-  if (message) return message;
-  if (code) return code;
-  return String(error);
+  if (message === 'Discovery timed out') return 'Discovery timed out';
+  if (message === 'Discovery failed') return 'Discovery failed';
+  if (message === 'offline') return 'offline';
+  if (message === 'timeout') return 'timeout';
+  return 'Refresh failed';
 }
 
 function maxTone(...tones) {
@@ -246,8 +223,7 @@ function formatPercent(value) {
 }
 
 function formatRate(value, suffix) {
-  const number = finiteNumber(value) ?? 0;
-  return `${Math.round(number)} ${suffix}`;
+  return Number.isFinite(value) ? `${Math.round(value)} ${suffix}` : '--';
 }
 
 function formatRuntime(milliseconds) {
@@ -334,10 +310,10 @@ function nextNativeHealthTransitionDelay(health, sampledAt) {
 function createEmptyActivitySample() {
   return {
     workspace: {
-      bytesPerSecond: 0,
-      linesPerSecond: 0,
-      operationsPerSecond: 0,
-      errors: 0,
+      bytesPerSecond: null,
+      linesPerSecond: null,
+      operationsPerSecond: null,
+      errors: null,
     },
     threads: [],
   };
@@ -373,8 +349,8 @@ function appendVirtualSpacer(body, doc, position, height) {
 }
 
 function renderVirtualStatusRows(viewport, body, doc, items, getKey, renderRow) {
-  resetNode(body);
   if (!shouldVirtualize(items.length)) {
+    resetNode(body);
     items.forEach((item, index) => {
       body.appendChild(renderRow(item, getKey(item, index)));
     });
@@ -387,6 +363,8 @@ function renderVirtualStatusRows(viewport, body, doc, items, getKey, renderRow) 
     overscan: VIRTUAL_LIST_OVERSCAN,
     getKey,
   });
+  // Measuring an emptied viewport collapses its scroll range to zero.
+  resetNode(body);
   appendVirtualSpacer(body, doc, 'before', window.before);
   for (const item of window.items) body.appendChild(renderRow(item.item, item.key));
   appendVirtualSpacer(body, doc, 'after', window.after);
@@ -485,6 +463,8 @@ function captureFocusToken(doc, elements) {
   const active = doc?.activeElement;
   if (!active || typeof active !== 'object') return null;
 
+  const roots = [elements.bar, elements.detail, elements.moreMenu];
+  if (!findMatchingNode(active, doc, node => roots.includes(node))) return null;
   if (active.id) return { type: 'id', value: active.id };
   const focusKey = active.dataset?.focusKey;
   if (typeof focusKey === 'string' && focusKey) {
@@ -514,12 +494,15 @@ function restoreFocusToken(doc, elements, token) {
     target = elements.more;
   }
 
+  if (token.type === 'id' && token.value.endsWith('-scope-focused') && target?.disabled) {
+    target = doc.getElementById(token.value.replace(/focused$/, 'workspace'));
+  }
   if (canFocusNode(doc, target)) {
-    target.focus();
+    if (target !== doc.activeElement) target.focus({ preventScroll: true });
     return;
   }
 
-  if (token.type === 'focus-key' && token.value.startsWith('more-') && canFocusNode(doc, elements.more)) {
+  if ((token.type === 'focus-key' || token.type === 'metric') && canFocusNode(doc, elements.more)) {
     elements.more.focus();
   }
 }
@@ -545,6 +528,7 @@ function appendTextCell(doc, className, text) {
   const cell = doc.createElement('span');
   cell.className = className;
   cell.textContent = text;
+  if (className === 'status-row-name' || className === 'status-row-task') cell.title = text;
   return cell;
 }
 
@@ -569,7 +553,9 @@ function renderSparkline(doc, values) {
     : doc.createElement('svg');
   svg.setAttribute('class', 'status-sparkline');
   svg.setAttribute('viewBox', `0 0 ${SPARKLINE_WIDTH} ${SPARKLINE_HEIGHT}`);
-  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('role', 'img');
+  const direction = values.at(-1) > values[0] ? 'higher' : values.at(-1) < values[0] ? 'lower' : 'unchanged';
+  svg.setAttribute('aria-label', `Trend across ${values.length} samples, latest ${direction} compared with the first`);
 
   const path = typeof doc.createElementNS === 'function'
     ? doc.createElementNS('http://www.w3.org/2000/svg', 'path')
@@ -629,8 +615,9 @@ function seedMetricNodes(doc, container, cache) {
   }
 }
 
-function peakValue(trend) {
-  return Number.isFinite(trend?.peak) ? trend.peak : null;
+function peakValue(trend, current = null) {
+  const peak = Number.isFinite(trend?.peak) ? trend.peak : null;
+  return Number.isFinite(current) ? Math.max(peak ?? current, current) : peak;
 }
 
 function cloneTrendValues(trend) {
@@ -690,6 +677,7 @@ function compactConnection(nativeHealth, covenHealth) {
     state,
     valueText,
     menuText: valueText,
+    severity: state === 'disconnected' ? 'danger' : state === 'degraded' ? 'warn' : 'neutral',
   };
 }
 
@@ -706,7 +694,10 @@ function compactTasks(summary) {
 
 function compactActivity(activity) {
   const lines = finiteNumber(activity?.workspace?.linesPerSecond) ?? 0;
-  const operations = finiteNumber(activity?.workspace?.operationsPerSecond) ?? 0;
+  const bytes = finiteNumber(activity?.workspace?.bytesPerSecond) ?? 0;
+  if (!lines && bytes > 0) return `${Math.round(bytes)} B/s`;
+  if (activity?.workspace?.linesPerSecond == null) return '--';
+  const operations = activity?.focused ? 0 : finiteNumber(activity?.workspace?.operationsPerSecond) ?? 0;
   if (lines <= 0 && operations <= 0) return 'idle';
   if (lines > 0) return `${Math.round(lines)} l/s`;
   return `${Math.round(operations)} ops`;
@@ -725,15 +716,23 @@ function menuTasks(summary) {
 
 function menuActivity(activity) {
   const lines = finiteNumber(activity?.workspace?.linesPerSecond) ?? 0;
-  const operations = finiteNumber(activity?.workspace?.operationsPerSecond) ?? 0;
+  const bytes = finiteNumber(activity?.workspace?.bytesPerSecond) ?? 0;
+  if (!lines && bytes > 0) return `${Math.round(bytes)} B/s`;
+  if (activity?.workspace?.linesPerSecond == null) return '--';
+  const operations = activity?.focused ? 0 : finiteNumber(activity?.workspace?.operationsPerSecond) ?? 0;
   if (lines <= 0 && operations <= 0) return 'idle';
   if (lines > 0) return `${Math.round(lines)} lines/s`;
   const roundedOperations = Math.round(operations);
   return `${roundedOperations} ${roundedOperations === 1 ? 'op/s' : 'ops/s'}`;
 }
 
+function nativeReadingStale(health) {
+  return Boolean(health.error) || health.staleAgeMs >= FAILURE_DEGRADED_WINDOW_MS;
+}
+
 function buildMetricDisplays(sample) {
   const nativeSnapshot = sample.nativeSnapshot;
+  const stale = nativeReadingStale(sample.nativeHealth);
   const frame = sample.frame;
   const activity = sample.activity;
   const summary = sample.summary;
@@ -745,10 +744,10 @@ function buildMetricDisplays(sample) {
     tasks: metricDisplayValue(compactTasks(summary), menuTasks(summary)),
     performance: metricDisplayValue(
       nativeSnapshot
-        ? `${formatPercent(nativeSnapshot.workspace?.cpuPercent)} ${shortMemory(nativeSnapshot.workspace?.memoryBytes)}`
+        ? stale ? 'Stale' : `${formatPercent(nativeSnapshot.workspace?.cpuPercent)} ${shortMemory(nativeSnapshot.workspace?.memoryBytes)}`
         : null,
       nativeSnapshot
-        ? `CPU ${formatPercent(nativeSnapshot.workspace?.cpuPercent)} · ${formatMemory(nativeSnapshot.workspace?.memoryBytes)}`
+        ? `${stale ? 'Stale · ' : ''}CPU ${formatPercent(nativeSnapshot.workspace?.cpuPercent)} · ${formatMemory(nativeSnapshot.workspace?.memoryBytes)}`
         : null,
     ),
     fps: metricDisplayValue(
@@ -780,11 +779,11 @@ function setConnectionMetricValue(doc, record, display) {
 }
 
 function applyButtonState(doc, record, id, display, severity, expanded) {
-  record.label.textContent = METRICS[id].compactLabel;
-  if (id === 'connection') {
-    setConnectionMetricValue(doc, record, display);
-  } else {
-    setPlainMetricValue(record, display?.valueText ?? '--');
+  if (record.label.textContent !== METRICS[id].compactLabel) record.label.textContent = METRICS[id].compactLabel;
+  if (record.value.textContent !== (display?.valueText ?? '--') ||
+      (id === 'connection' && record.value.dataset.connectionState !== display.state)) {
+    if (id === 'connection') setConnectionMetricValue(doc, record, display);
+    else setPlainMetricValue(record, display?.valueText ?? '--');
   }
   record.button.dataset.metric = id;
   record.button.dataset.severity = severity ?? 'neutral';
@@ -801,9 +800,9 @@ function buildDiagnostics(sample, effectiveScope, trends) {
     metrics.cpuPercent = finiteNumber(sample.nativeSnapshot.workspace?.cpuPercent);
     metrics.memoryBytes = finiteNumber(sample.nativeSnapshot.workspace?.memoryBytes);
     metrics.memoryPressurePercent = finiteNumber(sample.nativeSnapshot.memoryPressurePercent);
-    peaks.cpuPercent = peakValue(trends.cpuPercent);
-    peaks.memoryBytes = peakValue(trends.memoryBytes);
-    peaks.memoryPressurePercent = peakValue(trends.memoryPressurePercent);
+    peaks.cpuPercent = peakValue(trends.cpuPercent, metrics.cpuPercent);
+    peaks.memoryBytes = peakValue(trends.memoryBytes, metrics.memoryBytes);
+    peaks.memoryPressurePercent = peakValue(trends.memoryPressurePercent, metrics.memoryPressurePercent);
     trendValues.cpuPercent = cloneTrendValues(trends.cpuPercent);
     trendValues.memoryBytes = cloneTrendValues(trends.memoryBytes);
     trendValues.memoryPressurePercent = cloneTrendValues(trends.memoryPressurePercent);
@@ -813,9 +812,9 @@ function buildDiagnostics(sample, effectiveScope, trends) {
   metrics.renderLatencyMs = finiteNumber(sample.frame?.renderLatencyMs);
   metrics.droppedFrames = finiteNumber(sample.frame?.droppedFrames);
   metrics.framePacingHz = finiteNumber(sample.frame?.framePacingHz);
-  peaks.fps = peakValue(trends.fps);
-  peaks.renderLatencyMs = peakValue(trends.renderLatencyMs);
-  peaks.droppedFrames = peakValue(trends.droppedFrames);
+  peaks.fps = peakValue(trends.fps, metrics.fps);
+  peaks.renderLatencyMs = peakValue(trends.renderLatencyMs, metrics.renderLatencyMs);
+  peaks.droppedFrames = peakValue(trends.droppedFrames, metrics.droppedFrames);
   trendValues.fps = cloneTrendValues(trends.fps);
   trendValues.renderLatencyMs = cloneTrendValues(trends.renderLatencyMs);
   trendValues.droppedFrames = cloneTrendValues(trends.droppedFrames);
@@ -824,10 +823,10 @@ function buildDiagnostics(sample, effectiveScope, trends) {
   metrics.outputBytesPerSecond = finiteNumber(sample.activity?.workspace?.bytesPerSecond);
   metrics.operationsPerSecond = finiteNumber(sample.activity?.workspace?.operationsPerSecond);
   metrics.errors = finiteNumber(sample.activity?.workspace?.errors);
-  peaks.outputLinesPerSecond = peakValue(trends.outputLinesPerSecond);
-  peaks.outputBytesPerSecond = peakValue(trends.outputBytesPerSecond);
-  peaks.operationsPerSecond = peakValue(trends.operationsPerSecond);
-  peaks.errors = peakValue(trends.errors);
+  peaks.outputLinesPerSecond = peakValue(trends.outputLinesPerSecond, metrics.outputLinesPerSecond);
+  peaks.outputBytesPerSecond = peakValue(trends.outputBytesPerSecond, metrics.outputBytesPerSecond);
+  peaks.operationsPerSecond = peakValue(trends.operationsPerSecond, metrics.operationsPerSecond);
+  peaks.errors = peakValue(trends.errors, metrics.errors);
   trendValues.outputLinesPerSecond = cloneTrendValues(trends.outputLinesPerSecond);
   trendValues.outputBytesPerSecond = cloneTrendValues(trends.outputBytesPerSecond);
   trendValues.operationsPerSecond = cloneTrendValues(trends.operationsPerSecond);
@@ -836,6 +835,7 @@ function buildDiagnostics(sample, effectiveScope, trends) {
   return {
     sampledAt: sample.sampledAt,
     scope: effectiveScope,
+    stale: nativeReadingStale(sample.nativeHealth),
     metrics,
     peaks,
     trends: trendValues,
@@ -923,7 +923,7 @@ function nativeRequestScope(scopeState) {
     : null;
   if (scopeState?.scopeName === 'focused' && threadId) {
     return {
-      key: threadId,
+      key: `focused:${threadId}`,
       scope: { threadId },
     };
   }
@@ -934,9 +934,43 @@ function nativeRequestScope(scopeState) {
   };
 }
 
-function shouldDiscardFocusedSnapshot(requestScopeKey, currentScopeState) {
-  return requestScopeKey !== 'workspace'
-    && nativeRequestScope(currentScopeState).key !== requestScopeKey;
+function scopedSummary(context, scope, now) {
+  const threads = context?.threads ?? [];
+  const sessions = context?.covenSessions ?? [];
+  if (scope.scopeName !== 'focused') {
+    return summarizeWorkspace({ ...context, now });
+  }
+  const thread = threads.find(item => item.id === scope.activeThreadId);
+  return summarizeWorkspace({
+    now,
+    activeThreadId: scope.activeThreadId,
+    threads: thread ? [thread] : [],
+    covenSessions: thread?.covenSessionId
+      ? sessions.filter(session => session.id === thread.covenSessionId)
+      : [],
+  });
+}
+
+// Only PTY counts can be attributed to a thread. Operations and errors are app-wide.
+function scopedActivity(activity, scope) {
+  if (scope.scopeName !== 'focused' || activity.workspace.linesPerSecond == null) return activity;
+  const row = activity.threads?.find(item => item.threadId === scope.activeThreadId);
+  return {
+    focused: true,
+    threads: row ? [row] : [],
+    workspace: {
+      ...activity.workspace,
+      bytesPerSecond: row?.bytesPerSecond ?? 0,
+      linesPerSecond: row?.linesPerSecond ?? 0,
+    },
+  };
+}
+
+function scopedSnapshot(snapshot, scope) {
+  if (snapshot?.totalMemoryBytes === 0) snapshot = { ...snapshot, memoryPressurePercent: null };
+  if (scope.scopeName !== 'focused') return snapshot;
+  // The native aggregate of an empty process set is zero, not a measured idle process.
+  return snapshot?.processes?.some(row => row.threadId === scope.activeThreadId) ? snapshot : null;
 }
 
 function renderAgents(viewport, body, doc, summary) {
@@ -966,7 +1000,7 @@ function renderAgents(viewport, body, doc, summary) {
   });
 }
 
-function renderShells(viewport, body, doc, summary, nativeSnapshot, activity) {
+function renderShells(viewport, body, doc, summary, nativeSnapshot, activity, activeThreadId) {
   if (!summary.shells.length) {
     resetNode(body);
     appendEmpty(body, doc, 'No active shells.');
@@ -1001,7 +1035,7 @@ function renderShells(viewport, body, doc, summary, nativeSnapshot, activity) {
       ),
     );
 
-    const metaParts = [];
+    const metaParts = [shell.threadId === activeThreadId ? 'Focused' : '', formatRuntime(shell.runtimeMs)].filter(Boolean);
     if (process?.processName) metaParts.push(process.processName);
     if (Number.isFinite(process?.pid)) metaParts.push(`PID ${process.pid}`);
     appendOptionalRowText(doc, row, 'status-row-meta', metaParts.join(' · '));
@@ -1019,12 +1053,13 @@ function renderTasks(body, doc, summary) {
     return;
   }
 
-  for (const status of ['running', 'waiting', 'blocked', 'failed', 'completed']) {
+  for (const status of ['failed', 'waiting', 'blocked', 'running', 'completed']) {
     const tasks = summary.tasks.filter((task) => task.status === status);
     if (!tasks.length) continue;
 
     const group = doc.createElement('section');
     group.className = 'status-task-group';
+    group.dataset.state = status;
     group.appendChild(appendTextCell(doc, 'status-task-heading', `${status} · ${tasks.length}`));
 
     for (const task of tasks.slice(0, 20)) {
@@ -1066,6 +1101,7 @@ function renderPerformance(body, doc, sample, trends) {
   const hasBasicFrameSample = Number.isFinite(sample.frame?.fps)
     && Number.isFinite(sample.frame?.renderLatencyMs);
 
+  const systemParts = [];
   if (sample.nativeSnapshot) {
     const workspace = sample.nativeSnapshot.workspace ?? {};
     const usedSystem = finiteNumber(sample.nativeSnapshot.usedMemoryBytes);
@@ -1075,25 +1111,21 @@ function renderPerformance(body, doc, sample, trends) {
       doc,
       'CPU',
       formatPercent(workspace.cpuPercent),
-      `Peak ${formatPercent(peakValue(trends.cpuPercent) ?? workspace.cpuPercent)}`,
+      `Peak ${formatPercent(peakValue(trends.cpuPercent, workspace.cpuPercent))}`,
       trends.cpuPercent.values,
     ));
     cellCount += 1;
-    const systemParts = [];
-    if (usedSystem != null && totalSystem != null) {
-      systemParts.push(`${formatMemory(usedSystem)} / ${formatMemory(totalSystem)}`);
+    if (usedSystem != null && totalSystem > 0) {
+      systemParts.push(`System memory ${formatMemory(usedSystem)} / ${formatMemory(totalSystem)}`);
     }
-    if (pressure != null) {
-      systemParts.push(`${Math.round(pressure)}% pressure`);
+    if (pressure != null && totalSystem > 0) {
+      systemParts.push(`${Math.round(pressure)}% used`);
     }
     grid.appendChild(performanceCell(
       doc,
       'Memory',
       formatMemory(workspace.memoryBytes),
-      [
-        `Peak ${formatMemory(peakValue(trends.memoryBytes) ?? workspace.memoryBytes)}`,
-        ...systemParts,
-      ].join(' · '),
+      `Peak ${formatMemory(peakValue(trends.memoryBytes, workspace.memoryBytes))}`,
       trends.memoryBytes.values,
     ));
     cellCount += 1;
@@ -1108,12 +1140,12 @@ function renderPerformance(body, doc, sample, trends) {
       trends.fps.values,
     ));
     cellCount += 1;
-    const droppedFrames = finiteNumber(sample.frame.droppedFrames) ?? 0;
+    const droppedFrames = finiteNumber(sample.frame.droppedFrames);
     grid.appendChild(performanceCell(
       doc,
       'Dropped',
-      String(Math.round(droppedFrames)),
-      `Peak ${Math.round(peakValue(trends.droppedFrames) ?? droppedFrames)} / sample`,
+      droppedFrames == null ? '--' : String(Math.round(droppedFrames)),
+      droppedFrames == null ? 'Calibrating' : `Peak ${Math.round(peakValue(trends.droppedFrames, droppedFrames))} / sample`,
       trends.droppedFrames.values,
     ));
     cellCount += 1;
@@ -1125,6 +1157,8 @@ function renderPerformance(body, doc, sample, trends) {
   }
 
   body.appendChild(grid);
+  if (hasBasicFrameSample) systemParts.push('Frame rate and drops measure the app');
+  appendOptionalRowText(doc, body, 'status-context', systemParts.join(' · '));
 }
 
 function activityCell(doc, label, value, meta, values) {
@@ -1150,28 +1184,28 @@ function renderActivity(body, doc, activity, trends, spikes, agentToolCalls) {
       doc,
       'Lines',
       formatRate(activity.workspace.linesPerSecond, 'lines/s'),
-      `Peak ${formatRate(peakValue(trends.outputLinesPerSecond) ?? activity.workspace.linesPerSecond, 'lines/s')}`,
+      `Peak ${formatRate(peakValue(trends.outputLinesPerSecond, activity.workspace.linesPerSecond), 'lines/s')}`,
       trends.outputLinesPerSecond.values,
     ),
     activityCell(
       doc,
       'Bytes',
       formatRate(activity.workspace.bytesPerSecond, 'bytes/s'),
-      `Peak ${formatRate(peakValue(trends.outputBytesPerSecond) ?? activity.workspace.bytesPerSecond, 'bytes/s')}`,
+      `Peak ${formatRate(peakValue(trends.outputBytesPerSecond, activity.workspace.bytesPerSecond), 'bytes/s')}`,
       trends.outputBytesPerSecond.values,
     ),
     activityCell(
       doc,
       'Ops',
       formatRate(activity.workspace.operationsPerSecond, 'Ops/s'),
-      `Peak ${formatRate(peakValue(trends.operationsPerSecond) ?? activity.workspace.operationsPerSecond, 'Ops/s')}`,
+      `Peak ${formatRate(peakValue(trends.operationsPerSecond, activity.workspace.operationsPerSecond), 'Ops/s')}`,
       trends.operationsPerSecond.values,
     ),
     activityCell(
       doc,
       'Errors',
-      String(Math.round(activity.workspace.errors ?? 0)),
-      `Peak ${Math.round(peakValue(trends.errors) ?? activity.workspace.errors ?? 0)} failures / sample`,
+      activity.workspace.errors == null ? '--' : String(Math.round(activity.workspace.errors)),
+      activity.workspace.errors == null ? 'Pending' : `Peak ${Math.round(peakValue(trends.errors, activity.workspace.errors) ?? 0)} failures / sample`,
       trends.errors.values,
     ),
   );
@@ -1188,6 +1222,9 @@ function renderActivity(body, doc, activity, trends, spikes, agentToolCalls) {
 
   body.appendChild(grid);
 
+  const scopeNote = Number.isFinite(agentToolCalls)
+    ? 'App-wide ops and errors · Workspace tool calls' : 'App-wide ops and errors';
+  appendOptionalRowText(doc, body, 'status-context', scopeNote);
   if (spikes.length) {
     const list = doc.createElement('div');
     list.className = 'status-spikes';
@@ -1201,7 +1238,7 @@ function renderActivity(body, doc, activity, trends, spikes, agentToolCalls) {
     return;
   }
 
-  appendEmpty(body, doc, 'No recent activity spikes.');
+
 }
 
 function serviceRow(doc, service) {
@@ -1305,15 +1342,19 @@ function renderMetricStrip({
     pinned: pinnedPreference,
     severity: footerSeverity,
     widths,
-    availableWidth,
-    fixedWidth,
+    availableWidth: elements.metrics.clientWidth || availableWidth,
+    fixedWidth: elements.metrics.clientWidth ? 0 : fixedWidth,
   }).filter((id) => footerMetrics.has(id));
   const overflowed = metricCandidates(preferencesState.value, footerSeverity, footerMetrics)
     .filter((id) => !visibleMetrics.includes(id));
 
-  resetNode(elements.metrics);
+  const buttons = visibleMetrics.map(id => buttonRecords.get(id).button);
+  const current = Array.from(elements.metrics.childNodes);
+  if (buttons.length !== current.length || buttons.some((button, i) => current[i] !== button)) {
+    resetNode(elements.metrics);
+    for (const button of buttons) elements.metrics.appendChild(button);
+  }
   for (const id of visibleMetrics) {
-    elements.metrics.appendChild(buttonRecords.get(id).button);
     widthCache.set(id, measureWidth(buttonRecords.get(id).button, widths[id]));
   }
 
@@ -1332,7 +1373,7 @@ function renderDetailPanel(panelId, elements, doc, liveSample, trends, spikes) {
   } else if (panelId === 'agents') {
     renderAgents(elements.detail, elements.detailBody, doc, liveSample.summary);
   } else if (panelId === 'shells') {
-    renderShells(elements.detail, elements.detailBody, doc, liveSample.summary, liveSample.nativeSnapshot, liveSample.activity);
+    renderShells(elements.detail, elements.detailBody, doc, liveSample.summary, liveSample.nativeSnapshot, liveSample.activity, liveSample.context?.activeThreadId);
   } else if (panelId === 'tasks') {
     renderTasks(elements.detailBody, doc, liveSample.summary);
   } else if (panelId === 'performance') {
@@ -1352,6 +1393,7 @@ function renderDetailPanel(panelId, elements, doc, liveSample, trends, spikes) {
 }
 
 function renderMoreMenuState({
+  target,
   body,
   doc,
   availableMetrics,
@@ -1370,7 +1412,8 @@ function renderMoreMenuState({
   const head = doc.createElement('div');
   head.className = 'status-more-head';
   head.id = 'status-more-title';
-  head.textContent = 'Status options';
+  head.textContent = `Status options · ${target}`;
+  head.title = target;
   body.appendChild(head);
 
   const columns = doc.createElement('div');
@@ -1496,7 +1539,8 @@ function nativeHealthView(health, sampledAt = Date.now()) {
 
 function covenHealthView(health) {
   return {
-    phase: health.phase,
+    phase: ['idle', 'loading', 'ready', 'unavailable', 'error', 'incompatible', 'discovering'].includes(health.phase)
+      ? health.phase : 'unknown',
     reconnects: health.reconnects,
     latencyMs: health.latencyMs,
     refreshedAt: health.refreshedAt,
@@ -1694,7 +1738,36 @@ export function createStatusController(options = {}) {
       focusedAvailable,
       scopeName,
       activeThreadId: focusedAvailable ? thread.id : null,
+      paneName: focusedAvailable ? thread.name : null,
     };
+  }
+
+  // A single history belongs to the current selection. Invalidate before awaiting
+  // native I/O, including A → B → A while the first request is still in flight.
+  let scopeGeneration = 0;
+  function syncScope(context, scope) {
+    const previous = lastSampleContext?.scopeState;
+    if (previous && nativeRequestScope(previous).key === nativeRequestScope(scope).key) {
+      if (previous.focusedAvailable !== scope.focusedAvailable ||
+          previous.activeThreadId !== scope.activeThreadId || previous.paneName !== scope.paneName) {
+        lastSampleContext = { ...lastSampleContext, context, scopeState: scope };
+        renderView();
+      }
+      return;
+    }
+    scopeGeneration += 1;
+    lastSuccessfulSnapshot = null;
+    for (const trend of Object.values(trends)) {
+      trend.values = [];
+      trend.peak = Number.NEGATIVE_INFINITY;
+    }
+    thresholdState = {};
+    currentMetricSeverity = {};
+    previousMetricSeverity = {};
+    spikes = [];
+    lastActivitySample = createEmptyActivitySample();
+    lastSampleContext = null;
+    elements.detail.scrollTop = 0;
   }
 
   function closeMoreMenu({ restoreFocus = false } = {}) {
@@ -1708,8 +1781,10 @@ export function createStatusController(options = {}) {
 
   function noteActivity(at = now()) {
     const value = finiteNumber(at) ?? now();
+    const wasIdle = value - lastActivityAt >= 30_000;
     lastActivityAt = value;
-    if (running) schedulePoll();
+    // A busy PTY must not continually push the next sample into the future.
+    if (running && (timerId == null || wasIdle)) schedulePoll();
   }
 
   function openMetric(id, fromMoreMenu = false) {
@@ -1719,6 +1794,7 @@ export function createStatusController(options = {}) {
       return;
     }
 
+    elements.detail.scrollTop = 0;
     activeTriggerMetric = id;
     activePanelId = METRICS[id].panel;
     elements.detail.hidden = false;
@@ -1749,7 +1825,7 @@ export function createStatusController(options = {}) {
     const trigger = restoreMetric && typeof elements.metrics.querySelector === 'function'
       ? elements.metrics.querySelector(`[data-metric="${restoreMetric}"]`)
       : null;
-    if (trigger && typeof trigger.focus === 'function') {
+    if (canFocusNode(doc, trigger) && trigger.getClientRects?.().length !== 0) {
       trigger.focus();
       return;
     }
@@ -1813,20 +1889,29 @@ export function createStatusController(options = {}) {
     elements.alert.textContent = '';
   }
 
+  let copyTimer = null;
+  let copyGeneration = 0;
   async function copyDiagnostics() {
-    const diagnostics = lastRenderedDiagnostics ?? diagnosticsShell(preferencesState.value.scope);
-    const text = formatLiveDiagnostics(diagnostics);
+    const generation = ++copyGeneration;
+    let copied = false;
     try {
-      await copyText(text);
-      elements.live.textContent = 'Diagnostics copied';
-      elements.alert.textContent = '';
-    } catch (error) {
-      elements.live.textContent = '';
-      elements.alert.textContent = `Unable to copy diagnostics: ${formatError(error)}`;
+      await copyText(formatLiveDiagnostics(lastRenderedDiagnostics));
+      copied = true;
+    } catch {
+      // Clipboard errors can contain protected host details.
     }
+    if (generation !== copyGeneration) return;
+    elements.copy.textContent = copied ? 'Copied' : 'Retry copy';
+    elements.live.textContent = copied ? 'Diagnostics copied' : '';
+    elements.alert.textContent = copied ? '' : 'Unable to copy diagnostics: Clipboard unavailable';
+    if (copyTimer != null) clearTimer(copyTimer);
+    copyTimer = setTimer(() => {
+      copyTimer = null;
+      elements.copy.textContent = 'Copy diagnostics';
+    }, 2500);
   }
 
-  function updateNativeHealthFromSuccess(snapshot, latencyMs, sampledAt, { commitSnapshot = true } = {}) {
+  function updateNativeHealthFromSuccess(snapshot, latencyMs, sampledAt) {
     const previousStatus = resolveNativeHealthStatus(nativeHealth, sampledAt);
     const recovered = previousStatus === 'degraded' || previousStatus === 'disconnected';
     nativeHealth = {
@@ -1837,9 +1922,6 @@ export function createStatusController(options = {}) {
       error: '',
       failureAt: [],
     };
-    if (commitSnapshot) {
-      lastSuccessfulSnapshot = snapshot;
-    }
     scheduleNativeHealthTransition(sampledAt);
   }
 
@@ -1871,19 +1953,15 @@ export function createStatusController(options = {}) {
   }
 
   function processSample(rawSample) {
-    const summary = rawSample.summary ?? summarizeWorkspace({
-      now: rawSample.sampledAt,
-      activeThreadId: rawSample.context?.activeThreadId ?? null,
-      threads: rawSample.context?.threads ?? [],
-      covenSessions: rawSample.context?.covenSessions ?? [],
-    });
-    rawSample.summary = summary;
+    const { summary } = rawSample;
+    const fresh = nativeReadingStale(rawSample.nativeHealth)
+      ? null : rawSample.nativeSnapshot;
 
     const lineHistory = trends.outputLinesPerSecond.values.slice(-30);
     const outputBaseline = median(lineHistory);
     const thresholds = evaluateSeverity({
-      cpuPercent: rawSample.nativeSnapshot?.workspace?.cpuPercent ?? null,
-      memoryPressurePercent: rawSample.nativeSnapshot?.memoryPressurePercent ?? null,
+      cpuPercent: fresh?.workspace?.cpuPercent ?? null,
+      memoryPressurePercent: fresh?.memoryPressurePercent ?? null,
       fps: rawSample.frame?.fps ?? null,
       renderLatencyMs: rawSample.frame?.renderLatencyMs ?? null,
       outputLinesPerSecond: rawSample.activity?.workspace?.linesPerSecond ?? null,
@@ -1893,14 +1971,8 @@ export function createStatusController(options = {}) {
 
     const tasksFailed = summary.tasks.some((task) => task.status === 'failed');
     const tasksWaiting = summary.tasks.some((task) => task.status === 'waiting');
-    const connectionSeverity = rawSample.nativeHealth.status === 'disconnected'
-      ? 'danger'
-      : (rawSample.nativeHealth.status === 'degraded'
-        || ['incompatible', 'error'].includes(rawSample.covenHealth.phase))
-        ? 'warn'
-        : 'neutral';
     const metricSeverity = {
-      connection: connectionSeverity,
+      connection: compactConnection(rawSample.nativeHealth, rawSample.covenHealth).severity,
       agents: summary.agents.some((agent) => agent.status === 'waiting') ? 'warn' : 'neutral',
       shells: 'neutral',
       tasks: tasksFailed ? 'danger' : tasksWaiting ? 'warn' : 'neutral',
@@ -1911,9 +1983,9 @@ export function createStatusController(options = {}) {
     currentMetricSeverity = metricSeverity;
     recordSpikes(metricSeverity, rawSample.sampledAt);
 
-    recordTrend('cpuPercent', rawSample.nativeSnapshot?.workspace?.cpuPercent);
-    recordTrend('memoryBytes', rawSample.nativeSnapshot?.workspace?.memoryBytes);
-    recordTrend('memoryPressurePercent', rawSample.nativeSnapshot?.memoryPressurePercent);
+    recordTrend('cpuPercent', fresh?.workspace?.cpuPercent);
+    recordTrend('memoryBytes', fresh?.workspace?.memoryBytes);
+    recordTrend('memoryPressurePercent', fresh?.memoryPressurePercent);
     recordTrend('fps', rawSample.frame?.fps);
     recordTrend('renderLatencyMs', rawSample.frame?.renderLatencyMs);
     recordTrend('droppedFrames', rawSample.frame?.droppedFrames);
@@ -1938,6 +2010,8 @@ export function createStatusController(options = {}) {
     const liveSample = liveHealthSample(sample, renderedAt);
     const focusToken = captureFocusToken(doc, elements);
     const metricDisplays = buildMetricDisplays(liveSample);
+    // Health timers and discovery can update the connection between polls.
+    currentMetricSeverity.connection = metricDisplays.connection.severity;
     const labels = Object.fromEntries(
       Object.entries(metricDisplays).map(([id, display]) => [id, display?.available ? display.valueText : null]),
     );
@@ -1953,18 +2027,34 @@ export function createStatusController(options = {}) {
       currentMetricSeverity, activeTriggerMetric, preferencesState,
     });
 
+    const pane = liveSample.context?.threads?.find(thread => thread.id === liveSample.context.activeThreadId);
+    const focused = scopeName === 'focused';
+    const target = focused ? pane?.name || 'Current pane' : 'Workspace';
+    const hint = focusedAvailable ? `Inspect ${pane?.name || 'the active pane'}` : 'Select a terminal or agent to use Focused';
     for (const button of scopeButtons) {
       const scopeNameForButton = buttonScopeValue(button);
       const selected = scopeNameForButton === scopeName;
       button.disabled = scopeNameForButton === 'focused' && !focusedAvailable;
+      const description = scopeNameForButton === 'focused' ? hint : 'Inspect the whole workspace';
+      button.title = description;
+      button.setAttribute('aria-description', description);
       button.setAttribute('aria-pressed', selected ? 'true' : 'false');
     }
 
     const panelId = activePanelId;
     elements.detail.hidden = panelId == null;
-    elements.detailTitle.textContent = panelId == null
-      ? 'Workspace metrics'
-      : PANEL_TITLES[panelId] ?? 'Workspace metrics';
+    const title = panelId === 'connection' ? 'Connection · App services'
+      : panelId ? `${PANEL_TITLES[panelId]} · ${target}` : 'Workspace metrics';
+    if (elements.detailTitle.textContent !== title) elements.detailTitle.textContent = title;
+    elements.detailTitle.title = title;
+    elements.detail.setAttribute('aria-labelledby', elements.detailTitle.id);
+    elements.close.setAttribute('aria-label', 'Close metric details');
+    elements.more.title = `${elements.more.title} · ${target}`;
+    if (activeTriggerMetric && !visibleMetrics.includes(activeTriggerMetric)) {
+      elements.more.setAttribute('aria-description', `Showing ${title}`);
+    } else {
+      elements.more.setAttribute('aria-description', elements.more.title);
+    }
     elements.pin.hidden = MENU_ONLY_METRICS.has(activeTriggerMetric);
     elements.pin.disabled = activeTriggerMetric == null || elements.pin.hidden;
     const pinned = activeTriggerMetric != null && preferencesState.value.pinned.includes(activeTriggerMetric);
@@ -1972,8 +2062,35 @@ export function createStatusController(options = {}) {
     elements.pin.setAttribute('aria-pressed', pinned ? 'true' : 'false');
 
     renderDetailPanel(panelId, elements, doc, liveSample, trends, spikes);
+    if (panelId && panelId !== 'connection') {
+      const notes = [];
+      if (!focusedAvailable) notes.push(hint);
+      if (panelId === 'activity') {
+        notes.push(liveSample.activity.workspace.linesPerSecond == null
+          ? 'Waiting for output sample' : `Updated ${formatTime(liveSample.sampledAt)}`);
+      }
+      if (panelId === 'agents' || panelId === 'tasks') {
+        const service = liveSample.covenHealth;
+        if (['error', 'unavailable', 'incompatible'].includes(service.phase)) {
+          notes.push(service.refreshedAt == null ? 'Coven session data unavailable'
+            : `Coven data may be stale · Last refresh ${formatTime(service.refreshedAt)}`);
+        }
+      }
+      if (panelId === 'performance' || panelId === 'shells') {
+        const health = liveSample.nativeHealth;
+        if (!liveSample.nativeSnapshot) notes.push('Process readings unavailable');
+        else if (nativeReadingStale(health)) {
+          notes.push(`Stale · Last reading ${formatTime(health.lastSuccessAt)}`);
+        } else notes.push(`Updated ${formatTime(health.lastSuccessAt ?? liveSample.sampledAt)}`);
+      }
+      if (panelId === 'performance' || panelId === 'activity') {
+        notes.push('Peaks since selection · Trends up to 60 samples');
+      }
+      appendOptionalRowText(doc, elements.detailBody, 'status-context', notes.join(' · '));
+    }
 
-    renderMoreMenuState({
+    if (!elements.moreMenu.hidden) renderMoreMenuState({
+      target,
       body: elements.moreMenu,
       doc,
       availableMetrics,
@@ -2041,9 +2158,8 @@ export function createStatusController(options = {}) {
     }, delay);
   }
 
-  async function runPoll(token) {
-    let context = getContext();
-    let scopeState = effectiveScopeForContext(context);
+  async function runPoll(token, context, scopeState) {
+    const generation = scopeGeneration;
     const requestScope = nativeRequestScope(scopeState);
     const startedAt = performanceApi.now();
 
@@ -2059,15 +2175,17 @@ export function createStatusController(options = {}) {
       const sampledAt = now();
       const currentContext = getContext();
       const currentScopeState = effectiveScopeForContext(currentContext);
-      const discardFocusedResult = shouldDiscardFocusedSnapshot(requestScope.key, currentScopeState);
+      syncScope(currentContext, currentScopeState);
+      if (!lastSampleContext) render({ context: currentContext, scopeState: currentScopeState });
+      const superseded = generation !== scopeGeneration
+        || requestScope.key !== nativeRequestScope(currentScopeState).key;
       if (result.ok) {
-        updateNativeHealthFromSuccess(result.snapshot, latencyMs, sampledAt, {
-          commitSnapshot: !discardFocusedResult,
-        });
+        updateNativeHealthFromSuccess(result.snapshot, latencyMs, sampledAt);
+        if (!superseded) lastSuccessfulSnapshot = scopedSnapshot(result.snapshot, currentScopeState);
       } else {
         updateNativeHealthFromFailure(result.error, latencyMs, sampledAt);
       }
-      if (discardFocusedResult) {
+      if (superseded) {
         // Snapshot applicability is scope-bound, but native bridge health is global.
         refreshQueued = true;
         return lastView;
@@ -2087,7 +2205,7 @@ export function createStatusController(options = {}) {
     }
 
     const sampledAt = now();
-    const activitySample = flushActivity(activity, sampledAt);
+    const activitySample = scopedActivity(flushActivity(activity, sampledAt), scopeState);
     const frameSample = frameSampler.flush(Math.max(1, sampledAt - lastFrameFlushAt));
     lastFrameFlushAt = sampledAt;
     lastActivitySample = activitySample;
@@ -2096,12 +2214,7 @@ export function createStatusController(options = {}) {
     processSample({
       sampledAt,
       context,
-      summary: summarizeWorkspace({
-        now: sampledAt,
-        activeThreadId: context?.activeThreadId ?? null,
-        threads: context?.threads ?? [],
-        covenSessions: context?.covenSessions ?? [],
-      }),
+      summary: scopedSummary(context, scopeState, sampledAt),
       scopeState,
       nativeSnapshot: lastSuccessfulSnapshot,
       nativeHealth: nativeHealthView(nativeHealth, sampledAt),
@@ -2114,13 +2227,17 @@ export function createStatusController(options = {}) {
   }
 
   function refresh() {
+    const context = getContext();
+    const scopeState = effectiveScopeForContext(context);
+    syncScope(context, scopeState);
+    if (!lastSampleContext) render({ context, scopeState });
     if (pollInFlight) {
       refreshQueued = true;
       return pollInFlight;
     }
 
     const token = lifecycleToken;
-    const request = runPoll(token);
+    const request = runPoll(token, context, scopeState);
     const trackedRequest = request.finally(() => {
       if (pollInFlight === trackedRequest) {
         pollInFlight = null;
@@ -2156,12 +2273,15 @@ export function createStatusController(options = {}) {
 
   function handleKeydown(event) {
     noteActivity();
+    if (event.defaultPrevented || event.isComposing) return;
     if (event.key === 'Escape' && !elements.moreMenu.hidden) {
       event.preventDefault();
       closeMoreMenu({ restoreFocus: true });
       return;
     }
     if (event.key === 'Escape' && activeTriggerMetric) {
+      // Leave terminal, editor and composer Escape handling to their owners.
+      if (event.target && event.target !== doc && !captureFocusToken(doc, elements)) return;
       event.preventDefault();
       closePanel();
       return;
@@ -2321,9 +2441,6 @@ export function createStatusController(options = {}) {
     const normalizedScope = scopeName === 'focused' ? 'focused' : 'workspace';
     writePreferences({ ...preferencesState.value, scope: normalizedScope });
     noteActivity();
-    if (lastSampleContext) {
-      renderView();
-    }
     return refresh();
   }
 
@@ -2332,8 +2449,9 @@ export function createStatusController(options = {}) {
       const sampledAt = finiteNumber(sample.sampledAt) ?? now();
       const context = sample.context ?? getContext();
       const scopeState = sample.scopeState ?? effectiveScopeForContext(context);
+      syncScope(context, scopeState);
       if (Object.prototype.hasOwnProperty.call(sample, 'nativeSnapshot')) {
-        lastSuccessfulSnapshot = sample.nativeSnapshot;
+        lastSuccessfulSnapshot = scopedSnapshot(sample.nativeSnapshot, scopeState);
       }
       if (sample.nativeHealth) {
         nativeHealth = mergeNativeHealthState(nativeHealth, sample.nativeHealth);
@@ -2344,38 +2462,19 @@ export function createStatusController(options = {}) {
       lastSampleContext = {
         sampledAt,
         context,
-        summary: sample.summary ?? summarizeWorkspace({
-          now: sampledAt,
-          activeThreadId: context?.activeThreadId ?? null,
-          threads: context?.threads ?? [],
-          covenSessions: context?.covenSessions ?? [],
-        }),
+        summary: scopeState.scopeName === 'focused' || !sample.summary
+          ? scopedSummary(context, scopeState, sampledAt) : sample.summary,
         scopeState,
-        nativeSnapshot: sample.nativeSnapshot ?? lastSuccessfulSnapshot,
+        nativeSnapshot: lastSuccessfulSnapshot,
         nativeHealth: nativeHealthView(nativeHealth, sampledAt),
-        activity: sample.activity ?? lastActivitySample,
+        activity: sample.activity ? scopedActivity(sample.activity, scopeState) : lastActivitySample,
         frame: sample.frame ?? lastFrameSample,
         covenHealth: covenHealthView(covenHealth),
       };
     } else if (!lastSampleContext) {
       const sampledAt = now();
       const context = getContext();
-      lastSampleContext = {
-        sampledAt,
-        context,
-        summary: summarizeWorkspace({
-          now: sampledAt,
-          activeThreadId: context?.activeThreadId ?? null,
-          threads: context?.threads ?? [],
-          covenSessions: context?.covenSessions ?? [],
-        }),
-        scopeState: effectiveScopeForContext(context),
-        nativeSnapshot: lastSuccessfulSnapshot,
-        nativeHealth: nativeHealthView(nativeHealth, sampledAt),
-        activity: lastActivitySample,
-        frame: lastFrameSample,
-        covenHealth: covenHealthView(covenHealth),
-      };
+      return render({ sampledAt, context });
     }
 
     scheduleNativeHealthTransition();
@@ -2409,6 +2508,10 @@ export function createStatusController(options = {}) {
   }
 
   function stop() {
+    copyGeneration += 1;
+    elements.copy.textContent = 'Copy diagnostics';
+    if (copyTimer != null) clearTimer(copyTimer);
+    copyTimer = null;
     if (!running
       && !cleanupCallbacks.length
       && timerId == null
