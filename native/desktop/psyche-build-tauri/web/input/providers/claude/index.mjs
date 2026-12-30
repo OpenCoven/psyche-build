@@ -1,3 +1,6 @@
+// Bound advisory work too. The host must still enforce file and byte limits.
+const MAX_ITEMS = 16;
+const OPAQUE_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const invalid = code => ({ status: 'invalid', code });
 const unavailable = () => ({ status: 'unsupported', code: 'unavailable' });
 
@@ -20,7 +23,8 @@ export function planInput(request) {
   if (version !== 1) return invalid('version');
   if (!['reference', 'image', 'startup-image'].includes(intent)
     || !['picker', 'drop', 'clipboard'].includes(source)
-    || !Array.isArray(items) || !Array.isArray(capabilities)) {
+    || !Array.isArray(items) || items.length > MAX_ITEMS
+    || !Array.isArray(capabilities)) {
     return invalid('shape');
   }
   for (const capability of capabilities) {
@@ -32,14 +36,14 @@ export function planInput(request) {
   const kinds = new Set();
   for (const item of items) {
     if (!hasFields(item, ['id', 'kind']) || typeof item.id !== 'string'
-      || !item.id.trim() || /[\x00-\x1f\x7f-\x9f]/.test(item.id)) return invalid('shape');
+      || !OPAQUE_ID.test(item.id)) return invalid('shape');
     if (ids.has(item.id)) return invalid('duplicate');
     if (item.kind !== 'file' && item.kind !== 'image') return invalid('kind');
     ids.add(item.id);
     kinds.add(item.kind);
   }
   if (kinds.size > 1) return unavailable();
-  if (!kinds.has(intent === 'reference' ? 'file' : 'image')) return invalid('kind');
+  if (intent !== 'reference' && !kinds.has('image')) return invalid('kind');
 
   if (intent === 'reference' && source !== 'clipboard' && capabilities.includes('reference')) {
     return { status: 'planned', effect: 'reference', ids: [...ids] };

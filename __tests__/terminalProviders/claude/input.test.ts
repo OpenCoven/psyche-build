@@ -26,6 +26,12 @@ describe('Claude Code context input v1', () => {
     });
   });
 
+  it('keeps an explicitly chosen image path distinct from a paste', () => {
+    expect(planInput({ ...reference, items: [image] })).toStrictEqual({
+      status: 'planned', effect: 'reference', ids: ['first'],
+    });
+  });
+
   it('plans one explicit clipboard image per gesture without retaining previous IDs', () => {
     for (const id of ['first', 'next', 'first']) {
       expect(planInput({ ...paste, items: [{ ...image, id }] })).toStrictEqual({
@@ -57,7 +63,6 @@ describe('Claude Code context input v1', () => {
     [{ ...paste, items: [] }, 'empty'],
     [{ ...paste, items: [image, { ...image }] }, 'duplicate'],
     [{ ...paste, items: [file] }, 'kind'],
-    [{ ...reference, items: [image] }, 'kind'],
     [{ ...paste, items: [{ ...image, kind: 'directory' }] }, 'kind'],
     [{ ...paste, items: [null] }, 'shape'],
     [{ ...paste, items: [{ ...image, id: '' }] }, 'shape'],
@@ -69,5 +74,24 @@ describe('Claude Code context input v1', () => {
     [{ ...paste, ready: true }, 'shape'],
   ] as const)('rejects malformed or ambiguous input %#', (request, code) => {
     expect(planInput(request)).toStrictEqual({ status: 'invalid', code });
+  });
+});
+
+describe('Claude input identifiers', () => {
+  it.each(['../nested/a.png', 'dir\\file', '@file', 'a b', 'a'.repeat(65), 'a\u2028b'])(
+    'keeps path, mention and unbounded text out of plan IDs %#',
+    id => {
+      expect(planInput({ ...paste, items: [{ ...image, id }] })).toStrictEqual({
+        status: 'invalid', code: 'shape',
+      });
+    },
+  );
+
+  it('does not inspect or partially plan an oversized selection', () => {
+    const items = Array.from({ length: 17 }, (_, i) => ({ ...file, id: String(i) }));
+    expect(planInput({ ...reference, items: items.slice(0, 16) })).toStrictEqual({
+      status: 'planned', effect: 'reference', ids: items.slice(0, 16).map(item => item.id),
+    });
+    expect(planInput({ ...reference, items })).toStrictEqual({ status: 'invalid', code: 'shape' });
   });
 });
