@@ -2314,7 +2314,7 @@ it('distinguishes a deliberate sampling pause from a bridge outage and reconnect
   controller.stop();
 });
 
-it('reports an actual timeout when polling resumes after being hidden', async () => {
+it.each([500, 12_000, 35_000])('excludes a %i ms pause from failure thresholds after resuming', async hiddenMs => {
   let calls = 0;
   const { controller, doc, clock } = createHarness({
     fetchMetrics: async () => ++calls === 1 ? buildNativeSnapshot() : new Promise<never>(() => {}),
@@ -2325,12 +2325,39 @@ it('reports an actual timeout when polling resumes after being hidden', async ()
   await clock.advance(0);
   doc.hidden = true;
   doc.dispatch('visibilitychange');
+  await clock.advance(hiddenMs);
+  doc.hidden = false;
+  doc.dispatch('visibilitychange');
+  await flushMicrotasks();
+  await clock.advance(1_000);
+  expect(controller.render()?.labels.connection).toBe('Degraded');
+  expect(controller.render()?.labels.performance).toBe('Stale');
+  await clock.advance(9_000);
+  expect(controller.render()?.labels.connection).toBe('Disconnected');
+  controller.stop();
+});
+
+it('times a hung request from restore without resetting the reading timestamp', async () => {
+  let calls = 0;
+  const { controller, doc, clock } = createHarness({
+    fetchMetrics: async () => ++calls === 1 ? buildNativeSnapshot() : new Promise<never>(() => {}),
+    nativePollTimeoutMs: 60_000,
+  });
+  controller.start();
+  await flushMicrotasks();
+  await clock.advance(0);
+  doc.hidden = true;
+  doc.dispatch('visibilitychange');
   await clock.advance(35_000);
   doc.hidden = false;
   doc.dispatch('visibilitychange');
   await flushMicrotasks();
+  await clock.advance(9_999);
   expect(controller.render()?.labels.connection).toBe('Refreshing');
-  await clock.advance(1_000);
+  expect(controller.render()?.labels.performance).toBe('Stale');
+  await clock.advance(1);
+  expect(controller.render()?.labels.connection).toBe('Degraded');
+  await clock.advance(20_000);
   expect(controller.render()?.labels.connection).toBe('Disconnected');
   controller.stop();
 });

@@ -286,21 +286,34 @@ function staleAgeMs(health, sampledAt) {
   return lastSuccessAt == null ? null : Math.max(0, sampledAt - lastSuccessAt);
 }
 
+// Keep the real measurement timestamp for display. The outage clock only
+// includes time when we expected a response, even if the first retry fails.
+function bridgeAgeMs(health, sampledAt) {
+  return health.resumedAt == null
+    ? staleAgeMs(health, sampledAt)
+    : Math.max(0, sampledAt - health.resumedAt);
+}
+
 function resolveNativeHealthStatus(health, sampledAt) {
   const { degradedCount, disconnectedCount } = nativeFailureWindows(health, sampledAt);
-  const ageMs = staleAgeMs(health, sampledAt);
+  const ageMs = bridgeAgeMs(health, sampledAt);
 
-  // Time intentionally spent without polling is not evidence of a bridge failure.
-  if (health.samplingPhase && ageMs >= FAILURE_DEGRADED_WINDOW_MS) return health.samplingPhase;
+  if (health.samplingPhase === 'paused' && staleAgeMs(health, sampledAt) >= FAILURE_DEGRADED_WINDOW_MS) {
+    return 'paused';
+  }
   if (ageMs != null && ageMs >= FAILURE_DISCONNECTED_WINDOW_MS) return 'disconnected';
   if (disconnectedCount >= FAILURE_DISCONNECTED_COUNT) return 'disconnected';
   if (ageMs != null && ageMs >= FAILURE_DEGRADED_WINDOW_MS) return 'degraded';
   if (degradedCount >= FAILURE_DEGRADED_COUNT) return 'degraded';
+  if (health.resumedAt != null && health.error) return 'degraded';
+  if (health.samplingPhase === 'refreshing' && staleAgeMs(health, sampledAt) >= FAILURE_DEGRADED_WINDOW_MS) {
+    return 'refreshing';
+  }
   return ageMs == null ? 'starting' : 'ready';
 }
 
 function nextNativeHealthTransitionDelay(health, sampledAt) {
-  const ageMs = staleAgeMs(health, sampledAt);
+  const ageMs = bridgeAgeMs(health, sampledAt);
   if (ageMs == null) return null;
   if (ageMs < FAILURE_DEGRADED_WINDOW_MS) {
     return FAILURE_DEGRADED_WINDOW_MS - ageMs;
@@ -1942,11 +1955,11 @@ export function createStatusController(options = {}) {
     nativeHealth = {
       ...nativeHealth,
       samplingPhase: null,
-      status: resolveNativeHealthStatus({ ...nativeHealth, samplingPhase: null, failureAt: recent }, sampledAt),
       latencyMs,
       error: formatError(error),
       failureAt: recent,
     };
+    nativeHealth.status = resolveNativeHealthStatus(nativeHealth, sampledAt);
     scheduleNativeHealthTransition(sampledAt);
   }
 
@@ -2269,8 +2282,10 @@ export function createStatusController(options = {}) {
 
   function handleVisibilityChange() {
     if (documentHidden(doc)) {
-      if (nativeHealth.samplingPhase || (!nativeHealth.error && resolveNativeHealthStatus(nativeHealth, now()) === 'ready')) {
+      const status = resolveNativeHealthStatus(nativeHealth, now());
+      if (!nativeHealth.error && ['ready', 'refreshing', 'paused'].includes(status)) {
         nativeHealth.samplingPhase = 'paused';
+        nativeHealth.resumedAt = null;
       }
       if (timerId != null) {
         clearTimer(timerId);
@@ -2280,8 +2295,10 @@ export function createStatusController(options = {}) {
       return;
     }
 
-    if (nativeHealth.samplingPhase) {
+    if (nativeHealth.samplingPhase === 'paused') {
       nativeHealth.samplingPhase = 'refreshing';
+      nativeHealth.resumedAt = now();
+      scheduleNativeHealthTransition();
       if (lastSampleContext) renderView();
     }
     noteActivity();
