@@ -61,6 +61,8 @@ const faults = vi.hoisted(() => ({
   syncReads: 0,
   /** Runs once, straight after the next synchronous read has its bytes. */
   afterSyncRead: null as null | (() => void),
+  /** The most bytes one synchronous read returns, as a file system may give fewer than asked. */
+  maxSyncRead: null as null | number,
   /** Flushes and renames, in the order they happened. */
   events: [] as string[],
   flush: null as null | ((what: string) => void),
@@ -84,6 +86,7 @@ vi.mock('node:fs', async (importOriginal) => {
     ...actual,
     readSync: (...args: unknown[]) => {
       faults.syncReads += 1;
+      if (faults.maxSyncRead !== null) args[3] = Math.min(args[3] as number, faults.maxSyncRead);
       const length = (actual.readSync as (...a: unknown[]) => number)(...args);
       const then = faults.afterSyncRead;
       faults.afterSyncRead = null;
@@ -149,6 +152,7 @@ beforeEach(async () => {
   faults.open = null;
   faults.read = null;
   faults.afterSyncRead = null;
+  faults.maxSyncRead = null;
   faults.flush = null;
   faults.events = [];
   await chmod(tokenDirectory, 0o700).catch(() => undefined);
@@ -502,6 +506,21 @@ describe.skipIf(!posix)('the token file as a running daemon sees it', () => {
     faults.syncReads = 0;
     expect(tokens.currentDigest()?.equals(tokenDigest('b'.repeat(64)))).toBe(true);
     expect(faults.syncReads).toBe(1);
+  });
+
+  it('reads the whole token when one read returns only part of it', async () => {
+    // A read may return fewer bytes than asked without reaching the end. Forty
+    // are enough to be a token, so a single read would authenticate a prefix.
+    const token = 'c'.repeat(64);
+    await writeToken(token);
+    faults.maxSyncRead = 40;
+    faults.syncReads = 0;
+
+    const digest = new DaemonTokenFile().currentDigest();
+
+    expect(digest?.equals(tokenDigest(token))).toBe(true);
+    expect(digest?.equals(tokenDigest(token.slice(0, 40)))).toBe(false);
+    expect(faults.syncReads).toBe(2);
   });
 
   it('has no token for a file written to while it was being read, and reads it again', async () => {
