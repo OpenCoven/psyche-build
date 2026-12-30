@@ -13,3 +13,29 @@ it.each(['codex', 'claude', 'agy', 'copilot', 'grok'])('isolates %s intents', ke
 it.each(['', 'shell', 'toString', '__proto__'])('leaves %s to the ordinary shell', key => {
   expect(planProviderInput(key, request).status).toBe('unsupported');
 });
+
+const images = [{ id: 'b', kind: 'image' }, { id: 'c', kind: 'image' }];
+it.each(['codex', 'claude', 'agy', 'copilot', 'grok'])('rejects non-opaque or malformed %s requests', key => {
+  for (const extra of [
+    { path: 'unexpected' },
+    { items: [{ ...request.items[0], path: 'unexpected' }] },
+    { capabilities: ['reference', false] },
+    { capabilities: ['reference', ''] },
+  ]) {
+    expect(planProviderInput(key, { ...request, ...extra })).toEqual({ status: 'invalid', code: 'shape' });
+  }
+});
+
+it.each(['codex', 'claude', 'agy', 'copilot', 'grok'])('declines ambiguous %s batches', key => {
+  const unavailable = { status: 'unsupported', code: 'unavailable' };
+  expect(planProviderInput(key, { ...request, items: [...request.items, images[0]] })).toEqual(unavailable);
+  expect(planProviderInput(key, {
+    ...request, intent: 'image', source: 'clipboard', items: images, capabilities: ['native-image-paste'],
+  })).toEqual(unavailable);
+});
+
+it('retains ordered Codex startup guidance without turning a batch into clipboard input', () => {
+  expect(planProviderInput('codex', {
+    ...request, intent: 'startup-image', items: images, capabilities: ['startup-guidance'],
+  })).toEqual({ status: 'planned', effect: 'startup-guidance', ids: ['b', 'c'] });
+});
