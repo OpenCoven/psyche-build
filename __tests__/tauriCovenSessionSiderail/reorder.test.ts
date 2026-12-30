@@ -59,11 +59,11 @@ describe('session order in the rail', () => {
   });
 
   it('neither saves nor forgets places while the workspace is being restored', () => {
-    const { renderer, project } = railWith({ threads: [thread('a')] });
+    const { renderer, project } = railWith({ threads: [thread('a'), thread('b')] });
     project.sessionOrder = ['psyche:later', 'psyche:a'];
     renderer.state.workspaceRestorePending = true;
     renderer.render();
-    expect(project.sessionOrder).toEqual(['psyche:later', 'psyche:a']);
+    expect(project.sessionOrder).toEqual(['psyche:b', 'psyche:later', 'psyche:a']);
     expect(renderer.saveWorkspaceSoon).not.toHaveBeenCalled();
   });
 

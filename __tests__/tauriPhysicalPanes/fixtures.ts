@@ -65,6 +65,7 @@ export function compileFunction<T extends (...args: never[]) => unknown>(
       resizeFlight: null,
     }),
     saveWorkspaceSoon: () => undefined,
+    renderSessionList: () => undefined,
     saveWorkspaceNow: async () => true,
     scheduleBrowserBounds: () => undefined,
     mountedSplitBranches: new Map(),

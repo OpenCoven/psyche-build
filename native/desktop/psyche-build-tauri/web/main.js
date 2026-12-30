@@ -1390,6 +1390,8 @@
     workspaceChangedDuringReplacement: false,
     projects: [],
     threads: [],
+    // Listed in the sidebar while their tmux sessions are created. Never saved.
+    startingThreads: [],
     activeProjectId: null,
     activeThreadId: null,
     /** Files opened from the Files panel. These are the only things the Files
@@ -4346,15 +4348,32 @@
       finishedAt: null,
       exitCode: null,
     };
+    if (project) project.collapsed = false;
     if (isPersistentThread(thread) && !opts.deferStart) {
+      // Creating the tmux session takes a moment. The row shows it meanwhile.
+      var starting = state.startingThreads || (state.startingThreads = []);
+      starting.push(thread);
+      renderSessionList();
+      var startError = null;
       try {
         await createNativeSessionForThread(thread, { mode: "pre-admission" });
       } catch (error) {
-        setStatus(thread.name + " failed to start: " + String(error), "error");
+        startError = error;
+      }
+      starting.splice(starting.indexOf(thread), 1);
+      if (startError) {
+        renderSessionList();
+        setStatus(thread.name + " failed to start: " + String(startError), "error");
         return null;
       }
+      // Another pane may have opened or closed meanwhile, so find a place again.
+      placement = preparePanePlacement(id, projectId, worktreePath);
+      if (!placement) {
+        thread.hidden = true;
+        setStatus(thread.name + " is hidden: not enough space for another terminal pane", "warn");
+      }
     }
-    commitPanePlacement(placement);
+    if (placement) commitPanePlacement(placement);
     state.threads.push(thread);
     if (typeof opts.onCreated === "function") opts.onCreated(thread);
     if (typeof noteStatusActivity === "function") noteStatusActivity();
@@ -4700,6 +4719,7 @@
       ptyGeneration: null,
       ptyLifecycleToken: 0,
     };
+    project.collapsed = false;
     commitPanePlacement(placement);
     state.threads.push(pane);
     if (typeof options.onCreated === "function") options.onCreated(pane);
@@ -5672,6 +5692,7 @@
       stopRequested: false,
       ptyStarted: false,
     };
+    project.collapsed = false;
     commitPanePlacement(placement);
     revealGitPane(thread);
     state.threads.push(thread);
@@ -9954,13 +9975,57 @@
     saveSettings();
   }
 
+  /** The row for the pane in use, or for the one about to be. */
+  function selectedSidebarKey() {
+    var starting = state.startingThreads[state.startingThreads.length - 1];
+    var selected = starting || findThread(state.activeThreadId);
+    if (selected) {
+      return PsycheSessions.localSidebarSelectionKey(findProject(selected.projectId), selected);
+    }
+    // A Coven session keeps its own selection while it has no pane here.
+    var saved = settings.selectedSessionKey;
+    return saved.indexOf("coven:") === 0 ? saved : "";
+  }
+
+  /** Scroll to the selected row when the selection moves, not on every render. */
+  var revealedSessionKey = "";
+  function revealSelectedSession(key) {
+    if (key === revealedSessionKey || !sessionListEl.clientHeight) return;
+    revealedSessionKey = key;
+    function mountedRow() {
+      return Array.prototype.find.call(
+        sessionListEl.querySelectorAll(".session-row"),
+        function (row) { return row.dataset.selectionKey === key; }
+      );
+    }
+    var row = mountedRow();
+    if (!row) {
+      var virtualState = sessionListEl.__psycheVirtualState;
+      var rowIndex = virtualState.rowIndexes.get(key);
+      if (rowIndex === undefined) return;
+      sessionListEl.scrollTop = sessionOuterScrollTopForRow(rowIndex, virtualState.rowHeight || 44);
+      renderSessionList();
+      row = mountedRow();
+      if (!row) return;
+    }
+    // scrollIntoView would also scroll the window's own panels. The project's
+    // heading sticks to the top of the list and covers what is under it.
+    var list = sessionListEl.getBoundingClientRect();
+    var rect = row.getBoundingClientRect();
+    var heading = row.closest(".session-project").querySelector(".session-project-head");
+    var above = list.top + heading.getBoundingClientRect().height - rect.top;
+    var below = rect.bottom - list.bottom;
+    if (above > 0) sessionListEl.scrollTop -= above;
+    else if (below > 0) sessionListEl.scrollTop += below;
+  }
+
   /** The project's rows top first, with new sessions added and closed ones dropped. */
   function syncSessionOrder(project, covenRows) {
     var saved = project.sessionOrder || [];
     // Until the workspace is back, a missing session may only be late.
     var restoring = Boolean(state.workspaceRestorePending) || isRestoringWorkspace;
     var order = PsycheSessions.reconcileSessionOrder(saved, {
-      local: state.threads.filter(function (thread) {
+      local: state.threads.concat(state.startingThreads).filter(function (thread) {
         return thread.projectId === project.id;
       }).map(function (thread) {
         var covenId = threadCovenSessionId(thread);
@@ -9993,8 +10058,8 @@
   function nudgeSessionRow(item, step) {
     var key = item.dataset.treeKey;
     var shown = sessionListEl.__psycheVirtualState.logicalKeys;
+    // Past either end is a project's heading, which is not a place to move to.
     var neighbour = shown[shown.indexOf(key) + step];
-    if (!neighbour || neighbour.indexOf("project:") === 0) return false;
     return moveSessionRow(parentSessionTreeItem(item).dataset.projectId, key, neighbour, step > 0);
   }
 
@@ -10090,16 +10155,13 @@
       saveSettings();
     }
 
-    var selectedThread = findThread(state.activeThreadId);
-    var selectedThreadProject = selectedThread && findProject(selectedThread.projectId);
-    var selectedKey = selectedThread && selectedThreadProject
-      ? PsycheSessions.localSidebarSelectionKey(selectedThreadProject, selectedThread)
-      : settings.selectedSessionKey;
+    var selectedKey = selectedSidebarKey();
+    var listedThreads = state.threads.concat(state.startingThreads);
 
     var projectModels = [];
     syncSidebarProjectFilter();
     PsycheSessions.filterProjects(state.projects, settings.projectFilter).forEach(function (project) {
-      var projectThreads = state.threads.filter(function (thread) {
+      var projectThreads = listedThreads.filter(function (thread) {
         return thread.projectId === project.id && !isDormantThread(thread);
       });
       var visibleLocalRows = projectThreads.filter(function (thread) {
@@ -10283,7 +10345,11 @@
             sessionReorder.press(event, { projectId: project.id, key: rowModel.key });
           });
           if (rowModel.source === "coven") wireCovenRow(project, rowModel, row);
-          else wireLocalRow(project, rowModel, rowParts);
+          else if (state.startingThreads.indexOf(rowModel.value) !== -1) {
+            // There is no pane to open, rename or close until it has started.
+            row.dataset.threadId = rowModel.id;
+            row.setAttribute("aria-busy", "true");
+          } else wireLocalRow(project, rowModel, rowParts);
           rowGroup.appendChild(rowParts.wrapper);
         });
         if (rowWindow && rowWindow.afterCount) {
@@ -10352,6 +10418,7 @@
     }
     if (replacementProjectControl) replacementProjectControl.focus();
     virtualState.focusKey = "";
+    revealSelectedSession(selectedKey);
   }
 
   function applyProjectAppearance(project, patch) {
@@ -17700,7 +17767,7 @@
 
   // Sessions are numbered within their project, from the lowest number free.
   function nextSessionName(project) {
-    var taken = state.threads.filter(function (thread) {
+    var taken = state.threads.concat(state.startingThreads || []).filter(function (thread) {
       return project && thread.projectId === project.id;
     }).map(function (thread) { return thread.name; });
     var number = 1;

@@ -830,6 +830,7 @@ describe('macOS Coven session lifecycle boundary', () => {
         setStatus: () => undefined,
         commitPanePlacement: () => undefined,
         state,
+        renderSessionList: () => undefined,
         refreshSidebar: () => undefined,
         refreshTabs: () => undefined,
         mountTerminal: () => undefined,
