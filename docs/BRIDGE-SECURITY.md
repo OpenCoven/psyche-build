@@ -604,6 +604,8 @@ that is not there is the only thing read as "no token yet":
 | Cannot be read | `Could not read the daemon token`, with the errno name; the daemon does not start |
 | Empty, blank or shorter than 32 characters | `Invalid daemon token`; the daemon does not start and the file is left as it is |
 | A symbolic link that points at nothing | `Could not read the daemon token: the token file is a symbolic link that points at nothing`; nothing is written through the link |
+| Not a regular file: a FIFO, a socket, or a link to a device | `Could not read the daemon token: the token file is not a regular file`; the daemon does not start, nothing is read, and it is left as it is. A directory gives the errno message above |
+| Larger than 4,096 bytes | `Invalid daemon token: the token file is larger than a daemon token can be`; at most 4,097 bytes are read, and the file is left as it is |
 | Cannot be created | `Could not create the daemon token`, with the errno name |
 
 To recover from an invalid token file, restore it or delete it. Deleting it
@@ -746,7 +748,7 @@ The rules above are pinned by:
 | `__tests__/bridge/bridgeIdentityFailClosed.test.ts` | the same through the daemon over a real TLS WebSocket with the real device store: start, restart, a device list that goes bad while running, and its recovery |
 | `__tests__/bridge/spawnKeyScope.test.ts`, `__tests__/bridge/mobileControlGateway.test.ts` | spawn keys: two paired devices sending one key each get their own pane, over a real TLS WebSocket; replay for one device across connections; concurrent spawns; the per-device and device-count bounds; revocation |
 | `__tests__/controlSocketHardening.test.ts` | control socket over a real Unix socket: a silent or trickling peer is closed at the deadline and an authenticated one is not; the socket and its directory are owner-only; a socket that cannot be restricted is not served; a shared or linked directory is refused and left unchanged |
-| `__tests__/daemon/loopbackPreAuth.test.ts` | loopback WebSocket over a real listener: any `Origin` is answered 403; the token file is created once, and an unreadable, short or uncreatable one is an error that changes nothing |
+| `__tests__/daemon/loopbackPreAuth.test.ts` | loopback WebSocket over a real listener: any `Origin` is answered 403; the token file is created once, and an unreadable, short, oversized, uncreatable or non-regular one (a FIFO, a socket, a link to a device) is an error that changes nothing |
 | `__tests__/bridge/clientErrors.test.ts` | the length bound applied to kept messages; the reviewed list of places where bridge code reads an error's message |
 | `__tests__/daemon/daemonConnection.test.ts` | auth, project scoping, crash resistance, stream limits |
 | `__tests__/daemon/bridgeConfigIntegrity.test.ts` | config reads, atomic writes, concurrent mutation |
