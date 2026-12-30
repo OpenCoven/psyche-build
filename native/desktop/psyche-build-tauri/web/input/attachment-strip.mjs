@@ -1,6 +1,6 @@
 import { captureTarget, targetMatches, reviewFiles, verifyFiles } from './attachments.mjs';
 import { quotePosixPath } from './terminal-drop.mjs';
-import { planInput } from './providers/codex/index.mjs';
+import { planProviderInput } from './provider-registry.mjs';
 
 function button(label, action) {
   const node = document.createElement('button');
@@ -72,7 +72,7 @@ export function mountAttachments({ header, body, thread, current, pick, inspect,
     if (stale(op) || op.busy) return;
     const rows = op.rows.filter(row => !row.error);
     if (codex) {
-      const plan = planInput({ version: 1, intent: 'reference', source: op.source,
+      const plan = planProviderInput('codex', { version: 1, intent: 'reference', source: op.source,
         capabilities: ['reference'], items: rows.map((row, i) => ({ id: String(i), kind: row.kind })) });
       if (plan.status !== 'planned' || plan.effect !== 'reference') return;
     }
