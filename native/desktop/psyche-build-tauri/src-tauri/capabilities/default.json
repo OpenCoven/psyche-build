@@ -24,6 +24,7 @@
     "allow-native-project-reconcile",
     "allow-native-project-close",
     "allow-pty-write",
+    "allow-terminal-file-stamps",
     "allow-pty-resize",
     "allow-pty-ack",
     "allow-pty-set-visibility",

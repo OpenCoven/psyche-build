@@ -139,6 +139,7 @@ pub fn run() {
                 native_project_reconcile,
                 native_project_close,
                 pty_write,
+                terminal_files::terminal_file_stamps,
                 pty_resize,
                 pty_ack,
                 pty_set_visibility,
