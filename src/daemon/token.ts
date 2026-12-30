@@ -202,9 +202,25 @@ export async function rotateToken(): Promise<string> {
   if (entry && !entry.isFile()) throw new Error(DAEMON_TOKEN_ROTATE_NOT_A_FILE_MESSAGE);
   if (entry) {
     try {
-      // Opened, not read: what it holds does not matter, being able to does.
+      // Read, as a start reads it, so that a file that opens but cannot be
+      // read is refused too. What it holds does not matter, and no more than
+      // the size limit and one byte is read. Only a regular file is read:
+      // anything put there after the check above, such as a named pipe, has
+      // the outcome it had before, and a device is never read.
       const handle = await open(TOKEN_FILE, READ_FLAGS | (constants.O_NOFOLLOW ?? 0));
-      await handle.close();
+      try {
+        if ((await handle.stat()).isFile()) {
+          const buffer = Buffer.alloc(MAX_TOKEN_FILE_BYTES + 1);
+          let filled = 0;
+          while (filled < buffer.length) {
+            const { bytesRead } = await handle.read(buffer, filled, buffer.length - filled, filled);
+            if (bytesRead === 0) break;
+            filled += bytesRead;
+          }
+        }
+      } finally {
+        await handle.close();
+      }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw rotateFailure(error);
     }

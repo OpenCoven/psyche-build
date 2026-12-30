@@ -55,6 +55,8 @@ const PANE = '%918273645546';
 const faults = vi.hoisted(() => ({
   rename: null as null | ((from: string, to: string) => void),
   open: null as null | ((file: string, flags: unknown) => void),
+  /** Runs before each read through a handle that `open` returned, named as `flush` names it. */
+  read: null as null | ((what: string) => void),
   /** Synchronous reads of a file's content, which is how the running daemon reads the token. */
   syncReads: 0,
   /** Runs once, straight after the next synchronous read has its bytes. */
@@ -111,6 +113,11 @@ vi.mock('node:fs/promises', async (importOriginal) => {
         await sync();
         faults.events.push(`flush ${what}`);
       };
+      const read = handle.read.bind(handle) as (...args: unknown[]) => unknown;
+      handle.read = (async (...args: unknown[]) => {
+        faults.read?.(what);
+        return read(...args);
+      }) as typeof handle.read;
       return handle;
     },
   };
@@ -140,6 +147,7 @@ async function leftBehind(): Promise<string[]> {
 beforeEach(async () => {
   faults.rename = null;
   faults.open = null;
+  faults.read = null;
   faults.afterSyncRead = null;
   faults.flush = null;
   faults.events = [];
@@ -224,6 +232,22 @@ describe.skipIf(!posix)('rotating the loopback daemon token', () => {
     expect(failure).toBeInstanceOf(Error);
     expect((failure as Error).message).toBe('Could not rotate the daemon token (EACCES)');
     await chmod(tokenFile, 0o600);
+    expect(await readFile(tokenFile, 'utf8')).toBe(before + '\n');
+    expect(await leftBehind()).toEqual([]);
+  });
+
+  it('leaves a token file that opens but cannot be read as it is', async () => {
+    // Being allowed to open the file is not being able to read it: an I/O
+    // error on the read refuses the rotation, as it refuses a start.
+    const before = await readOrCreateToken();
+    faults.read = (what) => { if (what === 'something else') throw errno('EIO'); };
+
+    const failure = await rotateToken().catch((error: Error) => error);
+
+    faults.read = null;
+    expect(failure).toBeInstanceOf(Error);
+    expect((failure as Error).message).toBe('Could not rotate the daemon token (EIO)');
+    expect((failure as Error).message).not.toContain(home);
     expect(await readFile(tokenFile, 'utf8')).toBe(before + '\n');
     expect(await leftBehind()).toEqual([]);
   });
