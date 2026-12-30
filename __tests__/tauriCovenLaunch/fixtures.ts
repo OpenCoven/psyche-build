@@ -168,6 +168,8 @@ export function compileFunction<T extends (...args: never[]) => unknown>(
       || (() => Promise.resolve(true)),
     saveWorkspaceNow: async () => true,
     saveWorkspaceSoon: () => undefined,
+    renderSessionList: () => undefined,
+    showStatusError: () => undefined,
     closingNativeProjectRoots: new Set<string>(),
     pendingNativeProjectRevocations: new Map<string, unknown>(),
     legacyWorkspaceMigration: { projectsPreserved: false },

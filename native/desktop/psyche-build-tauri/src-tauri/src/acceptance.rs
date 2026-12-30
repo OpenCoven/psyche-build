@@ -43,7 +43,9 @@ pub fn command_allowed(command: &str) -> bool {
     !active()
         || !(command.starts_with("control_")
             || command.starts_with("coven_")
-            || command == "agent_skills")
+            || command == "agent_skills"
+            // An acceptance run has no account to ask a model with.
+            || command == "session_title_generate")
 }
 
 pub fn initialize(identifier: &str) -> Result<bool, String> {

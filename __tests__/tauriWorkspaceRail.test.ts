@@ -663,6 +663,7 @@ describe('Tauri project/worktree/pane rail', () => {
       selectedSessionKey: 'new',
       projectFilter: [],
       shellSuggestions: true,
+      sessionTitles: 'device',
       projectsLocation: '',
       lastProjectsLocation: '',
     });

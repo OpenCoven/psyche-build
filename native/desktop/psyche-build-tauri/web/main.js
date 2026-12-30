@@ -1390,6 +1390,8 @@
     workspaceChangedDuringReplacement: false,
     projects: [],
     threads: [],
+    // Listed in the sidebar while their tmux sessions are created. Never saved.
+    startingThreads: [],
     activeProjectId: null,
     activeThreadId: null,
     /** Files opened from the Files panel. These are the only things the Files
@@ -2434,6 +2436,7 @@
       selectedSessionKey: "",
       projectFilter: [],
       shellSuggestions: true,
+      sessionTitles: "device",
       projectsLocation: "",
       lastProjectsLocation: "",
     };
@@ -2453,6 +2456,7 @@
         // The projects chosen in the title bar; none means all of them.
         projectFilter: PsycheSessions.parseProjectFilter(saved.projectFilter),
         shellSuggestions: saved.shellSuggestions !== false,
+        sessionTitles: ["off", "model"].indexOf(saved.sessionTitles) === -1 ? "device" : saved.sessionTitles,
         // Where folder dialogs start: the choice made in Settings, then the
         // place the last project was saved.
         projectsLocation: savedPath(saved.projectsLocation),
@@ -2551,8 +2555,17 @@
     ensureBrowserModel(project);
     return project.browsersByWorktree;
   }
+  // A session still starting has nothing behind it yet, so its place isn't saved.
+  function persistableSessionOrder(project) {
+    var starting = (state.startingThreads || []).map(function (thread) {
+      return "psyche:" + thread.id;
+    });
+    return (project.sessionOrder || []).filter(function (key) {
+      return starting.indexOf(key) === -1;
+    });
+  }
   function persistableProject(project) {
-    return { id: project.id, name: project.name, root: project.root, collapsed: !!project.collapsed, selectedWorktreePath: project.selectedWorktreePath, worktreePresentation: (project.worktrees || []).map(function (worktree) { return { path: worktree.path, collapsed: !!worktree.collapsed }; }), browsersByWorktree: persistableBrowsers(project) };
+    return { id: project.id, name: project.name, root: project.root, collapsed: !!project.collapsed, selectedWorktreePath: project.selectedWorktreePath, sessionOrder: persistableSessionOrder(project), worktreePresentation: (project.worktrees || []).map(function (worktree) { return { path: worktree.path, collapsed: !!worktree.collapsed }; }), browsersByWorktree: persistableBrowsers(project) };
   }
   function persistableSession(thread) {
     if (!thread || !thread.launch ||
@@ -2564,6 +2577,7 @@
       projectId: thread.projectId,
       worktreePath: thread.worktreePath,
       name: thread.name,
+      nameSource: thread.nameSource,
       kind: thread.kind,
       launchKind: thread.launch.launchKind,
       hidden: thread.hidden === true,
@@ -2835,6 +2849,7 @@
       name: saved.name || String(saved.root).split("/").pop() || saved.root,
       root: saved.root,
       collapsed: saved.collapsed === true,
+      sessionOrder: PsycheSessions.sanitizeSessionOrder(saved.sessionOrder),
       selectedWorktreePath: saved.selectedWorktreePath || saved.root,
       worktrees: Array.isArray(saved.worktreePresentation) ? saved.worktreePresentation : [],
       browsersByWorktree: {},
@@ -3383,6 +3398,7 @@
       if (thread.atPrompt) scheduleShellSuggestion(thread);
       var mark = PsycheSessions.agentMark(session.agent);
       var agent = mark ? mark.id : null;
+      if (nameSessionOnDevice(thread, mark, session.title)) changed = true;
       if ((thread.agent || null) === agent) return;
       thread.agent = agent;
       changed = true;
@@ -3583,6 +3599,8 @@
   function noteShellInput(thread, data) {
     if (!isShellThread(thread) || !thread.term || PsycheTerminalInput.isTerminalReport(data)) return;
     var suggestion = shellSuggestionState(thread);
+    // Ctrl+Z puts an agent aside. Look at once: titles are the shell's now.
+    if (data === "\x1a") scheduleSessionActivity(true);
     // Ctrl+B is tmux's prefix: the keys after it, copy mode's say, go to tmux,
     // not the shell, until the next look at the pane says otherwise.
     if (/[\r\x03\x04\x02]/.test(data)) {
@@ -4302,6 +4320,7 @@
       projectId: projectId,
       worktreePath: worktreePath,
       name: opts.name || "thread " + (state.threads.length + 1),
+      nameSource: opts.nameSource || "auto",
       kind: opts.kind || "shell",
       launch: launch,
       status: "starting",
@@ -4336,16 +4355,39 @@
       finishedAt: null,
       exitCode: null,
     };
+    if (project) project.collapsed = false;
     if (isPersistentThread(thread) && !opts.deferStart) {
+      // Creating the tmux session takes a moment. The row shows it meanwhile.
+      var starting = state.startingThreads || (state.startingThreads = []);
+      starting.push(thread);
+      renderSessionList();
+      var startError = null;
       try {
         await createNativeSessionForThread(thread, { mode: "pre-admission" });
       } catch (error) {
-        setStatus(thread.name + " failed to start: " + String(error), "error");
+        startError = error;
+      }
+      starting.splice(starting.indexOf(thread), 1);
+      if (startError) {
+        renderSessionList();
+        var failure = thread.name + " failed to start: " + String(startError);
+        setStatus(failure, "error");
+        showStatusError(failure);
         return null;
       }
+      // Another pane may have opened or closed meanwhile, so find a place again.
+      placement = preparePanePlacement(id, projectId, worktreePath);
+      if (!placement) {
+        thread.hidden = true;
+        showPanePlacementWarning(
+          thread.name + " is hidden: not enough space for another terminal pane"
+        );
+      }
     }
-    commitPanePlacement(placement);
+    if (placement) commitPanePlacement(placement);
     state.threads.push(thread);
+    // Focusing the pane saves it, but a hidden one cannot be focused.
+    if (thread.hidden) saveWorkspaceSoon();
     if (typeof opts.onCreated === "function") opts.onCreated(thread);
     if (typeof noteStatusActivity === "function") noteStatusActivity();
     mountTerminal(thread);
@@ -4491,7 +4533,7 @@
     });
     thread.covenLaunchAcceptanceInFlight = acceptanceInFlight;
     try {
-      thread.name = options.name || thread.name;
+      if (thread.nameSource !== "manual") thread.name = options.name || thread.name;
       thread.kind = "coven-attach";
       thread.launch.command = state.env.coven_path;
       thread.launch.args = ["attach", options.sessionId];
@@ -4690,6 +4732,7 @@
       ptyGeneration: null,
       ptyLifecycleToken: 0,
     };
+    project.collapsed = false;
     commitPanePlacement(placement);
     state.threads.push(pane);
     if (typeof options.onCreated === "function") options.onCreated(pane);
@@ -5662,6 +5705,7 @@
       stopRequested: false,
       ptyStarted: false,
     };
+    project.collapsed = false;
     commitPanePlacement(placement);
     revealGitPane(thread);
     state.threads.push(thread);
@@ -6551,6 +6595,7 @@
     if (!thread) return;
     requestAnimationFrame(function () {
       if (
+        editingContext ||
         !isLiveThread(thread) ||
         state.activeThreadId !== thread.id ||
         !thread.terminalController ||
@@ -6917,7 +6962,8 @@
         terminalHost.contains(focusedThread.pane)
       ) {
         scheduleTerminalPaneFits();
-        if (!options || options.focusTerminal !== false) {
+        // Taking the keyboard from a name being typed would close its field.
+        if (!editingContext && (!options || options.focusTerminal !== false)) {
           withTerminalFocusReportToken(focusedThread, "\x1b[I", "allow", function () {
             focusedThread.terminalController.focus();
           });
@@ -7761,6 +7807,7 @@
     return createThread({
       project: project,
       name: thread.name + " copy",
+      nameSource: thread.nameSource === "manual" ? "manual" : "auto",
       kind: thread.kind,
       worktreePath: thread.worktreePath,
       launch: launch,
@@ -7984,13 +8031,58 @@
     if (!t) return false;
     var trimmed = String(newName || "").trim();
     if (!trimmed) return false;
-    t.name = trimmed;
+    // A longer name is dropped when the workspace is read back.
+    t.name = trimmed.slice(0, 256);
+    t.nameSource = "manual";
     syncThreadPaneMetadata(t);
     saveWorkspaceSoon();
     if (state.activeThreadId === id) {
       setProjectStatus(findProject(t.projectId), statusLevel(t.status));
     }
     return true;
+  }
+  /** Give a session a name nobody typed. A name that was typed always stays. */
+  function nameSession(thread, name, source) {
+    if (!name || name === thread.name || thread.nameSource === "manual") return false;
+    thread.name = name;
+    thread.nameSource = source;
+    syncThreadPaneMetadata(thread);
+    saveWorkspaceSoon();
+    return true;
+  }
+  /** Name a session by the topic its agent shows, or else by the agent. */
+  function nameSessionOnDevice(thread, agent, title) {
+    if (settings.sessionTitles === "off" || !agent || thread.nameSource !== "auto" ||
+        thread.kind === "coven-recovery") return false;
+    var project = findProject(thread.projectId);
+    var topic = PsycheSessions.programTitle(title, {
+      names: [project && project.name, threadLaneLabel(thread)].concat(
+        [project && project.root, thread.worktreePath].map(function (path) {
+          return String(path || "").split("/").pop();
+        })
+      ),
+    });
+    if (topic) return nameSession(thread, topic, "auto");
+    // A Coven session is already called after the agent Coven runs.
+    var unnamed = /^session \d+$/.test(thread.name) ||
+      thread.kind === "shell" && PsycheSessions.isPlaceholderName(thread.name);
+    return unnamed && nameSession(thread, agent.label, "auto");
+  }
+  /**
+   * Ask a small model to name the task. The prompt is all it is sent, and
+   * only when the user chose this in Settings. Nothing waits for the answer,
+   * and without one the session keeps its name.
+   */
+  async function nameSessionFromPrompt(thread, prompt) {
+    if (settings.sessionTitles !== "model") return;
+    var reply;
+    try {
+      reply = await invoke("session_title_generate", { prompt: prompt });
+    } catch (_) {
+      return;
+    }
+    if (settings.sessionTitles !== "model" || !isLiveThread(thread)) return;
+    if (nameSession(thread, PsycheSessions.modelTitle(reply), "model")) renderSessionList();
   }
   function renameProject(id, newName) {
     var p = findProject(id);
@@ -8039,7 +8131,7 @@
     });
 
     var settled = false;
-    function settle(commit) {
+    function settle(commit, byKeyboard) {
       if (settled) return;
       settled = true;
       var value = input.value;
@@ -8058,11 +8150,11 @@
         else hiddenEl.setAttribute("tabindex", hiddenTabindex);
       }
       if (opts.host && input.parentNode === opts.host) opts.host.removeChild(input);
-      if (typeof opts.done === "function") opts.done();
+      if (typeof opts.done === "function") opts.done(byKeyboard === true);
     }
     input.addEventListener("keydown", function (e) {
-      if (e.key === "Enter") { settle(true); e.preventDefault(); }
-      else if (e.key === "Escape") { settle(false); e.preventDefault(); }
+      if (e.key === "Enter") { settle(true, true); e.preventDefault(); }
+      else if (e.key === "Escape") { settle(false, true); e.preventDefault(); }
       e.stopPropagation();
     });
     input.addEventListener("blur", function () { settle(true); });
@@ -8223,6 +8315,25 @@
     });
   }
   var sidebarView = "sessions";
+  var sessionReorder = PsycheSessions.createSessionReorder({
+    list: sessionListEl,
+    view: window,
+    move: moveSessionRow,
+    rowsOf: function (projectId) {
+      return Array.prototype.filter.call(
+        sessionListEl.querySelectorAll(".session-project"),
+        function (group) { return group.dataset.projectId === projectId; }
+      ).flatMap(function (group) {
+        return Array.prototype.map.call(group.querySelectorAll(".session-row"), function (row) {
+          return {
+            key: row.dataset.treeKey,
+            classList: row.parentNode.classList,
+            getBoundingClientRect: function () { return row.getBoundingClientRect(); },
+          };
+        });
+      });
+    },
+  });
 
   // The file tree renders lazily: switching to it is the only thing that has to
   // ask the filesystem, and the sessions rail should not pay for that.
@@ -9314,6 +9425,9 @@
         return createThread({
           project: current.project,
           name: current.session.title || "Coven " + current.session.id.slice(0, 8),
+          // Coven's title may be one that somebody typed there.
+          nameSource: !current.session.title ||
+            PsycheSessions.isPlaceholderName(current.session.title) ? "auto" : "manual",
           kind: "coven-attach",
           command: state.env.coven_path,
           args: ["attach", current.session.id],
@@ -9446,7 +9560,7 @@
     var wrapper = rowParts.wrapper;
     var thread = rowModel.value;
     row.dataset.threadId = thread.id;
-    row.setAttribute("aria-keyshortcuts", "Delete");
+    row.setAttribute("aria-keyshortcuts", "F2 Alt+ArrowUp Alt+ArrowDown Delete");
     async function activateLocalRow() {
       var liveThread = findFocusableThread(thread.id);
       if (!liveThread) return;
@@ -9471,7 +9585,11 @@
       saveSettings();
       await focusThreadFromSidebar(liveThread);
     }
-    row.addEventListener("click", activateLocalRow);
+    row.addEventListener("click", function (event) {
+      // The second click of a double-click is about the name, not the pane.
+      if (event.detail > 1) return;
+      return withoutSessionReveal(rowModel.selectionKey, activateLocalRow);
+    });
     row.addEventListener("keydown", function (event) {
       if (event.target !== row || document.activeElement !== row) return;
       if (event.key !== "Delete") return;
@@ -9485,16 +9603,11 @@
         host: wrapper,
         hide: row,
         ariaLabel: "Session name",
-        onCommit: function (value) {
-          if (renameThread(rowModel.id, value) &&
-              state.activeThreadId === rowModel.id) {
-            settings.selectedSessionKey =
-              PsycheSessions.localSidebarSelectionKey(project, thread);
-            saveSettings();
-          }
-        },
-        done: function () {
+        onCommit: function (value) { renameThread(rowModel.id, value); },
+        done: function (byKeyboard) {
           renderSessionList();
+          // After a click elsewhere, focus belongs to what was clicked.
+          if (!byKeyboard) return;
           var replacementRows = sessionListEl.querySelectorAll(".session-row");
           for (var i = 0; i < replacementRows.length; i++) {
             if (replacementRows[i].dataset.threadId === thread.id) {
@@ -9654,6 +9767,13 @@
     var index = items.indexOf(item);
     if (index === -1) return;
     sessionTreeFocusKey = item.dataset.treeKey || "";
+
+    if (event.altKey && item.dataset.treeItem === "session" &&
+        (event.key === "ArrowUp" || event.key === "ArrowDown")) {
+      event.preventDefault();
+      nudgeSessionRow(item, event.key === "ArrowUp" ? -1 : 1);
+      return;
+    }
 
     var virtualState = sessionListEl && sessionListEl.__psycheVirtualState;
     if (virtualState && virtualState.virtualized &&
@@ -9918,6 +10038,110 @@
     saveSettings();
   }
 
+  /** The row for the pane in use, or for the one about to be. */
+  function selectedSidebarKey() {
+    var starting = state.startingThreads[state.startingThreads.length - 1];
+    var selected = starting || findThread(state.activeThreadId);
+    if (selected) {
+      return PsycheSessions.localSidebarSelectionKey(findProject(selected.projectId), selected);
+    }
+    // A Coven session keeps its own selection while it has no pane here.
+    var saved = settings.selectedSessionKey;
+    return saved.indexOf("coven:") === 0 ? saved : "";
+  }
+
+  /** Scroll to the selected row when the selection moves, not on every render. */
+  var revealedSessionKey = "";
+  var sessionRevealHolds = 0;
+  function revealSelectedSession(key) {
+    if (sessionRevealHolds || key === revealedSessionKey || !sessionListEl.clientHeight) return;
+    revealedSessionKey = key;
+    function mountedRow() {
+      return Array.prototype.find.call(
+        sessionListEl.querySelectorAll(".session-row"),
+        function (row) { return row.dataset.selectionKey === key; }
+      );
+    }
+    var row = mountedRow();
+    if (!row) {
+      var virtualState = sessionListEl.__psycheVirtualState;
+      var rowIndex = virtualState.rowIndexes.get(key);
+      if (rowIndex === undefined) return;
+      sessionListEl.scrollTop = sessionOuterScrollTopForRow(rowIndex, virtualState.rowHeight || 44);
+      renderSessionList();
+      row = mountedRow();
+      if (!row) return;
+    }
+    // scrollIntoView would also scroll the window's own panels. The project's
+    // heading sticks to the top of the list and covers what is under it.
+    var list = sessionListEl.getBoundingClientRect();
+    var rect = row.getBoundingClientRect();
+    var heading = row.closest(".session-project").querySelector(".session-project-head");
+    var above = list.top + heading.getBoundingClientRect().height - rect.top;
+    var below = rect.bottom - list.bottom;
+    if (above > 0) sessionListEl.scrollTop -= above;
+    else if (below > 0) sessionListEl.scrollTop += below;
+  }
+
+  /**
+   * Open the row that was clicked without scrolling the list: that would put
+   * another row under the second click of a double-click. On the way there, a
+   * project first brings back the session it last had in front.
+   */
+  async function withoutSessionReveal(key, open) {
+    sessionRevealHolds += 1;
+    try {
+      return await open();
+    } finally {
+      sessionRevealHolds -= 1;
+      if (selectedSidebarKey() === key) revealedSessionKey = key;
+    }
+  }
+
+  /** The project's rows top first, with new sessions added and closed ones dropped. */
+  function syncSessionOrder(project, covenRows) {
+    var saved = project.sessionOrder || [];
+    // Until the workspace is back, a missing session may only be late.
+    var restoring = Boolean(state.workspaceRestorePending) || isRestoringWorkspace;
+    var order = PsycheSessions.reconcileSessionOrder(saved, {
+      local: state.threads.concat(state.startingThreads).filter(function (thread) {
+        return thread.projectId === project.id;
+      }).map(function (thread) {
+        var covenId = threadCovenSessionId(thread);
+        return { key: "psyche:" + thread.id, covenKey: covenId ? "coven:" + covenId : null };
+      }),
+      coven: covenRows.map(function (session) { return "coven:" + session.id; }),
+      keepMissingLocal: restoring,
+      keepMissingCoven: restoring || covenDiscovery.phase !== "ready",
+    });
+    if (order !== saved) {
+      project.sessionOrder = order;
+      if (!restoring) saveWorkspaceSoon();
+    }
+    return order;
+  }
+
+  function moveSessionRow(projectId, key, targetKey, after) {
+    var project = findProject(projectId);
+    if (!project) return false;
+    var saved = project.sessionOrder || [];
+    var order = PsycheSessions.moveSessionKey(saved, key, targetKey, after);
+    if (order === saved) return false;
+    project.sessionOrder = order;
+    saveWorkspaceSoon();
+    renderSessionList();
+    return true;
+  }
+
+  /** Swap a row with the one shown above (-1) or below (1) it in its project. */
+  function nudgeSessionRow(item, step) {
+    var key = item.dataset.treeKey;
+    var shown = sessionListEl.__psycheVirtualState.logicalKeys;
+    // Past either end is a project's heading, which is not a place to move to.
+    var neighbour = shown[shown.indexOf(key) + step];
+    return moveSessionRow(parentSessionTreeItem(item).dataset.projectId, key, neighbour, step > 0);
+  }
+
   function renderSessionList(options) {
     if (!sessionListEl) return;
     if (editingContext && editingContext.surface === "sidebar") return;
@@ -10010,16 +10234,13 @@
       saveSettings();
     }
 
-    var selectedThread = findThread(state.activeThreadId);
-    var selectedThreadProject = selectedThread && findProject(selectedThread.projectId);
-    var selectedKey = selectedThread && selectedThreadProject
-      ? PsycheSessions.localSidebarSelectionKey(selectedThreadProject, selectedThread)
-      : settings.selectedSessionKey;
+    var selectedKey = selectedSidebarKey();
+    var listedThreads = state.threads.concat(state.startingThreads);
 
     var projectModels = [];
     syncSidebarProjectFilter();
     PsycheSessions.filterProjects(state.projects, settings.projectFilter).forEach(function (project) {
-      var projectThreads = state.threads.filter(function (thread) {
+      var projectThreads = listedThreads.filter(function (thread) {
         return thread.projectId === project.id && !isDormantThread(thread);
       });
       var visibleLocalRows = projectThreads.filter(function (thread) {
@@ -10041,7 +10262,7 @@
         covenSessions: remoteRows,
         query: currentSearchQuery,
         filter: sessionTypeFilter,
-        selectedKey: selectedKey,
+        order: syncSessionOrder(project, remoteRows),
         now: now,
       });
       matched += projectModel.visibleCount;
@@ -10186,7 +10407,7 @@
             rowWindow.beforeCount * sessionRowHeight
           ));
         }
-        projectModel.rows.forEach(function (rowModel) {
+        projectModel.rows.forEach(function (rowModel, position) {
           if (sessionVisibleKeys && !sessionVisibleKeys.has(rowModel.key)) return;
           var presentation = PsycheSessions.sessionRowOptions(rowModel, {
             selectedKey, query: currentSearchQuery, onCanvasIds,
@@ -10196,8 +10417,18 @@
           });
           var row = rowParts.row;
           row.dataset.virtualKey = rowModel.key;
+          row.setAttribute("aria-posinset", String(position + 1));
+          row.setAttribute("aria-setsize", String(projectModel.rows.length));
+          row.addEventListener("pointerdown", function (event) {
+            if (event.target.closest("button")) return;
+            sessionReorder.press(event, { projectId: project.id, key: rowModel.key });
+          });
           if (rowModel.source === "coven") wireCovenRow(project, rowModel, row);
-          else wireLocalRow(project, rowModel, rowParts);
+          else if (state.startingThreads.indexOf(rowModel.value) !== -1) {
+            // There is no pane to open, rename or close until it has started.
+            row.dataset.threadId = rowModel.id;
+            row.setAttribute("aria-busy", "true");
+          } else wireLocalRow(project, rowModel, rowParts);
           rowGroup.appendChild(rowParts.wrapper);
         });
         if (rowWindow && rowWindow.afterCount) {
@@ -10230,6 +10461,7 @@
     }
 
     settleSessionTreeMotion(priorTreeMotion);
+    sessionReorder.paint();
 
     var renderedItems = Array.prototype.slice.call(
       sessionListEl.querySelectorAll("[data-tree-item]")
@@ -10265,6 +10497,7 @@
     }
     if (replacementProjectControl) replacementProjectControl.focus();
     virtualState.focusKey = "";
+    revealSelectedSession(selectedKey);
   }
 
   function applyProjectAppearance(project, patch) {
@@ -12558,11 +12791,6 @@
 
   function buildSessionSearchEntries(query) {
     var now = Date.now();
-    var selectedThread = findThread(state.activeThreadId);
-    var selectedProject = selectedThread && findProject(selectedThread.projectId);
-    var selectedKey = selectedThread && selectedProject
-      ? PsycheSessions.localSidebarSelectionKey(selectedProject, selectedThread)
-      : settings.selectedSessionKey;
     var assignments = covenSessionAssignments();
     var projectModels = state.projects.map(function (project) {
       var projectModel = PsycheSessions.buildSidebarProjectModel({
@@ -12574,7 +12802,7 @@
         covenSessions: covenSessionsForProject(project, assignments),
         query: query,
         filter: sessionTypeFilter,
-        selectedKey: selectedKey,
+        order: project.sessionOrder,
         now: now,
       });
       return projectModel.visibleCount === 0 ? null : projectModel;
@@ -15616,7 +15844,8 @@
     ["New browser tab", "Web pane +"],
     ["Open or focus Git", "⌘G"],
     ["Close the focused file or project", "⌘W"],
-    ["Rename a session", "double-click"],
+    ["Rename a session", "double-click · F2"],
+    ["Move a session in the list", "drag · ⌥↑ ⌥↓"],
     ["Cycle file tabs", "⌘[ · ⌘]"],
     ["Save the focused file", "⌘S"],
     ["Return from the Files pane", "esc"],
@@ -15639,14 +15868,23 @@
     helpModalController.setOpen(open);
   }
   var shellSuggestionsEl = document.getElementById("shell-suggestions");
+  var sessionTitlesEl = document.getElementById("session-titles");
   var helpModalController = window.PsycheSupport.createHelpModalController({
     dialog: helpOverlayEl, trigger: document.getElementById("help-toggle"), action: document.getElementById("support-bundle-open"),
     close: document.getElementById("help-close"), getActiveElement: function () { return document.activeElement; },
-    controls: [projectsLocationChooseEl, projectsLocationClearEl, shellSuggestionsEl,
+    controls: [projectsLocationChooseEl, projectsLocationClearEl, sessionTitlesEl, shellSuggestionsEl,
       document.getElementById("update-checks")],
     onVisibilityChange: scheduleBrowserBounds,
   });
 
+  if (sessionTitlesEl) {
+    sessionTitlesEl.value = settings.sessionTitles;
+    sessionTitlesEl.addEventListener("change", function () {
+      settings.sessionTitles = sessionTitlesEl.value;
+      saveSettings();
+      if (settings.sessionTitles !== "off") scheduleSessionActivity(true);
+    });
+  }
   if (shellSuggestionsEl) {
     shellSuggestionsEl.checked = settings.shellSuggestions !== false;
     shellSuggestionsEl.addEventListener("change", function () {
@@ -16816,6 +17054,9 @@
       assignSelectedWorktreePath(target, incoming.selectedWorktreePath);
       target.name = incoming.name;
     }
+    target.sessionOrder = Array.from(new Set(
+      (target.sessionOrder || []).concat(incoming.sessionOrder || [])
+    ));
     return target;
   }
 
@@ -16894,6 +17135,7 @@
       projectId: project.id,
       worktreePath: descriptor.worktreePath,
       name: descriptor.name || descriptor.launchKind,
+      nameSource: PsycheSessions.savedNameSource(descriptor),
       kind: descriptor.kind || descriptor.launchKind,
       launch: launch,
       hidden: descriptor.hidden === true,
@@ -17527,6 +17769,7 @@
         setStatus(covenLaunchFailureStatus(entry, launchResult), "error");
         return null;
       }
+      nameSessionFromPrompt(reservation, userPrompt);
       return await acceptCovenLaunchReservation(reservation, {
         name: entry.label,
         sessionId: launchResult.sessionId,
@@ -17617,7 +17860,7 @@
 
   // Sessions are numbered within their project, from the lowest number free.
   function nextSessionName(project) {
-    var taken = state.threads.filter(function (thread) {
+    var taken = state.threads.concat(state.startingThreads || []).filter(function (thread) {
       return project && thread.projectId === project.id;
     }).map(function (thread) { return thread.name; });
     var number = 1;

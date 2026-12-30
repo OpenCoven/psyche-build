@@ -36,7 +36,7 @@ describe('Tauri Coven session project rail', () => {
     renderer.render();
 
     expect(renderer.sessionListEl.querySelectorAll('.session-row').map((row) => row.dataset.threadId))
-      .toEqual(['starting', 'live', 'crashed']);
+      .toEqual(['crashed', 'starting', 'live']);
     expect(renderer.sessionListEl.textContent).not.toContain('Finished');
   });
 
@@ -353,11 +353,11 @@ describe('Tauri Coven session project rail', () => {
 
     renderer.render();
     expect(renderer.sessionListEl.querySelectorAll('.session-row').map((row) =>
-      row.dataset.sessionId ?? row.dataset.threadId)).toEqual(['daemon', 'local']);
+      row.dataset.sessionId ?? row.dataset.threadId)).toEqual(['local', 'daemon']);
 
     renderer.composerInputEl.value = '? review';
     renderer.render();
     expect(renderer.sessionListEl.querySelectorAll('.session-row').map((row) =>
-      row.dataset.sessionId ?? row.dataset.threadId)).toEqual(['daemon', 'local']);
+      row.dataset.sessionId ?? row.dataset.threadId)).toEqual(['local', 'daemon']);
   });
 });

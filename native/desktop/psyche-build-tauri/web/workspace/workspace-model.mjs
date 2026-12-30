@@ -9,6 +9,7 @@ const ALLOWED_KINDS = new Set([
   'coven-attach',
   'coven-recovery',
 ]);
+const NAME_SOURCES = new Set(['manual', 'auto', 'model']);
 const COLUMN = 'column';
 const ROW = 'row';
 
@@ -216,6 +217,8 @@ export function sanitizeSessionDescriptor(saved) {
     launchKind
   );
   if (name) descriptor.name = name;
+  // Who chose the name. Absent from older files, and then a typed name is assumed.
+  if (NAME_SOURCES.has(saved.nameSource)) descriptor.nameSource = saved.nameSource;
 
   if (launchKind === 'coven-attach') {
     const covenSessionId = safeCovenAttachmentId(saved.covenSessionId);

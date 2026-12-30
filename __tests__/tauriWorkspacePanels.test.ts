@@ -439,18 +439,19 @@ describe('Tauri workspace panels', () => {
       );
     });
 
-    it('files a tool pane as a tool, not an agent', () => {
-      const sidebarModel = readFileSync(
-        join(repoRoot, 'native/desktop/psyche-build-tauri/web/sessions/sidebar-model.mjs'),
-        'utf8'
+    it('files a tool pane as a tool, not an agent', async () => {
+      const { buildSidebarProjectModel } = await import(
+        '../native/desktop/psyche-build-tauri/web/sessions/sidebar-model.mjs'
       );
-      expect(sidebarModel).toMatch(/const TOOL_KINDS = \['git', 'web'\];/);
-      expect(sidebarModel).toMatch(
-        /row\.type === 'agents' && isToolRow\(row\)/,
-      );
-      expect(sidebarModel).toMatch(
-        /row\.type === 'agents' && !isToolRow\(row\)/,
-      );
+      const listed = (filter: string) => buildSidebarProjectModel({
+        project: { id: 'p', root: '/repo' },
+        localSessions: ['git', 'web', 'codex'].map((kind) => ({
+          id: kind, kind, status: 'running', worktreePath: '/repo',
+        })),
+        filter,
+      }).rows.map((row) => row.kind);
+      expect(listed('all').sort()).toEqual(['codex', 'git', 'web']);
+      expect(listed('agents')).toEqual(['codex']);
     });
   });
 

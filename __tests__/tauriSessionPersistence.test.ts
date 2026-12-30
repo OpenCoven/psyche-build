@@ -16,6 +16,9 @@ const mainSource = readFileSync(join(webRoot, 'main.js'), 'utf8');
 const workspaceModel = await import(
   pathToFileURL(join(workspaceRoot, 'workspace-model.mjs')).href
 );
+const { savedNameSource } = await import(
+  pathToFileURL(join(webRoot, 'sessions/session-titles.mjs')).href
+);
 const workspaceEntry = await import(
   pathToFileURL(join(workspaceRoot, 'workspace-entry.js')).href
 );
@@ -47,6 +50,53 @@ function compileFunction<T extends (...args: never[]) => unknown>(
   const values = Object.values(dependencies);
   return Function(...names, `"use strict"; return (${source});`)(...values) as T;
 }
+
+describe('a saved session order', () => {
+  type Saved = Record<string, unknown> & { sessionOrder?: unknown };
+  async function roundTrip(project: Saved, startingThreads: Array<{ id: string }> = []) {
+    const PsycheSessions = await import(
+      pathToFileURL(join(webRoot, 'sessions/session-entry.js')).href
+    );
+    const persistableSessionOrder = compileFunction(
+      functionSource('persistableSessionOrder'), { state: { startingThreads } },
+    );
+    const persist = compileFunction<(value: Saved) => Saved>(
+      functionSource('persistableProject'),
+      { persistableSessionOrder, persistableBrowsers: () => ({}) },
+    );
+    const restore = compileFunction<(value: Saved) => Saved>(
+      functionSource('sanitizeSavedProject'), { PsycheSessions },
+    );
+    // The page and the native store pass the workspace on as JSON, and the
+    // model checks it on the way in.
+    const workspace = workspaceModel.sanitizeWorkspaceV3(JSON.parse(JSON.stringify({
+      version: 3, projects: [persist(project)], sessions: [],
+    })));
+    return restore(workspace.projects[0]).sessionOrder;
+  }
+
+  test('comes back after a restart, without a session that was still starting', async () => {
+    const project = {
+      id: 'p', root: '/repo', name: 'Repo',
+      sessionOrder: ['psyche:new', 'psyche:b', 'coven:run', 'psyche:a'],
+    };
+    expect(await roundTrip(project, [{ id: 'new' }])).toEqual(['psyche:b', 'coven:run', 'psyche:a']);
+  });
+
+  test('is kept from both when two saved projects turn out to be one', () => {
+    const merge = compileFunction<(target: Saved, incoming: Saved, prefer: boolean) => Saved>(
+      functionSource('mergeRestoredProject'), {},
+    );
+    const merged = merge(
+      { sessionOrder: ['psyche:a', 'psyche:b'] }, { sessionOrder: ['psyche:b', 'psyche:c'] }, false,
+    );
+    expect(merged.sessionOrder).toEqual(['psyche:a', 'psyche:b', 'psyche:c']);
+  });
+
+  test('is empty for a workspace saved before sessions could be reordered', async () => {
+    expect(await roundTrip({ id: 'p', root: '/repo', name: 'Repo' })).toEqual([]);
+  });
+});
 
 function createWorkspaceSaveRuntime(options: {
   invoke: (command: string, args: Record<string, any>) => Promise<unknown>;
@@ -445,6 +495,7 @@ describe('Tauri workspace persistence model', () => {
       saved: Record<string, unknown>,
       project: { id: string; root: string },
     ) => Record<string, any>>(functionSource('restoredSessionThread'), {
+      PsycheSessions: { savedNameSource },
       restoredSessionLaunch: compileFunction(functionSource('restoredSessionLaunch')),
       createThreadPtyIoQueue: () => ({ closed: false }),
       loadingPaneMetrics: (launch: Record<string, unknown>) => ({
@@ -471,6 +522,7 @@ describe('Tauri workspace persistence model', () => {
       projectId: 'project-a',
       worktreePath: '/repo',
       name: 'Coven CLI',
+      nameSource: 'manual',
       kind: 'coven-code',
       launchKind: 'coven-code',
       hidden: false,
@@ -483,6 +535,7 @@ describe('Tauri workspace persistence model', () => {
       saved: Record<string, unknown>,
       project: { id: string; root: string },
     ) => Record<string, any>>(functionSource('restoredSessionThread'), {
+      PsycheSessions: { savedNameSource },
       restoredSessionLaunch: compileFunction(functionSource('restoredSessionLaunch')),
       createThreadPtyIoQueue: () => ({ closed: false }),
       loadingPaneMetrics: (launch: Record<string, unknown>) => ({
@@ -524,6 +577,7 @@ describe('Tauri workspace persistence model', () => {
       projectId: 'project-a',
       worktreePath: '/repo',
       name: 'Remote pair',
+      nameSource: 'manual',
       kind: 'coven-attach',
       launchKind: 'coven-attach',
       hidden: false,
@@ -569,6 +623,7 @@ describe('Tauri workspace persistence model', () => {
       saved: Record<string, unknown>,
       project: { id: string; root: string },
     ) => Record<string, any>>(functionSource('restoredSessionThread'), {
+      PsycheSessions: { savedNameSource },
       restoredSessionLaunch: compileFunction(functionSource('restoredSessionLaunch'), {}),
       createThreadPtyIoQueue: () => ({ closed: false }),
       loadingPaneMetrics: () => {

@@ -3,7 +3,10 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import { withFilesScopeSelectionHelper } from './tauriMainHarness';
-import * as PsycheSessions from '../native/desktop/psyche-build-tauri/web/sessions/session-model.mjs';
+import * as sessionModule from '../native/desktop/psyche-build-tauri/web/sessions/session-model.mjs';
+import { isPlaceholderName } from '../native/desktop/psyche-build-tauri/web/sessions/session-titles.mjs';
+
+const PsycheSessions = { ...sessionModule, isPlaceholderName };
 
 const webRoot = join(process.cwd(), 'native/desktop/psyche-build-tauri');
 const mainJs = readFileSync(join(webRoot, 'web/main.js'), 'utf8');
@@ -830,6 +833,7 @@ describe('macOS Coven session lifecycle boundary', () => {
         setStatus: () => undefined,
         commitPanePlacement: () => undefined,
         state,
+        renderSessionList: () => undefined,
         refreshSidebar: () => undefined,
         refreshTabs: () => undefined,
         mountTerminal: () => undefined,

@@ -215,6 +215,7 @@ describe('Tauri browser control provider contract', () => {
     for (const [file, command, guard] of [
       ['browser_document.rs', 'browser_adopt_document', 'crate::ensure_trusted_browser_caller'],
       ['session_activity.rs', 'native_session_activity', 'crate::native_sessions::ensure_trusted_caller'],
+      ['session_title.rs', 'session_title_generate', 'crate::native_sessions::ensure_trusted_caller'],
       ['project_sources.rs', 'native_project_init', 'ensure_trusted_project_caller'],
       ['project_sources.rs', 'native_project_location', 'ensure_trusted_project_caller'],
       ['project_sources.rs', 'native_project_clone', 'ensure_trusted_project_caller'],

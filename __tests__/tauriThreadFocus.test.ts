@@ -128,6 +128,7 @@ function focusDependencies(
     renderGitSurface: vi.fn(),
     refreshSidebar: vi.fn(),
     requestAnimationFrame,
+    editingContext: null,
     isLiveThread: (thread: unknown) => state.threads.includes(thread),
     terminalHost: { hidden: false, contains: () => true },
     scheduleTerminalPaneFits: vi.fn(),

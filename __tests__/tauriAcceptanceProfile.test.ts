@@ -87,6 +87,7 @@ describe('explicit native acceptance profile', () => {
     expect(app).toContain('acceptance::command_allowed(invoke.message.command())');
     expect(profile).toContain('command.starts_with("control_")');
     expect(profile).toContain('command.starts_with("coven_")');
+    expect(profile).toContain('command == "session_title_generate"');
     expect(profile).toContain('std::env::remove_var(key)');
     expect(main).toContain('!state.env.acceptance_profile && activeTab');
   });
