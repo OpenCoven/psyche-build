@@ -16,6 +16,7 @@ function workspace(options: { projects?: Project[]; threads?: LocalThread[] } = 
     activeThreadId: options.threads ? null : 'old',
   });
   const native = createDeferred<unknown>();
+  const showStatusError = vi.fn();
   const project = renderer.state.projects[0];
   let ids = 0;
   const createThread = compileFunction<(options: object) => Promise<LocalThread | null>>(
@@ -29,6 +30,7 @@ function workspace(options: { projects?: Project[]; threads?: LocalThread[] } = 
       commitPanePlacement: () => undefined,
       createNativeSessionForThread: () => native.promise,
       setStatus: renderer.setStatus,
+      showStatusError,
       renderSessionList: () => renderer.render(),
       refreshSidebar: () => renderer.render(),
       refreshTabs: () => undefined,
@@ -40,7 +42,7 @@ function workspace(options: { projects?: Project[]; threads?: LocalThread[] } = 
   );
   const rows = () => renderer.sessionListEl.querySelectorAll('.session-row');
   return {
-    renderer, project, native, rows,
+    renderer, project, native, rows, showStatusError,
     create: () => createThread({ project, name: 'session 2', launchKind: 'shell', command: 'zsh' }),
     keys: () => rows().map((row) => row.dataset.treeKey),
     selected: () => rows()
@@ -71,16 +73,14 @@ describe('a new session in the rail', () => {
   });
 
   it('is removed again, and the pane in use selected, when it cannot be created', async () => {
-    const { renderer, native, create, keys, selected } = workspace();
+    const { renderer, native, create, keys, selected, showStatusError } = workspace();
     renderer.render();
     const creating = create();
     native.reject(new Error('tmux is missing'));
     await expect(creating).resolves.toBeNull();
     expect(keys()).toEqual(['psyche:old']);
     expect(selected()).toEqual(['psyche:old']);
-    expect(renderer.setStatus).toHaveBeenLastCalledWith(
-      expect.stringContaining('tmux is missing'), 'error',
-    );
+    expect(showStatusError).toHaveBeenCalledWith(expect.stringContaining('tmux is missing'));
   });
 
   it('opens a folded project', () => {

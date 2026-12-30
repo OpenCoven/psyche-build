@@ -224,7 +224,7 @@ describe('Tauri Coven session project rail', () => {
     expect(localRow.querySelector('.session-close')).toBe(close);
     expect(localRow.getAttribute('role')).toBe('treeitem');
     expect(localRow.getAttribute('aria-selected')).toBe('true');
-    expect(localRow.getAttribute('aria-keyshortcuts')).toBe('Delete');
+    expect(localRow.getAttribute('aria-keyshortcuts')).toBe('F2 Alt+ArrowUp Alt+ArrowDown Delete');
     expect(localRow.classList.contains('active')).toBe(true);
     expect(localRow.getAttribute('aria-current')).toBe('true');
     expect(close?.getAttribute('tabindex')).toBe('-1');

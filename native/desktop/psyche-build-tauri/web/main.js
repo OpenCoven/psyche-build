@@ -4363,14 +4363,18 @@
       starting.splice(starting.indexOf(thread), 1);
       if (startError) {
         renderSessionList();
-        setStatus(thread.name + " failed to start: " + String(startError), "error");
+        var failure = thread.name + " failed to start: " + String(startError);
+        setStatus(failure, "error");
+        showStatusError(failure);
         return null;
       }
       // Another pane may have opened or closed meanwhile, so find a place again.
       placement = preparePanePlacement(id, projectId, worktreePath);
       if (!placement) {
         thread.hidden = true;
-        setStatus(thread.name + " is hidden: not enough space for another terminal pane", "warn");
+        showPanePlacementWarning(
+          thread.name + " is hidden: not enough space for another terminal pane"
+        );
       }
     }
     if (placement) commitPanePlacement(placement);
@@ -6582,6 +6586,7 @@
     if (!thread) return;
     requestAnimationFrame(function () {
       if (
+        editingContext ||
         !isLiveThread(thread) ||
         state.activeThreadId !== thread.id ||
         !thread.terminalController ||
@@ -6948,7 +6953,8 @@
         terminalHost.contains(focusedThread.pane)
       ) {
         scheduleTerminalPaneFits();
-        if (!options || options.focusTerminal !== false) {
+        // Taking the keyboard from a name being typed would close its field.
+        if (!editingContext && (!options || options.focusTerminal !== false)) {
           withTerminalFocusReportToken(focusedThread, "\x1b[I", "allow", function () {
             focusedThread.terminalController.focus();
           });
@@ -8015,7 +8021,8 @@
     if (!t) return false;
     var trimmed = String(newName || "").trim();
     if (!trimmed) return false;
-    t.name = trimmed;
+    // A longer name is dropped when the workspace is read back.
+    t.name = trimmed.slice(0, 256);
     syncThreadPaneMetadata(t);
     saveWorkspaceSoon();
     if (state.activeThreadId === id) {
@@ -8070,7 +8077,7 @@
     });
 
     var settled = false;
-    function settle(commit) {
+    function settle(commit, byKeyboard) {
       if (settled) return;
       settled = true;
       var value = input.value;
@@ -8089,11 +8096,11 @@
         else hiddenEl.setAttribute("tabindex", hiddenTabindex);
       }
       if (opts.host && input.parentNode === opts.host) opts.host.removeChild(input);
-      if (typeof opts.done === "function") opts.done();
+      if (typeof opts.done === "function") opts.done(byKeyboard === true);
     }
     input.addEventListener("keydown", function (e) {
-      if (e.key === "Enter") { settle(true); e.preventDefault(); }
-      else if (e.key === "Escape") { settle(false); e.preventDefault(); }
+      if (e.key === "Enter") { settle(true, true); e.preventDefault(); }
+      else if (e.key === "Escape") { settle(false, true); e.preventDefault(); }
       e.stopPropagation();
     });
     input.addEventListener("blur", function () { settle(true); });
@@ -9496,7 +9503,7 @@
     var wrapper = rowParts.wrapper;
     var thread = rowModel.value;
     row.dataset.threadId = thread.id;
-    row.setAttribute("aria-keyshortcuts", "Delete");
+    row.setAttribute("aria-keyshortcuts", "F2 Alt+ArrowUp Alt+ArrowDown Delete");
     async function activateLocalRow() {
       var liveThread = findFocusableThread(thread.id);
       if (!liveThread) return;
@@ -9521,7 +9528,13 @@
       saveSettings();
       await focusThreadFromSidebar(liveThread);
     }
-    row.addEventListener("click", activateLocalRow);
+    row.addEventListener("click", function (event) {
+      // The second click of a double-click is about the name, not the pane.
+      if (event.detail > 1) return;
+      // Scrolling now would put another row under a second click.
+      revealedSessionKey = rowModel.selectionKey;
+      return activateLocalRow();
+    });
     row.addEventListener("keydown", function (event) {
       if (event.target !== row || document.activeElement !== row) return;
       if (event.key !== "Delete") return;
@@ -9535,16 +9548,11 @@
         host: wrapper,
         hide: row,
         ariaLabel: "Session name",
-        onCommit: function (value) {
-          if (renameThread(rowModel.id, value) &&
-              state.activeThreadId === rowModel.id) {
-            settings.selectedSessionKey =
-              PsycheSessions.localSidebarSelectionKey(project, thread);
-            saveSettings();
-          }
-        },
-        done: function () {
+        onCommit: function (value) { renameThread(rowModel.id, value); },
+        done: function (byKeyboard) {
           renderSessionList();
+          // After a click elsewhere, focus belongs to what was clicked.
+          if (!byKeyboard) return;
           var replacementRows = sessionListEl.querySelectorAll(".session-row");
           for (var i = 0; i < replacementRows.length; i++) {
             if (replacementRows[i].dataset.threadId === thread.id) {
@@ -16966,6 +16974,9 @@
       assignSelectedWorktreePath(target, incoming.selectedWorktreePath);
       target.name = incoming.name;
     }
+    target.sessionOrder = Array.from(new Set(
+      (target.sessionOrder || []).concat(incoming.sessionOrder || [])
+    ));
     return target;
   }
 

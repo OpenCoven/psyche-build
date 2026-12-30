@@ -80,6 +80,16 @@ describe('a saved session order', () => {
     expect(await roundTrip(project, [{ id: 'new' }])).toEqual(['psyche:b', 'coven:run', 'psyche:a']);
   });
 
+  test('is kept from both when two saved projects turn out to be one', () => {
+    const merge = compileFunction<(target: Saved, incoming: Saved, prefer: boolean) => Saved>(
+      functionSource('mergeRestoredProject'), {},
+    );
+    const merged = merge(
+      { sessionOrder: ['psyche:a', 'psyche:b'] }, { sessionOrder: ['psyche:b', 'psyche:c'] }, false,
+    );
+    expect(merged.sessionOrder).toEqual(['psyche:a', 'psyche:b', 'psyche:c']);
+  });
+
   test('is empty for a workspace saved before sessions could be reordered', async () => {
     expect(await roundTrip({ id: 'p', root: '/repo', name: 'Repo' })).toEqual([]);
   });

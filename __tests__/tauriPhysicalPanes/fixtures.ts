@@ -66,6 +66,8 @@ export function compileFunction<T extends (...args: never[]) => unknown>(
     }),
     saveWorkspaceSoon: () => undefined,
     renderSessionList: () => undefined,
+    showStatusError: () => undefined,
+    editingContext: null,
     saveWorkspaceNow: async () => true,
     scheduleBrowserBounds: () => undefined,
     mountedSplitBranches: new Map(),
@@ -316,6 +318,7 @@ export function createPaneFocusHarness(
   activeThreadId: string,
   activeElement: unknown = null,
   layout: PaneFocusLayout | null = null,
+  editingContext: { surface: string } | null = null,
 ) {
   threads.forEach((thread) => {
     if (thread.terminalController) return;
@@ -379,6 +382,7 @@ export function createPaneFocusHarness(
   const restoreRenderedTerminalFocus = compileFunction<(
     thread: PaneFocusThread | null,
   ) => void>(functionSource('restoreRenderedTerminalFocus'), {
+    editingContext,
     requestAnimationFrame,
     isLiveThread,
     state,
@@ -409,6 +413,7 @@ export function createPaneFocusHarness(
     id: string,
     options?: { preserveFullscreenLeafId?: string; refreshStatus?: boolean },
   ) => Promise<boolean>>(functionSource('focusThread'), {
+    editingContext,
     findThread: (id: string) => state.threads.find((thread) => thread.id === id) || null,
     browserPaneIsClosing,
     showTerminalView: async () => true,

@@ -576,7 +576,7 @@ describe('Tauri physical terminal panes', () => {
     const state = {
       threads: [] as Array<{ id: string; hidden?: boolean }>, startingThreads: [] as unknown[],
     };
-    const setStatus = vi.fn();
+    const showPanePlacementWarning = vi.fn();
     const paneLayouts = new Map<string, { root: unknown }>();
     const native = [deferred<void>(), deferred<void>()];
     let ids = 0;
@@ -605,7 +605,8 @@ describe('Tauri physical terminal panes', () => {
         },
         createNativeSessionForThread: (thread: { id: string }) =>
           native[Number(thread.id.slice(-1)) - 1].promise,
-        setStatus,
+        setStatus: () => undefined,
+        showPanePlacementWarning,
         refreshSidebar: () => undefined,
         refreshTabs: () => undefined,
         mountTerminal: () => undefined,
@@ -621,7 +622,7 @@ describe('Tauri physical terminal panes', () => {
     const { root } = paneLayouts.get('layout')!;
     const placed = PsychePanes.leafIds(root)
       .map((id: string) => PsychePanes.findLeafById(root, id).threadId);
-    return { placed: placed.sort(), state, setStatus };
+    return { placed: placed.sort(), state, showPanePlacementWarning };
   }
 
   it('keeps both panes on the canvas when two sessions are created at once', async () => {
@@ -630,11 +631,11 @@ describe('Tauri physical terminal panes', () => {
   });
 
   it('hides a session whose place was taken while it started', async () => {
-    const { placed, state, setStatus } = await createTwoAtOnce(1);
+    const { placed, state, showPanePlacementWarning } = await createTwoAtOnce(1);
     expect(placed).toEqual(['thread-1']);
     expect(state.threads.map((thread) => [thread.id, thread.hidden === true])).toEqual([
       ['thread-1', false], ['thread-2', true],
     ]);
-    expect(setStatus).toHaveBeenCalledWith(expect.stringContaining('hidden'), 'warn');
+    expect(showPanePlacementWarning).toHaveBeenCalledWith(expect.stringContaining('hidden'));
   });
 });

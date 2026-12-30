@@ -628,15 +628,6 @@ export function createRenderer(options: {
     thread.name = value.trim();
     return true;
   });
-  const realEditLabelInline = Function(
-    'document', 'editingContext', 'requestAnimationFrame',
-    `"use strict"; ${extractFunctionSource(mainJs, 'editLabelInline')}; return editLabelInline;`,
-  )(
-    document,
-    null,
-    (callback: () => void) => callback(),
-  ) as (element: FakeElement, surface: string, editOptions: unknown) => void;
-  const editLabelInlineImpl = options.realEdit ? realEditLabelInline : editLabelInline;
   const openCovenSession = vi.fn(options.openCovenSession ?? (() => Promise.resolve()));
   const invoke = vi.fn(options.invoke ?? (() => Promise.resolve()));
   const refreshCovenSessions = vi.fn(options.refreshCovenSessions ?? (() => Promise.resolve()));
@@ -764,6 +755,11 @@ export function createRenderer(options: {
     // Dragging is exercised in tauriSessionReorder.test.ts.
     'var sessionReorder = { paint: function () {}, press: seedReorderPress };',
     extractFunctionSource(mainJs, 'renderSessionList'),
+    // Declared here so an open rename and the list share one editingContext.
+    options.realEdit
+      ? `function requestAnimationFrame(run) { run(); }
+        ${extractFunctionSource(mainJs, 'editLabelInline')}`
+      : '',
   ];
   const harness = Function(
     'document', 'sessionListEl', 'editingContext', 'state',
@@ -831,7 +827,7 @@ export function createRenderer(options: {
     },
     hideThread,
     renameThread,
-    editLabelInlineImpl,
+    editLabelInline,
     openCovenSession,
     setStatus,
     canvasThreadIds,
