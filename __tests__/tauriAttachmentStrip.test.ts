@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -205,4 +207,45 @@ it('warns once on project switch during an unconfirmed write without replay', as
   expect(f.notice).toHaveBeenCalledWith(expect.stringContaining('during delivery'));
   expect(f.send).toHaveBeenCalledTimes(1);
   expect(f.thread.terminalController.focus).not.toHaveBeenCalled();
+});
+
+describe('pane hover during attachment review', () => {
+  const source = readFileSync('native/desktop/psyche-build-tauri/web/main.js', 'utf8');
+  const guard = source.slice(source.indexOf('function hoverFocusBlocked()'), source.indexOf('if (terminalHost) {', source.indexOf('function hoverFocusBlocked()')));
+  function blocked(row: ElementStub, triggerFocused = false) {
+    const doc = {
+      body: { classList: { contains: () => false } },
+      activeElement: { tagName: 'BUTTON', closest: (selector: string) => triggerFocused && selector === '.terminal-attach' },
+      querySelector: (selector: string) => selector === '.attachment-strip:not([hidden])' && !row.hidden,
+    };
+    return runInNewContext(guard + 'hoverFocusBlocked()', { document: doc, editingContext: null });
+  }
+
+  it('keeps keyboard navigation and review through picker and verification, then releases hover', async () => {
+    const f = fixture();
+    expect(blocked(f.row)).toBe(false);
+    expect(blocked(f.row, true)).toBe(true);
+    f.trigger.click();
+    expect(blocked(f.row)).toBe(true);
+    const picked = f.row.action('Choose files…');
+    expect(blocked(f.row)).toBe(true);
+    await picked;
+    expect(blocked(f.row)).toBe(true);
+    const sent = f.row.action('Copilot');
+    await sent;
+    const delivery = f.row.action('Copilot references');
+    expect(blocked(f.row)).toBe(true);
+    await delivery;
+    expect(blocked(f.row)).toBe(false);
+    expect(f.writes).toHaveLength(1);
+  });
+
+  it('protects a drop until explicit cancellation without writing', async () => {
+    const f = fixture();
+    await f.strip.drop(['/p/a.png']);
+    expect(blocked(f.row)).toBe(true);
+    f.row.action('Cancel');
+    expect(blocked(f.row)).toBe(false);
+    expect(f.writes).toEqual([]);
+  });
 });

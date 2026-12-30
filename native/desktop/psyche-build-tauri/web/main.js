@@ -3994,7 +3994,10 @@
         if (!terminalInput) return true;
       }
     }
-    return false;
+    // The native picker and delivery can leave focus on body. Protect the
+    // whole review until dismissal, even while it has no focusable controls.
+    if (document.querySelector(".attachment-strip:not([hidden])")) return true;
+    return !!focused?.closest?.(".terminal-attach");
   }
 
   if (terminalHost) {
