@@ -377,6 +377,8 @@ describe('native terminal image drop wiring', () => {
       'handleTerminalImageDropEvent',
       `"use strict";
        var imageDropScaleFactor = 1;
+       var cancelTerminalDrag = () => { setStatus('cancel', 'drag'); clearImageDropTarget(); };
+       var scheduleTerminalPaneFits = () => setStatus('refit', 'scale');
        var installTerminalImageDrop = ${functionSource('installTerminalImageDrop')};
        return {
          install: installTerminalImageDrop,
@@ -415,7 +417,7 @@ describe('native terminal image drop wiring', () => {
 
     listeners.scale?.({ payload: { scaleFactor: 3 } });
     expect(controls.scale()).toBe(3);
-    expect(actions.at(-1)).toBe('clear');
+    expect(actions.slice(-3)).toEqual(['status:scale:refit', 'status:drag:cancel', 'clear']);
 
     listeners.scale?.({ payload: { scaleFactor: Number.NaN } });
     expect(controls.scale()).toBe(3);
@@ -601,4 +603,16 @@ it('captures a synchronous xterm paste without a second ordinary input write', (
   expect(consume(thread, 'reference')).toBe(true);
   expect(thread.attachmentPaste).toEqual(['reference']);
   expect(consume({}, 'ordinary')).toBe(false);
+});
+
+it('invalidates Finder gestures on a round trip through another project or worktree', () => {
+  const state = { activeProjectId: 'p' };
+  let changes = 0;
+  const deps = { state, cancelTerminalDrag: () => changes++, syncFilesPanelScope() {} };
+  const project = compileFunction<(id: string, options: object) => void>(functionSource('assignActiveProjectId'), deps);
+  const worktree = compileFunction<(project: object, path: string) => void>(functionSource('assignSelectedWorktreePath'), deps);
+  for (const id of ['q', 'p']) project(id, { resetAgentControl: false });
+  const active = { id: 'p', selectedWorktreePath: '/p' };
+  for (const path of ['/q', '/p']) worktree(active, path);
+  expect(changes).toBe(4);
 });

@@ -65,6 +65,10 @@ it('rejects target changes between Finder hover and drop, then accepts a fresh g
   const guard = createDragGuard();
   const thread = { id: 'a', projectId: 'p', worktreePath: '/p', ptyGeneration: 1, ptyLifecycleToken: 0, ptyStarted: true, status: 'running' };
   expect(guard('enter', thread, 2)).toBe(true);
+  expect(guard('leave', null, 2)).toBe(true);
+  expect(guard('drop', thread, 2)).toBe(false);
+  expect(guard('over', thread, 2)).toBe(false);
+  expect(guard('enter', thread, 2)).toBe(true);
   thread.ptyGeneration++;
   expect(guard('over', thread, 2)).toBe(false);
   expect(guard('drop', thread, 2)).toBe(false);
@@ -75,4 +79,5 @@ it('rejects target changes between Finder hover and drop, then accepts a fresh g
   expect(guard('drop', { ...thread, projectId: 'other' }, 1)).toBe(false);
   expect(guard('enter', thread, 1)).toBe(true);
   expect(guard('drop', thread, 1)).toBe(true);
+  expect(guard('drop', thread, 1)).toBe(false);
 });

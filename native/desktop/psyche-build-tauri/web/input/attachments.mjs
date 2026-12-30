@@ -60,12 +60,12 @@ export async function verifyFiles(rows, inspect) {
 export function createDragGuard() {
   let origin = null;
   let scale;
-  let cancelled = false;
+  let cancelled = true;
   return (type, thread, factor) => {
     if (type === 'enter' || type === 'leave') {
       origin = null;
       scale = factor;
-      cancelled = false;
+      cancelled = type === 'leave';
     }
     if (type === 'leave') return true;
     if (scale !== undefined && scale !== factor) cancelled = true;
@@ -78,7 +78,7 @@ export function createDragGuard() {
     if (type === 'drop') {
       origin = null;
       scale = undefined;
-      cancelled = false;
+      cancelled = true;
     }
     return allowed;
   };
