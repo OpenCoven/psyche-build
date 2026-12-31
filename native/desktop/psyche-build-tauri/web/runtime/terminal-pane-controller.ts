@@ -899,6 +899,28 @@ export function createTerminalPaneController(
     write: queuePtyWrite,
   });
 
+  // A retired PTY's output may finish parsing after its replacement starts.
+  // Its terminal reports would otherwise enter the new shell via onData.
+  // Guard the requests, including colour queries outside the startup batch,
+  // without inspecting the user's input or changing live query responses.
+  if (terminal.parser) {
+    const parser = terminal.parser;
+    const stale = () => activeWrite?.generation !== undefined &&
+      activeWrite.generation !== ptyClient.currentPtyGeneration?.();
+    registrations.push(
+      parser.registerCsiHandler({ final: 'c' }, stale),
+      parser.registerCsiHandler({ prefix: '>', final: 'c' }, stale),
+      parser.registerCsiHandler({ final: 'n' }, stale),
+      parser.registerCsiHandler({ prefix: '?', final: 'n' }, stale),
+      parser.registerCsiHandler({ intermediates: '$', final: 'p' }, stale),
+      parser.registerCsiHandler({ prefix: '?', intermediates: '$', final: 'p' }, stale),
+    );
+    for (const id of [10, 11, 12]) {
+      // OSC 10 can query multiple colours in one request (10;?;?).
+      registrations.push(parser.registerOscHandler(id, data => stale() && /(^|;)\?(;|$)/.test(data)));
+    }
+  }
+
   function applyVisibility(next: VisibilityState): Promise<boolean> {
     if (disposed) return Promise.resolve(false);
     // Any authority asserting the pane intersects outranks a debounce still
