@@ -419,6 +419,71 @@ describe('suggestions in a shell pane', () => {
     expect(pane.sent.slice(-2)).toEqual(['tus', '\r']);
   });
 
+  it.each(['\r', '\n'])('withholds a dependent %j after a failed completion and reports the failure once', async submit => {
+    const pane = page();
+    await pane.type('git sta');
+    const warning = vi.fn();
+    pane.thread.terminalController = { write: warning };
+    let reject!: () => void;
+    pane.write.mockImplementationOnce(() => new Promise<void>((_, fail) => {
+      reject = () => fail(new Error('private diagnostic'));
+    }));
+    expect(await pane.press('ArrowRight')).toBe(false);
+    const enter = pane.sendKey(submit);
+    const next = pane.sendKey('x');
+    reject();
+    await expect(enter).resolves.toBe(false);
+    await expect(next).resolves.toBe(true);
+    expect(pane.sent.join('')).toBe('git stax');
+    expect(warning).toHaveBeenCalledTimes(1);
+    expect(warning.mock.calls[0][0]).toContain('[pty_write]');
+    expect(warning.mock.calls[0][0]).not.toContain('private diagnostic');
+    await pane.sendKey('\r');
+    expect(pane.sent.slice(-2)).toEqual(['x', '\r']);
+    expect(pane.thread.ptyIoQueue.pendingInputWrites).toBe(0);
+    expect(pane.thread.ptyIoQueue.pendingInputBytes).toBe(0);
+  });
+
+  it('keeps an interrupted line and its following Enter independent of an old completion', async () => {
+    const pane = page();
+    await pane.type('git sta');
+    let reject!: () => void;
+    pane.write.mockImplementationOnce(() => new Promise<void>((_, fail) => { reject = fail; }));
+    expect(await pane.press('ArrowRight')).toBe(false);
+    const interrupt = pane.sendKey('\x03');
+    const enter = pane.sendKey('\r');
+    reject();
+    await Promise.all([interrupt, enter]);
+    expect(pane.sent.slice(-2)).toEqual(['\x03', '\r']);
+  });
+
+  it('does not intercept a CLI key after the shell prompt disappears', async () => {
+    const pane = page();
+    await pane.type('git sta');
+    let reject!: () => void;
+    pane.write.mockImplementationOnce(() => new Promise<void>((_, fail) => { reject = fail; }));
+    expect(await pane.press('ArrowRight')).toBe(false);
+    await pane.sample(false);
+    const enter = pane.sendKey('\r');
+    reject();
+    await expect(enter).resolves.toBe(true);
+    expect(pane.sent.at(-1)).toBe('\r');
+  });
+
+  it.each(['ptyGeneration', 'ptyLifecycleToken', 'detach'])('drops dependent Enter after %s replacement', async key => {
+    const pane = page();
+    await pane.type('git sta');
+    let release!: () => void;
+    pane.write.mockImplementationOnce(() => new Promise<void>(resolve => { release = resolve; }));
+    expect(await pane.press('ArrowRight')).toBe(false);
+    const enter = pane.sendKey('\r');
+    if (key === 'detach') pane.detach();
+    else pane.thread[key]++;
+    release();
+    await expect(enter).resolves.toBe(false);
+    expect(pane.sent.at(-1)).toBe('tus');
+  });
+
   it('respects terminal suppression before sending a completion', async () => {
     const pane = page();
     await pane.type('git sta');
