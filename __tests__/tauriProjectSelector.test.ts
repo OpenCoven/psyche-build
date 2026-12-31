@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const web = 'native/desktop/psyche-build-tauri/web';
 const filters = await import(pathToFileURL(resolve(`${web}/sessions/project-filter.mjs`)).href);
@@ -19,6 +19,8 @@ function functionSource(name: string): string {
   }
   throw new Error(`unterminated function ${name}`);
 }
+
+const holdMs = Number(mainJs.match(/var PROJECT_CLOSE_HOLD_MS = (\d+);/)?.[1]);
 
 class FakeElement {
   hidden = false;
@@ -43,8 +45,18 @@ class FakeElement {
   replaceChildren() { this.children = []; }
   addEventListener(name: string, run: (event?: unknown) => unknown) { this.listeners.set(name, run); }
   getBoundingClientRect() { return this.rect; }
-  focus() { this.page.activeElement = this; }
-  click() { return this.listeners.get('click')?.(); }
+  fire(name: string, event: Record<string, unknown> = {}) {
+    const sent = { preventDefault: vi.fn(), ...event };
+    this.listeners.get(name)?.(sent);
+    return sent;
+  }
+  focus() {
+    const before = this.page.activeElement;
+    if (before === this) return;
+    this.page.activeElement = this;
+    before?.fire('blur');
+  }
+  click(detail = 1) { return this.listeners.get('click')?.({ detail }); }
   descendants(): FakeElement[] {
     return this.children.flatMap((child) => [child, ...child.descendants()]);
   }
@@ -61,8 +73,9 @@ class FakeElement {
 }
 
 type Project = { id: string; name: string; root: string; closing?: boolean };
+type Thread = { projectId: string; kind: string; status: string; persistentLive?: boolean };
 
-function harness(projects: Project[], activeId: string | null = projects[0]?.id ?? null, projectFilter: string[] = []) {
+function harness(projects: Project[], activeId: string | null = projects[0]?.id ?? null, projectFilter: string[] = [], threads: Thread[] = []) {
   const page = { activeElement: null as FakeElement | null };
   const element = () => new FakeElement(page);
   const button = element();
@@ -73,20 +86,27 @@ function harness(projects: Project[], activeId: string | null = projects[0]?.id 
   const saveSettings = vi.fn();
   const openAddProject = vi.fn();
   const scheduleBrowserBounds = vi.fn();
+  const showStatusError = vi.fn();
+  const removeProject = vi.fn(async (id: string, _options?: unknown) => {
+    projects.splice(projects.findIndex((project) => project.id === id), 1);
+    return true;
+  });
   const api = Function(
     'document', 'state', 'projectSelectEl', 'projectMenuEl', 'activeProject', 'setActiveProject',
     'openAddProject', 'scheduleBrowserBounds', 'PsycheSessions', 'projectAppearances',
-    'settings', 'saveSettings', 'renderSessionList', 'renderWorkspaceTitle',
+    'settings', 'saveSettings', 'renderSessionList', 'renderWorkspaceTitle', 'removeProject', 'showStatusError',
     `"use strict";
     var projectFilterChange = Promise.resolve();
+    var PROJECT_CLOSE_HOLD_MS = ${holdMs};
     ${['projectMenuOpen', 'projectMenuHint', 'createProjectMenuItem', 'renderProjectMenu', 'projectMenuItems',
       'openProjectMenu', 'closeProjectMenu', 'toggleProjectMenu', 'showOnlyProject', 'handleProjectMenuKeydown',
-      'syncProjectMenuChecks', 'changeProjectFilter',
+      'syncProjectMenuChecks', 'changeProjectFilter', 'threadIsToolPane', 'runningTerminalCount',
+      'closeProjectFromMenu', 'setUpHoldToClose', 'runningTerminalsLabel',
       'projectMenuCovers'].map(functionSource).join('\n')}
     return { openProjectMenu, closeProjectMenu, toggleProjectMenu, handleProjectMenuKeydown, projectMenuCovers };`,
   )(
     Object.assign(page, { createElement: element }),
-    { projects },
+    { projects, threads },
     button,
     menu,
     () => projects.find((project) => project.id === activeId) ?? projects[0] ?? null,
@@ -105,6 +125,8 @@ function harness(projects: Project[], activeId: string | null = projects[0]?.id 
     saveSettings,
     vi.fn(),
     vi.fn(),
+    removeProject,
+    showStatusError,
   ) as {
     openProjectMenu: () => void;
     closeProjectMenu: (restoreFocus?: boolean) => void;
@@ -115,6 +137,15 @@ function harness(projects: Project[], activeId: string | null = projects[0]?.id 
   const buttons = () => menu.querySelectorAll('button');
   const items = () => buttons().filter((item) => item.className.startsWith('project-menu-item'));
   const only = (name: string) => buttons().find((item) => item.getAttribute('aria-label') === `Show only ${name}`)!;
+  const close = (name: string) => buttons().find((entry) => (
+    entry.className.startsWith('project-menu-close') && entry.parentNode === item(name).parentNode
+  ))!;
+  const says = (name: string) => close(name).text('project-menu-close-label');
+  /** Presses the close button and holds it for this long. */
+  const hold = async (name: string, ms = holdMs) => {
+    close(name).fire('pointerdown', { button: 0 });
+    await vi.advanceTimersByTimeAsync(ms);
+  };
   const item = (name: string) => items().find((entry) => entry.text('project-menu-name') === name)!;
   const checked = () => items().filter((entry) => entry.getAttribute('aria-checked') === 'true')
     .map((entry) => entry.text('project-menu-name'));
@@ -122,7 +153,7 @@ function harness(projects: Project[], activeId: string | null = projects[0]?.id 
     const event = { key, preventDefault: vi.fn(), stopPropagation: vi.fn() };
     return { handled: api.handleProjectMenuKeydown(event), event };
   };
-  return { api, page, button, menu, items, item, only, checked, press, settings, setActiveProject, openAddProject, scheduleBrowserBounds };
+  return { api, page, button, menu, items, item, only, close, says, hold, removeProject, showStatusError, checked, press, settings, setActiveProject, openAddProject, scheduleBrowserBounds };
 }
 
 const build: Project = { id: 'build', name: 'psyche-build', root: '/code/opencoven/psyche-build' };
@@ -130,6 +161,9 @@ const coven: Project = { id: 'coven', name: 'coven', root: '/code/opencoven/cove
 const familiars: Project = { id: 'glyphed', name: 'familiars', root: '/code/opencoven/familiars' };
 
 describe('project selector', () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
   it('sits right after the sidebar toggle and owns its menu', () => {
     const titlebar = indexHtml.slice(indexHtml.indexOf('<header'), indexHtml.indexOf('</header>'));
     expect(titlebar.indexOf('id="project-select"')).toBeGreaterThan(titlebar.indexOf('id="sidebar-collapse"'));
@@ -145,7 +179,18 @@ describe('project selector', () => {
     expect(rule).toMatch(/margin-left: calc\(var\(--toggle-x\) \+ 30px\);/);
     expect(section).not.toMatch(/data-sidebar="collapsed"\][^{]*\.project-select \{[^}]*margin-left/);
     // Beside an open sidebar it stops before the Sessions and Files switch.
-    expect(rule).toMatch(/max-width: calc\(var\(--sidebar-w\) - var\(--toggle-x\)/);
+    expect(rule).toMatch(/[^-]width: calc\(var\(--sidebar-w\) - var\(--toggle-x\)/);
+  });
+
+  it('keeps the selector and its menu one width, whatever they list', () => {
+    const section = stylesCss.slice(stylesCss.indexOf('/* -------- Project selector'));
+    const body = (selector: string) => section.slice(section.indexOf(`\n${selector} {`)).split('}')[0];
+    // A width, not a limit: the text inside no longer sets it.
+    expect(body('.project-select')).not.toContain('max-width');
+    expect(body('.project-select-chevron')).toContain('margin-left: auto;');
+    expect(body('.project-menu')).toMatch(/[^-]width: calc\(var\(--sidebar-w\) - 20px\);/);
+    // Collapsing the sidebar moves the menu but does not resize it.
+    expect(body('.app[data-sidebar="collapsed"] .project-menu')).not.toContain('width');
   });
 
   it('offers every project, then each one, then adding another', () => {
@@ -267,9 +312,9 @@ describe('project selector', () => {
   });
 
   it('cannot pick a project that is closing', () => {
-    const { api, item, only } = harness([build, { ...familiars, closing: true }]);
+    const { api, item, only, close } = harness([build, { ...familiars, closing: true }]);
     api.openProjectMenu();
-    expect([item('familiars').disabled, only('familiars').disabled]).toEqual([true, true]);
+    expect([item('familiars').disabled, only('familiars').disabled, close('familiars').disabled]).toEqual([true, true, true]);
   });
 
   it('moves with the arrow keys, skips closing projects, and closes on Escape', () => {
@@ -298,21 +343,180 @@ describe('project selector', () => {
     expect(press('ArrowDown').handled).toBe(false);
   });
 
-  it('reaches Only with the right arrow and comes back with the left', () => {
-    const { api, page, item, items, only, press } = harness([build, familiars]);
+  it('reaches Only and Close with the right arrow and comes back with the left', () => {
+    const { api, page, item, items, only, close, press } = harness([build, familiars]);
     api.openProjectMenu();
     expect(press('ArrowRight').handled).toBe(false);
     press('ArrowDown');
     expect(press('ArrowRight').handled).toBe(true);
     expect(page.activeElement).toBe(only('psyche-build'));
+    expect(press('ArrowRight').handled).toBe(true);
+    expect(page.activeElement).toBe(close('psyche-build'));
     expect(press('ArrowRight').handled).toBe(false);
+    press('ArrowLeft');
+    expect(page.activeElement).toBe(only('psyche-build'));
     press('ArrowDown');
     expect(page.activeElement).toBe(item('familiars'));
+    expect(press('ArrowLeft').handled).toBe(false);
     press('ArrowRight');
     press('ArrowLeft');
     expect(page.activeElement).toBe(item('familiars'));
     press('End');
     expect(page.activeElement).toBe(items().at(-1));
+  });
+
+  it('shows Only as an icon that still says what it does', () => {
+    const { api, only } = harness([build, coven]);
+    api.openProjectMenu();
+    expect(only('coven').textContent).toBe('');
+    expect(only('coven').title).toBe('Show only this project');
+    expect(stylesCss).toMatch(/\n\.project-menu-only::before \{[^}]*mask: var\(--project-only\)/);
+  });
+
+  it('closes any project once its button has been held, and stays open for the next', async () => {
+    const { api, page, menu, item, items, close, says, hold, removeProject, showStatusError } = harness([build, familiars, coven]);
+    api.openProjectMenu();
+    expect(close('familiars').getAttribute('aria-label')).toBe('Close familiars');
+    expect(close('familiars').title).toBe('Hold to close project');
+    await hold('familiars', holdMs - 1);
+    expect(close('familiars').className).toContain('is-holding');
+    expect(says('familiars')).toBe('Hold to close');
+    expect(removeProject).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    // Without the terminal taking focus, which would close the menu.
+    expect(removeProject).toHaveBeenCalledExactlyOnceWith('glyphed', { focusTerminal: false });
+    expect(items().map((entry) => entry.text('project-menu-name'))).toEqual(['All projects', 'psyche-build', 'coven', 'Add project…']);
+    expect(menu.hidden).toBe(false);
+    expect(page.activeElement).toBe(item('coven'));
+    expect(showStatusError).not.toHaveBeenCalled();
+  });
+
+  it.each(['pointerup', 'pointercancel', 'pointerleave', 'blur'])('closes nothing when the hold ends early with %s', async (end) => {
+    const { api, close, hold, removeProject } = harness([build, coven]);
+    api.openProjectMenu();
+    await hold('coven', holdMs - 1);
+    close('coven').fire(end);
+    expect(close('coven').className).not.toContain('is-holding');
+    await vi.advanceTimersByTimeAsync(holdMs * 3);
+    expect(removeProject).not.toHaveBeenCalled();
+    // Two short presses do not add up to a hold.
+    await hold('coven', holdMs - 1);
+    expect(removeProject).not.toHaveBeenCalled();
+  });
+
+  it('answers a short press with what to do, until the pointer leaves', async () => {
+    const { api, close, says, removeProject } = harness([build, coven]);
+    api.openProjectMenu();
+    const button = close('coven');
+    button.fire('pointerdown', { button: 0 });
+    button.fire('pointerup');
+    button.click();
+    await vi.advanceTimersByTimeAsync(holdMs);
+    expect(button.className).toContain('is-open');
+    expect(says('coven')).toBe('Hold to close');
+    button.fire('pointerleave');
+    await vi.advanceTimersByTimeAsync(holdMs);
+    expect(button.className).toBe('project-menu-close');
+    expect(removeProject).not.toHaveBeenCalled();
+  });
+
+  it('ignores the other mouse buttons and a Control-click', async () => {
+    const { api, close, removeProject } = harness([build, coven]);
+    api.openProjectMenu();
+    close('coven').fire('pointerdown', { button: 2 });
+    close('coven').fire('pointerdown', { button: 0, ctrlKey: true });
+    await vi.advanceTimersByTimeAsync(holdMs);
+    expect(removeProject).not.toHaveBeenCalled();
+  });
+
+  it.each(['Enter', ' '])('closes with the %j key held, whose repeats do not restart it', async (key) => {
+    const { api, close, removeProject } = harness([build, coven]);
+    api.openProjectMenu();
+    const button = close('coven');
+    button.focus();
+    // The key's own click would count as a press by assistive technology.
+    expect(button.fire('keydown', { key, repeat: false }).preventDefault).toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(holdMs / 2);
+    button.fire('keyup', { key });
+    // Still down from before: only a new press starts a hold.
+    button.fire('keydown', { key, repeat: true });
+    await vi.advanceTimersByTimeAsync(holdMs);
+    expect(removeProject).not.toHaveBeenCalled();
+    button.fire('keydown', { key, repeat: false });
+    await vi.advanceTimersByTimeAsync(holdMs / 2);
+    expect(button.fire('keydown', { key, repeat: true }).preventDefault).toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(holdMs / 2);
+    expect(removeProject).toHaveBeenCalledTimes(1);
+  });
+
+  it('says how many running terminals the hold stops', async () => {
+    const shell = { projectId: 'build', kind: 'shell', status: 'running' };
+    const { api, page, close, says, hold, removeProject } = harness([build, coven], 'build', [], [
+      shell,
+      { ...shell, status: 'starting' },
+      // Its connection failed, but the shell behind it still runs.
+      { ...shell, status: 'failed', persistentLive: true },
+      { ...shell, status: 'exited' },
+      { ...shell, kind: 'web' },
+      { ...shell, projectId: 'coven' },
+    ]);
+    api.openProjectMenu();
+    const button = close('psyche-build');
+    await hold('psyche-build', 1);
+    expect(says('psyche-build')).toBe('Stop 3 & close');
+    expect(button.getAttribute('aria-label')).toBe('Stop 3 running terminals and close psyche-build');
+    expect(page.activeElement).toBe(button);
+    await vi.advanceTimersByTimeAsync(holdMs);
+    expect(removeProject).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks assistive technology, which cannot hold, to press again', async () => {
+    const { api, close, removeProject } = harness([build, coven], 'build', [], [
+      { projectId: 'build', kind: 'shell', status: 'running' },
+    ]);
+    api.openProjectMenu();
+    const button = close('psyche-build');
+    button.click(0);
+    expect(button.getAttribute('aria-label')).toBe('Press again to stop 1 running terminal and close psyche-build');
+    // Moving away takes the question back.
+    button.fire('blur');
+    await vi.advanceTimersByTimeAsync(holdMs);
+    expect(button.getAttribute('aria-label')).toBe('Close psyche-build');
+    button.click(0);
+    expect(removeProject).not.toHaveBeenCalled();
+    button.click(0);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(removeProject).toHaveBeenCalledTimes(1);
+  });
+
+  it('fills the button in the time the hold takes', () => {
+    const section = stylesCss.slice(stylesCss.indexOf('/* -------- Project selector'));
+    expect(holdMs).toBeGreaterThanOrEqual(700);
+    expect(section).toMatch(new RegExp(
+      `\\.project-menu-close\\.is-holding \\.project-menu-liquid-body \\{[^}]*transition: transform ${holdMs}ms linear;`,
+    ));
+  });
+
+  it('closes the last project and the menu with it', async () => {
+    const { api, page, button, menu, hold } = harness([build]);
+    api.openProjectMenu();
+    await hold('psyche-build');
+    expect(menu.hidden).toBe(true);
+    expect(page.activeElement).toBe(button);
+  });
+
+  it('leaves a project that could not be closed in the menu, ready to try again', async () => {
+    const { api, page, item, close, hold, removeProject, showStatusError } = harness([build, coven]);
+    removeProject.mockResolvedValueOnce(false).mockRejectedValueOnce(new Error('disk full'));
+    api.openProjectMenu();
+    await hold('coven');
+    expect([item('coven').disabled, close('coven').disabled]).toEqual([false, false]);
+    expect(close('coven').className).toBe('project-menu-close');
+    expect(page.activeElement).toBe(item('coven'));
+    // removeProject has said why.
+    expect(showStatusError).not.toHaveBeenCalled();
+    await hold('coven');
+    expect(showStatusError).toHaveBeenCalledExactlyOnceWith('coven could not be closed: disk full');
   });
 
   it('moves a browser page out from under the open menu, and only then', () => {
@@ -519,8 +723,8 @@ describe('long names on a narrow window', () => {
     return stylesCss.slice(start, stylesCss.indexOf('}', start));
   };
 
-  it('keeps Only clear of a project\'s folder hint in the menu', () => {
-    expect(stylesCss).toMatch(/\.project-menu-row:hover \.project-menu-item > :last-child,\n\.project-menu-row:focus-within \.project-menu-item > :last-child \{ margin-right: 40px; \}/);
+  it('keeps Only and Close clear of a project\'s folder hint in the menu', () => {
+    expect(stylesCss).toMatch(/\.project-menu-row:hover \.project-menu-item > :last-child,\n\.project-menu-row:focus-within \.project-menu-item > :last-child \{ margin-right: 52px; \}/);
     expect(stylesCss).not.toMatch(/\.project-menu-row:hover \.project-menu-name/);
   });
 
