@@ -479,7 +479,7 @@ export function createTerminalPaneController(
   const ptyWrites: QueuedWrite[] = [];
   let syntheticWrite: QueuedWrite | null = null;
   let activeWrite: QueuedWrite | null = null;
-  let startup: ReturnType<typeof watchTmuxStartup> | undefined;
+  const startups = new Map<number, ReturnType<typeof watchTmuxStartup>>();
   const registrations: TerminalDisposable[] = [];
   const framePrefix = `terminal-pane:${options.paneId}:`;
   const renderKey = `${framePrefix}render`;
@@ -751,14 +751,29 @@ export function createTerminalPaneController(
     }
   }
 
+  // xterm can still be parsing a previous generation when a replacement
+  // attaches. Its guard must live through the last queued parser callback.
+  function releaseIdleStartups(): void {
+    for (const [generation, guard] of startups) {
+      if (generation === ptyClient.currentPtyGeneration?.() ||
+          generation === activeWrite?.generation ||
+          ptyWrites.some(write => write.generation === generation)) continue;
+      guard.dispose();
+      startups.delete(generation);
+    }
+  }
+
   function completeWrite(write: QueuedWrite): void {
     if (!writeInProgress || activeWrite !== write) return;
-    if (write.generation !== undefined && write.generation === ptyClient.currentPtyGeneration?.() &&
-        startup?.finished(write.data.byteLength)) {
-      startup.dispose();
-      startup = undefined;
-    }
     activeWrite = null;
+    if (write.generation !== undefined && startups.size) {
+      const guard = startups.get(write.generation);
+      if (guard?.finished(write.data.byteLength)) {
+        guard.dispose();
+        startups.delete(write.generation);
+      }
+      releaseIdleStartups();
+    }
     writeInProgress = false;
     write.complete();
     if (disposed) return;
@@ -777,8 +792,7 @@ export function createTerminalPaneController(
       // xterm parses a whole write before its callback. End the probe window
       // at the byte boundary even when a native batch straddles it. Both
       // views go to the same parser in order, with one completion and ack.
-      const guard = write.generation !== undefined && write.generation === ptyClient.currentPtyGeneration?.()
-        ? startup : undefined;
+      const guard = write.generation === undefined ? undefined : startups.get(write.generation);
       const limit = guard?.remaining ?? write.data.length;
       if (guard && write.data.length > limit) {
         terminal.write(write.data.subarray(0, limit), guard.finish);
@@ -793,6 +807,7 @@ export function createTerminalPaneController(
       ptyWrites.length = 0;
       syntheticWrite = null;
       ptyClient.stopPtyDelivery();
+      releaseIdleStartups();
       if (shouldComplete) {
         try {
           write.complete();
@@ -1032,19 +1047,27 @@ export function createTerminalPaneController(
       // The client commits the generation synchronously, before queued output
       // can be parsed. Stale launch replies must not re-arm a live generation.
       if (generation !== undefined && previous !== generation && ptyClient.currentPtyGeneration?.() === generation) {
-        startup?.dispose();
-        startup = transport === 'tmux' && terminal.parser
-          ? watchTmuxStartup(terminal.parser, () => activeWrite?.generation === generation)
-          : undefined;
+        releaseIdleStartups();
+        if (transport === 'tmux' && terminal.parser && !startups.has(generation)) {
+          startups.set(generation, watchTmuxStartup(terminal.parser, () => activeWrite?.generation === generation));
+        }
       }
       return refitActivatedPty(sync, generation);
     },
-    markPtyExited: (generation) => ptyClient.markPtyExited(generation),
-    stopPtyDelivery: () => ptyClient.stopPtyDelivery(),
+    markPtyExited(generation) {
+      const exited = ptyClient.markPtyExited(generation);
+      if (exited) releaseIdleStartups();
+      return exited;
+    },
+    stopPtyDelivery() {
+      ptyClient.stopPtyDelivery();
+      releaseIdleStartups();
+    },
     dispose() {
       if (disposed) return;
       disposed = true;
-      startup?.dispose();
+      for (const guard of startups.values()) guard.dispose();
+      startups.clear();
       fonts?.removeEventListener('loadingdone', refit);
       rendererState = 'disposed';
       rendererFallbackReason = null;

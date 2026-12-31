@@ -1255,7 +1255,7 @@ describe('tmux attach probes with the vendored xterm parser', () => {
       sequence = 0;
       await controller.markPtyStarted(controller.prepareForPtyStart(), ++generation, transport);
     }
-    async function output(text: string) {
+    async function output(text: string, deferFrame = false) {
       const parsed = new Promise<void>(resolve => {
         const sub = term.onWriteParsed(() => {
           if (controller.rendererSnapshot().writeInProgress) return;
@@ -1264,6 +1264,7 @@ describe('tmux attach probes with the vendored xterm parser', () => {
         });
       });
       expect(controller.receive({ ...batch(id, ++sequence, [...Buffer.from(text)]), generation })).toBe(true);
+      if (deferFrame) await Promise.resolve();
       frames.flush();
       await parsed;
       await flushPromises();
@@ -1344,18 +1345,23 @@ describe('tmux attach probes with the vendored xterm parser', () => {
     expect(invoke.mock.calls.filter(([cmd]) => cmd === 'pty_ack')).toHaveLength(2);
   });
 
-  it('does not acknowledge a replaced batch or end the next attach with a stale completion', async () => {
-    const { data, start, output, invoke, controller } = await pane();
-    await start('tmux');
-    const pending = output('x'.repeat(4100));
-    expect(controller.markPtyExited(1)).toBe(true);
-    await start('tmux');
-    await pending;
-    expect(invoke.mock.calls.filter(([cmd]) => cmd === 'pty_ack')).toHaveLength(0);
-    await output(theme + attributes + sync);
-    expect(data).toEqual([]);
-    expect(invoke.mock.calls.filter(([cmd]) => cmd === 'pty_ack')).toHaveLength(1);
-  });
+  it.each([false, true])(
+    'keeps the old tmux probes isolated during replacement (frame pending: %s)',
+    async deferFrame => {
+      const { data, start, output, invoke, controller, term } = await pane();
+      await start('tmux');
+      const pending = output(theme + attributes + sync + 'x'.repeat(4100), deferFrame);
+      expect(controller.markPtyExited(1)).toBe(true);
+      await start('tmux');
+      term.input('codex');
+      await pending;
+      expect(data.splice(0)).toEqual(['codex']);
+      expect(invoke.mock.calls.filter(([cmd]) => cmd === 'pty_ack')).toHaveLength(0);
+      await output(theme + attributes + sync);
+      expect(data).toEqual([]);
+      expect(invoke.mock.calls.filter(([cmd]) => cmd === 'pty_ack')).toHaveLength(1);
+    },
+  );
 
   it('ends negotiation at the colour requests when tmux 3.6/3.7 omits the sync probe', async () => {
     const { data, start, output } = await pane();
