@@ -7,12 +7,13 @@
 - A new session appears in the sidebar at once, on top of its project and selected, while its shell is still starting. If it cannot start, the row goes away and the error is shown.
 - Sessions can be put in any order: drag a row within its project, or press ⌥↑ or ⌥↓ on it. The order is saved.
 - Sessions name themselves after the agent they run, then by the title that agent sets for its terminal. Settings can turn this off.
-- Any project can be closed from the project menu in the title bar, also one without sessions. If terminals are running in it, the button says how many it will stop and has to be pressed again.
+- Any project can be closed from the project menu in the title bar, also one without sessions. Its button has to be held while it fills, and says how many running terminals it will stop; letting go early closes nothing.
 
 ### Changed
 
 - Sessions stay where they are in the sidebar. Before, selecting one or a change in its status moved it.
 - Beside an open sidebar, the project selector fills its space instead of changing width with its text. Its menu keeps the sidebar's width when the sidebar is collapsed.
+- **Only** in the project menu is now an icon.
 
 ### Fixed
 

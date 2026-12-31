@@ -15660,20 +15660,11 @@
       }
       if (several) {
         var only = addRowButton("only", "Show only");
-        only.textContent = "Only";
+        only.title = "Show only this project";
         only.addEventListener("click", function () { return showOnlyProject(project); });
       }
       var close = addRowButton("close", "Close");
-      close.title = "Close project";
-      close.addEventListener("click", function () { return closeProjectFromMenu(project, close); });
-      // The question it may be asking lasts only while it has focus. WebKit
-      // moves focus off a pressed button, so the confirming press must not.
-      close.addEventListener("mousedown", function (event) { event.preventDefault(); });
-      close.addEventListener("blur", function () {
-        close.className = "project-menu-close";
-        close.textContent = "";
-        close.setAttribute("aria-label", "Close " + project.name);
-      });
+      setUpHoldToClose(project, close);
       projectMenuEl.appendChild(row);
     });
     var divider = document.createElement("div");
@@ -15784,18 +15775,101 @@
     }).length;
   }
 
-  // Closing a project stops its terminals, so with any running the button first
-  // says how many and has to be pressed again.
-  async function closeProjectFromMenu(project, button) {
-    var running = runningTerminalCount(project.id);
-    if (running && !button.textContent) {
-      button.className = "project-menu-close is-asking";
-      button.textContent = "Stop " + running + " & close";
-      button.setAttribute("aria-label", "Stop " + running + " running terminal" +
-        (running === 1 ? "" : "s") + " and close " + project.name);
-      button.focus();
-      return false;
+  // Closing a project stops its terminals, so its button has to be held. The
+  // stylesheet fills the button in the same time.
+  var PROJECT_CLOSE_HOLD_MS = 900;
+  function setUpHoldToClose(project, button) {
+    var liquid = document.createElement("span");
+    liquid.className = "project-menu-liquid";
+    liquid.setAttribute("aria-hidden", "true");
+    var body = document.createElement("span");
+    body.className = "project-menu-liquid-body";
+    liquid.appendChild(body);
+    button.appendChild(liquid);
+    var label = document.createElement("span");
+    label.className = "project-menu-close-label";
+    button.appendChild(label);
+    button.title = "Hold to close project";
+
+    var timer = 0;
+    // "" at rest, then "holding", "asking" or "closing".
+    var phase = "";
+
+    function show(classes, text, name) {
+      button.className = "project-menu-close" + classes;
+      label.textContent = text;
+      button.setAttribute("aria-label", name || "Close " + project.name);
     }
+    function close() {
+      clearTimeout(timer);
+      phase = "closing";
+      return closeProjectFromMenu(project, button);
+    }
+    function press() {
+      if (phase === "closing" || button.disabled) return;
+      clearTimeout(timer);
+      phase = "holding";
+      var running = runningTerminalCount(project.id);
+      if (running) {
+        show(" is-open is-holding", "Stop " + running + " & close",
+          "Stop " + runningTerminalsLabel(running) + " and close " + project.name);
+      } else {
+        show(" is-open is-holding", "Hold to close");
+      }
+      button.focus();
+      timer = setTimeout(close, PROJECT_CLOSE_HOLD_MS);
+    }
+    function release() {
+      if (phase !== "holding") return;
+      clearTimeout(timer);
+      phase = "";
+      show(" is-open", "Hold to close");
+    }
+    // Leaves the liquid time to drain before the button is small again.
+    function rest() {
+      if (phase === "closing") return;
+      release();
+      clearTimeout(timer);
+      phase = "";
+      timer = setTimeout(function () { show("", ""); }, 280);
+    }
+
+    // WebKit moves focus off a pressed button, which would close the menu.
+    button.addEventListener("mousedown", function (event) { event.preventDefault(); });
+    button.addEventListener("pointerdown", function (event) {
+      if (event.button === 0 && !event.ctrlKey) press();
+    });
+    button.addEventListener("pointerup", release);
+    button.addEventListener("pointercancel", rest);
+    button.addEventListener("pointerleave", rest);
+    button.addEventListener("blur", rest);
+    button.addEventListener("keydown", function (event) {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      event.preventDefault();
+      if (!event.repeat) press();
+    });
+    button.addEventListener("keyup", function (event) {
+      if (event.key === "Enter" || event.key === " ") release();
+    });
+    // Assistive technology presses without a pointer or key and cannot hold, so
+    // it is asked to press twice instead.
+    button.addEventListener("click", function (event) {
+      if (event.detail !== 0 || phase === "closing" || phase === "holding") return;
+      if (phase === "asking") return close();
+      clearTimeout(timer);
+      phase = "asking";
+      var running = runningTerminalCount(project.id);
+      show(" is-open", "Press again", "Press again to " +
+        (running ? "stop " + runningTerminalsLabel(running) + " and " : "") + "close " + project.name);
+      button.focus();
+    });
+  }
+
+  function runningTerminalsLabel(count) {
+    return count + " running terminal" + (count === 1 ? "" : "s");
+  }
+
+  async function closeProjectFromMenu(project, button) {
     var index = state.projects.indexOf(project);
     // The menu holds the focus while the row goes, or it would close too.
     projectMenuEl.focus();
