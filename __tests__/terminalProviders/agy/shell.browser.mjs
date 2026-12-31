@@ -139,13 +139,13 @@ scenario('renders UTF-8 split across PTY batches without dropping the next curso
 scenario('returns to the same grid after wide and narrow agy resize cycles', async page => {
   await enterAgy(page);
   await output(page, '\x1b[?1049h\x1b[Hmenu');
-  const measure = async () => {
+  const measure = async (initialFit = false) => {
     await page.waitForFunction(() => {
       const term = fixture.terms[0];
       const size = fixture.resizes.at(-1);
       return size?.cols === term.cols && size.rows === term.rows;
     });
-    return page.evaluate(() => {
+    return page.evaluate(initialFit => {
       const t = fixture.terms[0];
       const b = t.buffer.active;
       const screen = t.element.querySelector('.xterm-screen').getBoundingClientRect();
@@ -160,12 +160,12 @@ scenario('returns to the same grid after wide and narrow agy resize cycles', asy
         fits: spareWidth >= -1 && spareWidth < screen.width / t.cols &&
           spareHeight >= -1 && spareHeight < screen.height / t.rows,
         target: resize.threadId === fixture.sessions[0].id &&
-          (resize.generation == null || resize.generation === fixture.starts[0].generation),
+          ((initialFit && resize.generation == null) || resize.generation === fixture.starts[0].generation),
         cursor: b.cursorX <= t.cols && b.cursorY < t.rows,
       };
-    });
+    }, initialFit);
   };
-  const initial = await measure();
+  const initial = await measure(true);
   assert.ok(initial.inside && initial.cursor && initial.fits && initial.target);
   for (const width of [820, 1440, 820, 1440, 1100]) {
     const previous = await page.evaluate(() => fixture.terms[0].cols);
@@ -174,6 +174,12 @@ scenario('returns to the same grid after wide and narrow agy resize cycles', asy
     const current = await measure();
     assert.ok(current.inside && current.cursor && current.fits && current.target);
     await output(page, `\x1b[${current.rows};${current.cols}HX`);
+    const lastCell = await page.evaluate(() => {
+      const t = fixture.terms[0];
+      const b = t.buffer.active;
+      return b.getLine(b.viewportY + t.rows - 1)?.getCell(t.cols - 1)?.getChars();
+    });
+    assert.equal(lastCell, 'X');
     assert.deepEqual(await visible(page), ['menu', 'X'.padStart(current.cols)]);
     await output(page, '\x1b[2K\x1b[H');
   }
