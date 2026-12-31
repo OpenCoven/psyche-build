@@ -2456,7 +2456,9 @@
         // The projects chosen in the title bar; none means all of them.
         projectFilter: PsycheSessions.parseProjectFilter(saved.projectFilter),
         shellSuggestions: saved.shellSuggestions !== false,
-        sessionTitles: ["off", "model"].indexOf(saved.sessionTitles) === -1 ? "device" : saved.sessionTitles,
+        // "model" is not offered until the app starts agents with a prompt again
+        // (#751). A development build may have saved it.
+        sessionTitles: saved.sessionTitles === "off" ? "off" : "device",
         // Where folder dialogs start: the choice made in Settings, then the
         // place the last project was saved.
         projectsLocation: savedPath(saved.projectsLocation),
@@ -8070,8 +8072,8 @@
   }
   /**
    * Ask a small model to name the task. The prompt is all it is sent, and
-   * only when the user chose this in Settings. Nothing waits for the answer,
-   * and without one the session keeps its name.
+   * only when the setting is "model", which Settings does not offer for now.
+   * Nothing waits for the answer, and without one the session keeps its name.
    */
   async function nameSessionFromPrompt(thread, prompt) {
     if (settings.sessionTitles !== "model") return;
