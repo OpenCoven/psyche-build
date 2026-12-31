@@ -151,6 +151,28 @@ describe('native terminal image drop targeting', () => {
     expect(acceptsImageDrop({ ...running, closeStarted: true })).toBe(false);
   });
 
+  it.each([
+    ['MacIntel', 2, 2, 620, 180],
+    ['MacIntel', 2, 2.5, 496, 144],
+    ['Win32', 2, 2, 310, 90],
+  ] as const)('maps %s native drops at display scale %s and DPR %s once', (platform, scale, dpr, x, y) => {
+    const hits: number[][] = [];
+    const resolve = compileFunction<(point: {x: number; y: number}, factor: number) => unknown>(
+      functionSource('resolveImageDropTarget'), {
+        window: { navigator: { platform }, devicePixelRatio: dpr },
+        PsycheTerminalInput: inputModule,
+        document: { elementFromPoint(left: number, top: number) {
+          hits.push([left, top]);
+          return { closest: () => ({ dataset: { threadId: left < 400 ? 'left' : 'right' } }) };
+        } },
+        findThread: (id: string) => id,
+        acceptsImageDrop: () => true,
+      },
+    );
+    expect(resolve({ x: 620, y: 180 }, scale)).toBe(x < 400 ? 'left' : 'right');
+    expect(hits).toEqual([[x, y]]);
+  });
+
   it('resolves physical coordinates to the nearest accepted terminal pane', () => {
     const thread = { id: 'thread-a', status: 'running', ptyStarted: true };
     const coordinateCalls: Array<[unknown, number]> = [];
@@ -334,6 +356,21 @@ describe('native terminal image drop events', () => {
       'clear',
       'insert:true:/images/b.jpg|/images/a.png',
     ]);
+  });
+
+  it('explains a native drop without file paths and leaves the existing review alone', async () => {
+    const actions: string[] = [];
+    const handle = compileFunction<(event: unknown) => Promise<boolean>>(
+      functionSource('handleTerminalImageDropEvent'), {
+        guardFileDrag: () => true, imageDropScaleFactor: 1,
+        resolveImageDropTarget: () => ({}), setImageDropTarget: () => {},
+        clearImageDropTarget: () => actions.push('clear'),
+        insertDroppedImages: async () => { actions.push('insert'); return true; },
+        toast: (message: string) => actions.push(message),
+      },
+    );
+    expect(await handle({ payload: { type: 'drop', paths: [] } })).toBe(false);
+    expect(actions).toEqual(['clear', 'No file paths received. Use Attach to choose files.']);
   });
 
   it('warns and does not insert when a drop has no valid target', async () => {
