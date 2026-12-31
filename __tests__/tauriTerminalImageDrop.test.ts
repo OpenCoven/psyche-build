@@ -399,6 +399,33 @@ describe('native terminal image drop events', () => {
 });
 
 describe('native terminal image drop wiring', () => {
+  it('listens once on the current webview when Finder targets the view instead of the window', async () => {
+    const calls: string[] = [];
+    const drop = () => {};
+    const install = compileFunction<() => Promise<boolean>>(functionSource('installTerminalImageDrop'), {
+      currentWindow: {
+        scaleFactor: async () => 2,
+        onDragDropEvent: async () => calls.push('window'),
+      },
+      window: {
+        __TAURI__: { webview: { getCurrentWebview: () => ({
+          onDragDropEvent: async (handler: unknown) => {
+            expect(handler).toBe(drop);
+            calls.push('webview');
+          },
+        }) } },
+        addEventListener: () => {},
+      },
+      imageDropScaleFactor: 1,
+      handleTerminalImageDropEvent: drop,
+      cancelTerminalDrag: () => {},
+      clearImageDropTarget: () => {},
+      setStatus: () => {},
+    });
+    await expect(install()).resolves.toBe(true);
+    expect(calls).toEqual(['webview']);
+  });
+
   it('awaits scale and listener registration, tracks scale changes, and clears on blur', async () => {
     const actions: string[] = [];
     const listeners: {

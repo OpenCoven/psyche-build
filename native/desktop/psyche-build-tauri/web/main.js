@@ -3957,7 +3957,11 @@
           cancelTerminalDrag();
         });
       }
-      await currentWindow.onDragDropEvent(handleTerminalImageDropEvent);
+      // In a multi-webview window Finder targets the WKWebView itself.
+      // Subscribe once. Registering both targets can duplicate a labeled drop.
+      var webview = window.__TAURI__?.webview?.getCurrentWebview?.();
+      var dropTarget = typeof webview?.onDragDropEvent === "function" ? webview : currentWindow;
+      await dropTarget.onDragDropEvent(handleTerminalImageDropEvent);
       window.addEventListener("blur", cancelTerminalDrag);
       return true;
     } catch (error) {
