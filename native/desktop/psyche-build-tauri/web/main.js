@@ -3857,7 +3857,13 @@
   }
 
   function resolveImageDropTarget(position, scaleFactor) {
-    var cssPosition = PsycheTerminalInput.physicalToCssPosition(position, scaleFactor);
+    // Wry 0.55 on macOS reports AppKit points despite the PhysicalPosition
+    // type. Only page zoom remains to be applied there. Never retry another
+    // coordinate system on a miss, since that could target another pane.
+    if (!Number.isFinite(scaleFactor) || scaleFactor <= 0) return null;
+    var appKit = typeof window !== "undefined" && /^Mac/.test(window.navigator?.platform || "");
+    var unitsPerCssPixel = appKit ? window.devicePixelRatio / scaleFactor : scaleFactor;
+    var cssPosition = PsycheTerminalInput.physicalToCssPosition(position, unitsPerCssPixel);
     if (!cssPosition) return null;
     var element = document.elementFromPoint(cssPosition.x, cssPosition.y);
     var pane = element && typeof element.closest === "function"
@@ -3920,7 +3926,11 @@
       toast("Drop files onto a running terminal pane");
       return false;
     }
-    return insertDroppedImages(thread, Array.isArray(payload.paths) ? payload.paths : []);
+    if (!Array.isArray(payload.paths) || payload.paths.length === 0) {
+      toast("No file paths received. Use Attach to choose files.");
+      return false;
+    }
+    return insertDroppedImages(thread, payload.paths);
   }
 
   async function installTerminalImageDrop() {
@@ -5076,10 +5086,8 @@
       if (terminalController && typeof terminalController.markPtyStarted === "function") {
         terminalController.markPtyStarted(
           ptyStartAttempt,
-          ptyStartResult && Number.isSafeInteger(ptyStartResult.generation) &&
-            ptyStartResult.generation > 0
-            ? ptyStartResult.generation
-            : undefined
+          generation ?? undefined,
+          "tmux"
         ).catch(function () {});
       }
       syncThreadPaneMetadata(thread);
