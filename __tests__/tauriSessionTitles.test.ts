@@ -277,16 +277,22 @@ describe('the setting', () => {
   it('names on this device unless told otherwise', () => {
     expect(['{}', null, 'not json', '{"sessionTitles":"cloud"}', '{"sessionTitles":true}'].map(load))
       .toEqual(Array(5).fill('device'));
-    expect(['off', 'device', 'model'].map((value) => load(JSON.stringify({ sessionTitles: value }))))
-      .toEqual(['off', 'device', 'model']);
+    expect(['off', 'device'].map((value) => load(JSON.stringify({ sessionTitles: value }))))
+      .toEqual(['off', 'device']);
   });
 
-  it('says where the prompt goes', () => {
+  it('cannot be set to use a model, not even by a choice saved while it was offered', () => {
+    expect(load('{"sessionTitles":"model"}')).toBe('device');
+  });
+
+  it('offers no model, which nothing in the app could use yet', () => {
     const html = readFileSync(join(web, 'index.html'), 'utf8');
     const section = html.slice(html.indexOf('id="session-titles"') - 400, html.indexOf('id="session-titles"') + 900);
     expect(section).toContain('Name sessions automatically');
-    for (const option of ['Off', 'On this device', 'Use a model']) expect(section).toContain(`>${option}</option>`);
-    expect(section).toMatch(/id="session-titles-note"[^>]*>[^<]*prompt[^<]*Anthropic/);
+    const select = section.slice(section.indexOf('id="session-titles"')).split('</select>')[0];
+    expect([...select.matchAll(/>([^<]+)<\/option>/g)].map((option) => option[1])).toEqual(['Off', 'On this device']);
+    expect(section).toMatch(/id="session-titles-note"[^>]*>[^<]+</);
+    expect(section).not.toMatch(/Use a model|Anthropic/);
     expect(section).toContain('aria-describedby="session-titles-note"');
   });
 });
