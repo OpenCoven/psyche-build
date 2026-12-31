@@ -483,6 +483,7 @@ export function createTerminalPaneController(
   const ptyWrites: QueuedWrite[] = [];
   let syntheticWrite: QueuedWrite | null = null;
   let activeWrite: QueuedWrite | null = null;
+  let parserGeneration: number | undefined;
   let startup: ReturnType<typeof watchTmuxStartup> | undefined;
   const registrations: TerminalDisposable[] = [];
   const framePrefix = `terminal-pane:${options.paneId}:`;
@@ -782,6 +783,17 @@ export function createTerminalPaneController(
     writeInProgress = true;
     if (hidden) lastHiddenDrainAt = now();
     try {
+      // Old output can remain queued across reattachment. Fence the parser
+      // in delivery order, not when the replacement starts. A renderer-only
+      // CAN cancels unfinished control strings, and its byte form also clears
+      // an incomplete UTF-8 character. Keep the existing screen and history.
+      const generation = write.generation ?? ptyClient.currentPtyGeneration?.();
+      if (generation != null) {
+        if (parserGeneration !== undefined && parserGeneration !== generation && terminal.parser) {
+          terminal.write(Uint8Array.of(0x18));
+        }
+        parserGeneration = generation;
+      }
       // xterm parses a whole write before its callback. End the probe window
       // at the byte boundary even when a native batch straddles it. Both
       // views go to the same parser in order, with one completion and ack.

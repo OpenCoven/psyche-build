@@ -1272,7 +1272,7 @@ describe('tmux attach probes with the vendored xterm parser', () => {
       sequence = 0;
       await controller.markPtyStarted(controller.prepareForPtyStart(), ++generation, transport);
     }
-    async function output(text: string, deferFrame = false) {
+    async function output(text: string | Uint8Array, deferFrame = false) {
       const parsed = new Promise<void>(resolve => {
         const sub = term.onWriteParsed(() => {
           if (controller.rendererSnapshot().writeInProgress) return;
@@ -1413,6 +1413,59 @@ describe('tmux attach probes with the vendored xterm parser', () => {
       '\x1b[4;400;600t', '\x1b[6;10;5t', '\x1b[8;24;80t',
     ]);
     expect(term.modes.sendFocusMode).toBe(true);
+  });
+
+  it.each(['\x1b[5', '\x1b]10;?', '\x1bP$qm'])(
+    'cancels incomplete control %j before the next generation without a PTY reply',
+    async prefix => {
+      const { data, start, output, controller, invoke } = await pane();
+      await start();
+      await output(prefix);
+      expect(controller.markPtyExited(1)).toBe(true);
+      await start();
+      await output('new shell');
+      expect(data).toEqual([]);
+      expect(controller.tail(1)).toBe('new shell');
+      expect(invoke.mock.calls.filter(([cmd]) => cmd === 'pty_ack')).toHaveLength(2);
+    },
+  );
+
+  it('orders cancellation after queued old output and before the next tmux startup', async () => {
+    const { data, start, output, controller, invoke } = await pane();
+    await start();
+    const pending = output('old\r\n\x1b]10;?', true);
+    expect(controller.markPtyExited(1)).toBe(true);
+    await start('tmux');
+    await pending;
+    await output(theme + attributes + sync + 'new');
+    expect(controller.tail(2)).toBe('old\nnew');
+    expect(data).toEqual([]);
+    expect(invoke.mock.calls.filter(([cmd]) => cmd === 'pty_ack')).toHaveLength(1);
+  });
+
+  it('never completes an old UTF-8 character with the replacement’s bytes', async () => {
+    const { data, start, output, controller } = await pane();
+    await start('tmux');
+    await output('history ');
+    await output(Uint8Array.of(0xe9, 0x9b));
+    expect(controller.markPtyExited(1)).toBe(true);
+    await start('tmux');
+    await output(Uint8Array.of(0xaa, 110, 101, 119));
+    expect(controller.tail(1)).toBe('history new');
+    expect(data).toEqual([]);
+  });
+
+  it('allows live CSI, OSC, DCS and UTF-8 sequences to span batches', async () => {
+    const { data, start, output, controller } = await pane();
+    await start();
+    await output('\x1b[5');
+    await output('n\x1b]10;?');
+    await output('\x07\x1bP$qm');
+    await output('\x1b\\');
+    await output(Uint8Array.of(0xe9, 0x9b));
+    await output(Uint8Array.of(0xaa));
+    expect(controller.tail(1)).toBe('雪');
+    expect(data).toEqual(['\x1b[0n', expect.stringContaining(']10;rgb:'), '\x1bP1$r0m\x1b\\']);
   });
 
   it('ends negotiation at the colour requests when tmux 3.6/3.7 omits the sync probe', async () => {
