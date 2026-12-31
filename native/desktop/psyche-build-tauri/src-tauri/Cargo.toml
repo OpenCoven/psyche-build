@@ -2,10 +2,9 @@
 name = "psyche-build-tauri"
 version = "0.0.6"
 edition = "2021"
-# tauri-plugin-macos-fps, which removes WKWebView's 60 Hz cap for direct
-# macOS distribution, requires Rust 1.85. CI and release builds remain pinned
-# to Rust 1.95.0 in the repository toolchain file and workflows.
-rust-version = "1.85"
+# tauri 2.13 and its runtime crates require Rust 1.92. CI and release builds
+# remain pinned to Rust 1.95.0 in the repository toolchain file and workflows.
+rust-version = "1.92"
 
 [lib]
 name = "psyche_build_tauri_lib"
@@ -16,12 +15,11 @@ tauri-build = { version = "2", features = [] }
 
 [dev-dependencies]
 # Keep in sync with the locked tauri-runtime-wry adapter.
-tauri-runtime = "=2.11.3"
-# tauri 2.11 asks for tauri-macros ^2.6.3, which 2.7 and later satisfy, but
-# their menu macro needs an error variant only tauri 2.12 has. Hold both on
-# 2.6 until tauri itself moves to 2.12.
-tauri-macros = "~2.6.3"
-tauri-codegen = "~2.6.3"
+tauri-runtime = "=2.13.1"
+# tauri 2.13 asks for tauri-macros ~2.8.1, and tauri-build 2.8 for
+# tauri-codegen ~2.8.1. Hold both on 2.8 and move them only with tauri.
+tauri-macros = "~2.8.1"
+tauri-codegen = "~2.8.1"
 
 [dependencies]
 # tauri-build validates macOSPrivateApi against this entry even though Tauri cfg-gates it off non-macOS targets.
@@ -67,12 +65,12 @@ objc2-foundation = { version = "0.3.2", features = ["NSData", "NSDictionary", "N
 objc2-web-kit = { version = "0.3.2", features = ["block2", "WKNavigation", "WKNavigationDelegate", "WKSnapshotConfiguration", "WKWebView"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-webview2-com = "0.38"
-windows = { version = "0.61", features = ["Win32_Foundation", "Win32_System_IO", "Win32_System_Threading"] }
+webview2-com = "0.39"
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_IO", "Win32_System_Threading"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-gtk = "0.18"
-webkit2gtk = { version = "2", features = ["v2_40"] }
+gtk = "0.19"
+webkit2gtk = { version = "3", features = ["v2_40"] }
 
 
 [profile.release]

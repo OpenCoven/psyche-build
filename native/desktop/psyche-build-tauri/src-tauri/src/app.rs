@@ -17,8 +17,13 @@ use super::*;
 
 #[cfg(test)]
 mod tests {
+    // On macOS the locked runtime applies `profile_identifier`, then
+    // `data_store_identifier`. The acceptance windows set their store with the
+    // direct setter, so it is the store applied only while the converted window
+    // config brings no profile identifier of its own.
     #[test]
-    fn acceptance_pinned_runtime_conversion_requires_direct_store_setter() {
+    #[allow(deprecated)]
+    fn acceptance_store_setter_is_not_overridden_by_a_converted_profile() {
         let store = [42; 16];
         let config = tauri::utils::config::WindowConfig {
             data_store_identifier: Some(store),
@@ -26,7 +31,8 @@ mod tests {
         };
         let attributes = tauri_runtime::webview::WebviewAttributes::from(&config);
         // This is the actual locked runtime conversion, not a source-text proxy.
-        assert_eq!(attributes.data_store_identifier, None);
+        assert_eq!(attributes.data_store_identifier, Some(store));
+        assert_eq!(attributes.profile_identifier, None);
     }
 }
 
@@ -212,7 +218,8 @@ pub fn run() {
         .setup(move |app| {
             if let Some(profile) = acceptance::profile() {
                 for window in &acceptance_windows {
-                    // The locked runtime drops WindowConfig's store identifier.
+                    // Set the store here, after the config is converted. A
+                    // profile identifier would take precedence; none is set.
                     tauri::WebviewWindowBuilder::from_config(app, window)?
                         .data_store_identifier(profile.main_store)
                         .incognito(false)

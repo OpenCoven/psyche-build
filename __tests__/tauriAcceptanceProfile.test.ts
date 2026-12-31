@@ -52,6 +52,13 @@ describe('explicit native acceptance profile', () => {
     expect(app.indexOf('acceptance::initialize')).toBeLessThan(app.indexOf('tauri::Builder::default'));
     expect(app).toContain('window.create = false');
     expect(app).toContain('.data_store_identifier(profile.main_store)');
+    // A window's profile identifier would win over the store set above.
+    const config = JSON.parse(read('src-tauri/tauri.conf.json'));
+    for (const window of config.app.windows) {
+      expect(Object.keys(window)).not.toContain('profileIdentifier');
+      expect(Object.keys(window)).not.toContain('profile-identifier');
+    }
+    expect(app + lib).not.toContain('.profile_identifier(');
     expect(app).toContain('.incognito(false)');
     expect(app.indexOf('tauri_plugin_macos_fps::init()'))
       .toBeLessThan(app.indexOf('tauri::WebviewWindowBuilder::from_config'));

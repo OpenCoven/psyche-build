@@ -563,4 +563,97 @@ describe('security and supply-chain baseline contract', () => {
       expect(entry.match(/update-types:/g)).toHaveLength(1);
     }
   });
+
+  it('moves every held Tauri pin with the locked tauri', () => {
+    // A tauri upgrade that leaves a held pin behind either fails to resolve or
+    // locks a second copy of the crate next to the one tauri uses.
+    const manifest = readFileSync(path.resolve(desktopManifestPath), 'utf8');
+    const lock = lockedPackages();
+    const heldPins = [...manifest.matchAll(/^(tauri-[a-z-]+) *= *"([=~])(\d+\.\d+\.\d+)"$/gm)];
+    expect(heldPins.map(([, name]) => name).sort()).toEqual(['tauri-codegen', 'tauri-macros', 'tauri-runtime']);
+    for (const [, name, operator, pinned] of heldPins) {
+      const locked = lock.filter((entry) => entry.name === name).map((entry) => entry.version);
+      expect(locked, `one locked ${name}`).toHaveLength(1);
+      if (operator === '=') {
+        expect(locked[0], name).toBe(pinned);
+      } else {
+        expect(majorMinor(locked[0]!), name).toBe(majorMinor(pinned!));
+        expect(compareVersions(locked[0]!, pinned!), name).toBeGreaterThanOrEqual(0);
+      }
+    }
+  });
+
+  it('keeps the direct webview crates on the versions wry uses', () => {
+    // The app passes wry's own webview handles to these crates (browser_focus.rs
+    // and lib.rs). A direct requirement on another line compiles a second copy
+    // whose types do not match, and only the Windows or Linux build fails.
+    const manifest = readFileSync(path.resolve(desktopManifestPath), 'utf8');
+    const lock = lockedPackages();
+    const wry = lock.filter((entry) => entry.name === 'wry');
+    expect(wry).toHaveLength(1);
+    const sections: Record<string, string[]> = {
+      windows: ['webview2-com', 'windows'],
+      linux: ['gtk', 'webkit2gtk'],
+    };
+    for (const [os, crates] of Object.entries(sections)) {
+      const section =
+        new RegExp(`^\\[target\\.'cfg\\(target_os = "${os}"\\)'\\.dependencies\\]\\n((?:(?!\\[).*\\n)*)`, 'm').exec(
+          manifest,
+        )?.[1] ?? '';
+      for (const name of crates) {
+        const requirement = new RegExp(`^${name} *= *(?:"([^"]+)"|\\{[^}\\n]*\\bversion *= *"([^"]+)")`, 'm').exec(
+          section,
+        );
+        expect(requirement, `${name} in the ${os} dependencies`).not.toBeNull();
+        const wanted = requirement![1] ?? requirement![2]!;
+        const edge = wry[0]!.dependencies.find((dependency) => dependency.split(' ')[0] === name);
+        expect(edge, `wry depends on ${name}`).toBeDefined();
+        const used =
+          edge!.split(' ')[1] ?? lock.filter((entry) => entry.name === name).map((entry) => entry.version)[0]!;
+        expect(caretMatches(wanted, used), `${name} "${wanted}" must accept wry's ${used}`).toBe(true);
+      }
+    }
+  });
 });
+
+const desktopManifestPath = 'native/desktop/psyche-build-tauri/src-tauri/Cargo.toml';
+
+function lockedPackages(): Array<{ name: string; version: string; dependencies: string[] }> {
+  const lock = readFileSync(
+    path.resolve('native/desktop/psyche-build-tauri/src-tauri/Cargo.lock'),
+    'utf8',
+  ).replaceAll('\r\n', '\n');
+  return lock
+    .split('[[package]]\n')
+    .slice(1)
+    .map((block) => ({
+      name: /^name = "([^"]+)"$/m.exec(block)?.[1] ?? '',
+      version: /^version = "([^"]+)"$/m.exec(block)?.[1] ?? '',
+      dependencies: [...block.matchAll(/^ "([^"]+)",?$/gm)].map(([, dependency]) => dependency!),
+    }));
+}
+
+function majorMinor(version: string): string {
+  return version.split('.').slice(0, 2).join('.');
+}
+
+function compareVersions(left: string, right: string): number {
+  const a = left.split(/[.+-]/).slice(0, 3).map(Number);
+  const b = right.split(/[.+-]/).slice(0, 3).map(Number);
+  for (let index = 0; index < 3; index += 1) {
+    if (a[index] !== b[index]) return (a[index] ?? 0) - (b[index] ?? 0);
+  }
+  return 0;
+}
+
+/** Whether a Cargo caret requirement such as "0.39" or "3" accepts a version. */
+function caretMatches(requirement: string, version: string): boolean {
+  const wanted = requirement.split('.').map(Number);
+  const actual = version.split(/[.+-]/).slice(0, 3).map(Number);
+  const significant = wanted.findIndex((part) => part !== 0);
+  const fixed = significant === -1 ? wanted.length : significant + 1;
+  for (let index = 0; index < fixed; index += 1) {
+    if (actual[index] !== wanted[index]) return false;
+  }
+  return compareVersions(version, [...wanted, 0, 0].slice(0, 3).join('.')) >= 0;
+}
