@@ -6,7 +6,7 @@
 
 - A new session appears in the sidebar at once, on top of its project and selected, while its shell is still starting. If it cannot start, the row goes away and the error is shown.
 - Sessions can be put in any order: drag a row within its project, or press ⌥↑ or ⌥↓ on it. The order is saved.
-- Sessions name themselves after the agent they run, then by the title that agent sets for its terminal. Settings can turn this off. A third choice, Use a model, sends the prompt to Anthropic through the signed-in Claude CLI when the app starts an agent with one; the app has no control that does so yet.
+- Sessions name themselves after the agent they run, then by the title that agent sets for its terminal. Settings can turn this off.
 
 ### Changed
 
