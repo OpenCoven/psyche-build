@@ -3416,6 +3416,20 @@
           sample.generation !== thread.ptyGeneration || sample.lifecycle !== thread.ptyLifecycleToken) return;
       thread.atPrompt = session.atPrompt === true;
       thread.promptCwd = typeof session.cwd === "string" ? session.cwd : "";
+      // Keep the same prompt across repeated samples, but retire it on loss
+      // even if the same client later returns to the same directory.
+      var prompt = thread.shellPrompt;
+      if (!thread.atPrompt || !prompt || prompt.generation !== sample.generation ||
+          prompt.lifecycle !== sample.lifecycle || prompt.turn !== sample.turn || prompt.cwd !== thread.promptCwd) {
+        thread.shellPrompt = thread.atPrompt ? {
+          generation: sample.generation, lifecycle: sample.lifecycle, turn: sample.turn, cwd: thread.promptCwd,
+        } : null;
+        if (prompt && thread.shellSuggestion) {
+          thread.shellSuggestion.awaiting = true;
+          thread.shellSuggestion.anchor = null;
+          hideShellSuggestion(thread);
+        }
+      }
       if (thread.atPrompt) scheduleShellSuggestion(thread);
       var mark = PsycheSessions.agentMark(session.agent);
       var agent = mark ? mark.id : null;
@@ -3527,6 +3541,14 @@
       await shellListing(root, directory), request
     ));
   }
+  function currentShellPrompt(thread) {
+    var prompt = thread.shellPrompt;
+    return prompt && thread.atPrompt && thread.ptyStarted && thread.status === "running" &&
+      isLiveThread(thread) && !thread.closeStarted && Number.isSafeInteger(thread.ptyGeneration) &&
+      thread.ptyGeneration > 0 && prompt.generation === thread.ptyGeneration &&
+      prompt.lifecycle === thread.ptyLifecycleToken && prompt.turn === (thread.promptTurn || 0) &&
+      prompt.cwd === thread.promptCwd ? prompt : null;
+  }
   function scheduleShellSuggestion(thread) {
     var suggestion = thread && thread.shellSuggestion;
     if (!suggestion || suggestion.frame) return;
@@ -3538,6 +3560,7 @@
   function hideShellSuggestion(thread) {
     var suggestion = thread && thread.shellSuggestion;
     if (!suggestion) return;
+    suggestion.request++;
     suggestion.remainder = "";
     suggestion.count = 0;
     if (suggestion.ghost) suggestion.ghost.hidden = true;
@@ -3548,7 +3571,8 @@
     var cursor = shellCursor(term);
     var request = ++suggestion.request;
     var focused = thread.host && thread.host.contains(document.activeElement);
-    if (settings.shellSuggestions === false || !focused || thread.atPrompt !== true ||
+    var prompt = currentShellPrompt(thread);
+    if (settings.shellSuggestions === false || !focused || !prompt ||
         suggestion.awaiting || !cursor || isDormantThread(thread)) {
       return hideShellSuggestion(thread);
     }
@@ -3562,7 +3586,9 @@
       ? { text: history, count: 1, source: "history" }
       : await shellCompletion(thread, typed);
     if (request !== suggestion.request) return false;
-    if (!found || !found.text || !PsycheTerminalInput.isPlainText(found.text)) {
+    if (currentShellPrompt(thread) !== prompt || thread.term !== term ||
+        !thread.host.contains(document.activeElement) || settings.shellSuggestions === false ||
+        !found || !found.text || !PsycheTerminalInput.isPlainText(found.text)) {
       return hideShellSuggestion(thread);
     }
     var room = PsycheTerminalInput.roomAfterCursor(line, cursor.x, term.cols);
@@ -3626,7 +3652,7 @@
     // not the shell, until the next look at the pane says otherwise.
     if (/[\r\x03\x04\x02]/.test(data)) {
       // Only a lone Enter: keys sent with it, as in a paste, aren't on screen yet.
-      var typed = data === "\r" && thread.atPrompt === true && settings.shellSuggestions !== false
+      var typed = data === "\r" && currentShellPrompt(thread) && settings.shellSuggestions !== false
         ? shellTypedNow(thread)
         : null;
       if (typed) shellHistoryFor(thread.projectId).add(typed, thread.promptCwd || "");
@@ -3634,6 +3660,7 @@
       suggestion.awaiting = true;
       suggestion.anchor = null;
       thread.atPrompt = false;
+      thread.shellPrompt = null;
       hideShellSuggestion(thread);
       scheduleSessionActivity(true);
       return;
@@ -3642,8 +3669,9 @@
       var cursor = shellCursor(thread.term);
       suggestion.awaiting = false;
       // Typed ahead while a command still ran: where the prompt ends is unknown.
-      suggestion.anchor = cursor && thread.atPrompt === true ? { x: cursor.x, y: cursor.y } : null;
+      suggestion.anchor = cursor && currentShellPrompt(thread) ? { x: cursor.x, y: cursor.y } : null;
     }
+    hideShellSuggestion(thread);
     suggestion.unechoed = true;
     scheduleShellSuggestion(thread);
   }
@@ -3651,6 +3679,12 @@
     var suggestion = thread.shellSuggestion;
     if (event.type !== "keydown" || !suggestion || !suggestion.remainder ||
         !suggestion.ghost || suggestion.ghost.hidden || event.metaKey || event.shiftKey) return false;
+    var prompt = currentShellPrompt(thread);
+    if (!prompt || settings.shellSuggestions === false || event.isComposing ||
+        !thread.host.contains(document.activeElement)) {
+      hideShellSuggestion(thread);
+      return false;
+    }
     var text = "";
     if ((event.key === "ArrowRight" || event.key === "End") && !event.ctrlKey && !event.altKey) {
       text = suggestion.remainder;
@@ -3664,8 +3698,14 @@
     }
     if (!text || !PsycheTerminalInput.isPlainText(text)) return false;
     event.preventDefault();
-    hideShellSuggestion(thread);
-    routeTerminalData(thread, text);
+    // A preceding write can delay this completion until another client is
+    // active. Reuse the queue's guarded path without changing ordinary input.
+    noteShellInput(thread, text);
+    noteThreadInput(thread, text);
+    sendToThread(thread, text, {
+      current: function () { return currentShellPrompt(thread) === prompt; },
+      validate: function () { return settings.shellSuggestions !== false; },
+    });
     return true;
   }
   function attachShellSuggestions(thread, term) {

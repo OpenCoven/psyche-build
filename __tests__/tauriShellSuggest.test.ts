@@ -224,6 +224,7 @@ describe('suggestions in a shell pane', () => {
     let keyHandler: (event: Record<string, any>) => boolean = () => true;
     const thread: Thread = {
       id: 't', kind: 'shell', projectId: 'p', worktreePath: '/repo', atPrompt: true, promptCwd: '/repo',
+      status: 'running', ptyStarted: true, ptyGeneration: 1, ptyLifecycleToken: 1,
       host: {
         contains: (element: unknown) => element === textarea,
         querySelector: (selector: string) => (selector === '.xterm-screen' ? screen : null),
@@ -238,11 +239,14 @@ describe('suggestions in a shell pane', () => {
     const names = ['shellHistoryFor', 'shellSuggestionState', 'isShellThread', 'shellCursor', 'shellCompletionRoot',
       'shellListing', 'shellScripts', 'shellCompletion', 'scheduleShellSuggestion', 'hideShellSuggestion',
       'updateShellSuggestion', 'drawShellSuggestion', 'shellCharWidth', 'shellTypedNow', 'noteShellInput', 'acceptShellSuggestion',
-      'attachShellSuggestions'];
+      'attachShellSuggestions', 'isLiveThread', 'currentShellPrompt', 'refreshSessionActivity', 'createThreadPtyIoQueue', 'sendToThread'];
     let api: Record<string, (...args: any[]) => any> = {};
     let parsed = () => {};
     const routeTerminalData = (target: Thread, data: string) => {
       api.noteShellInput(target, data);
+      echo(data);
+    };
+    const echo = (data: string) => {
       sent.push(data);
       if (shell.late) {
         shell.late.push(data);
@@ -251,15 +255,25 @@ describe('suggestions in a shell pane', () => {
         parsed();
       }
     };
+    let waiting = true;
+    const ipc = async (command: string, args: { root: string; path: string; bytes: number[] }) => {
+      if (command === 'native_session_activity') return [{ id: 't', atPrompt: waiting, cwd: '/repo' }];
+      if (command === 'pty_write') return echo(Buffer.from(args.bytes).toString());
+      return invoke(command, args);
+    };
     api = Function(
       'settings', 'document', 'requestAnimationFrame', 'invoke', 'findProject', 'isDormantThread',
-      'PsycheTerminalInput', 'scheduleSessionActivity', 'routeTerminalData',
+      'PsycheTerminalInput', 'scheduleSessionActivity', 'routeTerminalData', 'thread',
       `"use strict"; var shellHistories = new Map(), shellListings = new Map(), shellCharWidths = new Map(), SHELL_LISTING_TTL_MS = 4000;
+      var state = { threads: [thread] }, sessionActivityAt = 0, findThread = () => thread;
+      var PsycheSessions = { agentMark: () => null }, nameSessionOnDevice = () => false;
+      var MAX_PENDING_PTY_INPUT_BYTES = 65536, MAX_PENDING_PTY_INPUT_WRITES = 16;
+      var noteThreadInput = () => {};
       ${names.map(functionSource).join('\n')}
-      return { ${names.join(', ')} };`,
-    )(settings, document, (callback: () => void) => frames.push(callback), invoke,
+      return { detach: () => { state.threads = []; }, ${names.join(', ')} };`,
+    )(settings, document, (callback: () => void) => frames.push(callback), ipc,
       (id: string) => (id === 'p' ? { id: 'p', root: '/repo' } : null), () => false,
-      input, scheduleSessionActivity, routeTerminalData);
+      input, scheduleSessionActivity, routeTerminalData, thread);
     api.attachShellSuggestions(thread, thread.term);
     print('$ ');
     parsed();
@@ -288,7 +302,14 @@ describe('suggestions in a shell pane', () => {
       const shown = ghosts.at(-1);
       return shown && !shown.hidden ? shown.textContent : '';
     };
-    const atPrompt = () => { thread.atPrompt = true; };
+    const atPrompt = () => {
+      thread.atPrompt = true;
+      thread.shellPrompt = {
+        generation: thread.ptyGeneration, lifecycle: thread.ptyLifecycleToken,
+        turn: thread.promptTurn || 0, cwd: thread.promptCwd,
+      };
+    };
+    atPrompt();
     const echoNow = async () => {
       const late = shell.late ?? [];
       shell.late = null;
@@ -300,9 +321,78 @@ describe('suggestions in a shell pane', () => {
       held.splice(index, 1)[0]();
       await settle();
     };
+    const sample = async (atPrompt: boolean) => {
+      waiting = atPrompt;
+      await api.refreshSessionActivity();
+    };
     const focus = () => { document.activeElement = textarea; };
-    return { thread, type, typeChunk, press, echoNow, release, focus, settle, ghost, ghosts, sent, invoke, settings, shell, document, atPrompt, scheduleSessionActivity, handlers, rows };
+    const detach = () => { api.detach(); };
+    return { thread, detach, type, typeChunk, sample, press, echoNow, release, focus, settle, ghost, ghosts, sent, invoke, settings, shell, document, atPrompt, scheduleSessionActivity, handlers, rows };
   }
+
+  it('removes a visible suggestion immediately when a fresh sample reports prompt loss', async () => {
+    const pane = page();
+    await pane.type('git sta');
+    expect(pane.ghost()).not.toBe('');
+    const before = [...pane.sent];
+    await pane.sample(false);
+    expect(pane.ghost()).toBe('');
+    expect(await pane.press('ArrowRight')).toBe(true);
+    expect(pane.sent).toEqual(before);
+  });
+
+  it.each(['ptyGeneration', 'ptyLifecycleToken'])('refuses an old prompt after changing %s', async key => {
+    const pane = page();
+    await pane.type('git sta');
+    expect(pane.ghost()).not.toBe('');
+    const before = [...pane.sent];
+    pane.thread[key]++;
+    expect(await pane.press('ArrowRight')).toBe(true);
+    expect(pane.sent).toEqual(before);
+    await pane.type('t');
+    expect(pane.ghost()).toBe('');
+  });
+
+  it.each(['prompt', 'ptyGeneration'])('discards pending completion on %s loss', async key => {
+    const pane = page({ listing: { '/repo': [{ name: 'README.md', is_dir: false }] } });
+    pane.shell.holdListing = true;
+    await pane.type('cat R');
+    if (key === 'prompt') await pane.sample(false);
+    else pane.thread[key]++;
+    await pane.release(0);
+    expect(pane.ghost()).toBe('');
+    expect(await pane.press('Tab')).toBe(true);
+  });
+
+  it.each(['prompt', 'ptyGeneration', 'ptyLifecycleToken', 'detach'])('rechecks %s when a queued suggestion drains', async key => {
+    const pane = page();
+    await pane.type('git sta');
+    const before = [...pane.sent];
+    let resume!: () => void;
+    pane.thread.ptyIoQueue = {
+      inputTail: new Promise<void>(resolve => { resume = resolve; }), pendingInputBytes: 0, pendingInputWrites: 0,
+    };
+    expect(await pane.press('ArrowRight')).toBe(false);
+    if (key === 'prompt') await pane.sample(false);
+    else if (key === 'detach') pane.detach();
+    else pane.thread[key]++;
+    resume();
+    await pane.thread.ptyIoQueue.inputTail;
+    expect(pane.sent).toEqual(before);
+  });
+
+  it('passes composing keys through and preserves completion across equivalent samples', async () => {
+    const pane = page();
+    await pane.type('git sta');
+    expect(await pane.press('ArrowRight', { isComposing: true })).toBe(true);
+    expect(pane.sent.join('')).toBe('git sta');
+    await pane.sample(true);
+    await pane.settle();
+    expect(pane.ghost()).toBe('tus');
+    await pane.sample(true);
+    expect(await pane.press('ArrowRight')).toBe(false);
+    expect(pane.sent.join('')).toBe('git status');
+  });
 
   it('shows the rest of a line run before, and takes it with the right arrow', async () => {
     const pane = page();
