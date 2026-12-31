@@ -574,9 +574,13 @@ function renderSparkline(doc, values) {
     : doc.createElement('svg');
   svg.setAttribute('class', 'status-sparkline');
   svg.setAttribute('viewBox', `0 0 ${SPARKLINE_WIDTH} ${SPARKLINE_HEIGHT}`);
-  svg.setAttribute('role', 'img');
-  const direction = values.at(-1) > values[0] ? 'higher' : values.at(-1) < values[0] ? 'lower' : 'unchanged';
-  svg.setAttribute('aria-label', `Trend across ${values.length} samples, latest ${direction} compared with the first`);
+  if (values.length < 2) {
+    svg.setAttribute('aria-hidden', 'true');
+  } else {
+    svg.setAttribute('role', 'img');
+    const direction = values.at(-1) > values[0] ? 'higher' : values.at(-1) < values[0] ? 'lower' : 'unchanged';
+    svg.setAttribute('aria-label', `Trend across ${values.length} samples, latest ${direction} compared with the first`);
+  }
 
   const path = typeof doc.createElementNS === 'function'
     ? doc.createElementNS('http://www.w3.org/2000/svg', 'path')

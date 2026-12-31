@@ -1943,6 +1943,19 @@ describe('tauri status controller', () => {
     expect(classTexts(elements.detailBody, 'status-cell-label')).not.toContain('Agent tools');
   });
 
+  it('only announces a trend after two readings', async () => {
+    const { controller, elements, clock } = createHarness({ hidden: true, fetchMetrics: async () => buildNativeSnapshot() });
+    await controller.refresh();
+    controller.toggleMetric('activity');
+    const chart = () => elements.detailBody.querySelector('.status-sparkline');
+    expect(chart()?.attributes.get('aria-hidden')).toBe('true');
+    expect(chart()?.attributes.get('aria-label')).toBeUndefined();
+    await clock.advance(1_000);
+    await controller.refresh();
+    expect(chart()?.attributes.get('role')).toBe('img');
+    expect(chart()?.attributes.get('aria-label')).toContain('Trend across 2 samples');
+  });
+
   it('renders Errors activity with its own peak metadata, diagnostics, and sparkline trend', async () => {
     const { controller, elements, clock } = createHarness({
       hidden: true,
