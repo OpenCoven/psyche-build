@@ -3646,6 +3646,12 @@
   function noteShellInput(thread, data) {
     if (!isShellThread(thread) || !thread.term || PsycheTerminalInput.isTerminalReport(data)) return;
     var suggestion = shellSuggestionState(thread);
+    // Bind just this submission to the completion it depends on, before
+    // Enter retires the prompt. An interrupt or a new prompt breaks the link.
+    var pending = suggestion.pendingCompletion;
+    if (pending && pending.prompt === currentShellPrompt(thread) && /[\r\n]/.test(data)) {
+      suggestion.submission = pending;
+    }
     // Ctrl+Z puts an agent aside. Look at once: titles are the shell's now.
     if (data === "\x1a") scheduleSessionActivity(true);
     // Ctrl+B is tmux's prefix: the keys after it, copy mode's say, go to tmux,
@@ -3711,11 +3717,21 @@
     }
     noteShellInput(thread, text);
     noteThreadInput(thread, text);
-    sendToThread(thread, text, {
-      current: function () { return currentShellPrompt(thread) === prompt; },
-      validate: function () { return settings.shellSuggestions !== false; },
-    }).then(function (sent) {
-      if (!sent && currentShellPrompt(thread) === prompt && thread.terminalController) {
+    var pending = {
+      prompt: prompt,
+      sameClient: function () {
+        return isLiveThread(thread) && thread.ptyStarted && !thread.closeStarted && thread.status === "running" &&
+          thread.ptyGeneration === prompt.generation && thread.ptyLifecycleToken === prompt.lifecycle;
+      },
+      result: sendToThread(thread, text, {
+        current: function () { return currentShellPrompt(thread) === prompt; },
+        validate: function () { return settings.shellSuggestions !== false; },
+      }),
+    };
+    suggestion.pendingCompletion = pending;
+    pending.result.then(function (sent) {
+      if (suggestion.pendingCompletion === pending) suggestion.pendingCompletion = null;
+      if (!sent && pending.sameClient() && thread.terminalController) {
         thread.terminalController.write("\r\n\x1b[31m[pty_write]\x1b[0m Check the command before continuing.\r\n");
       }
     });
@@ -12787,6 +12803,8 @@
       queue = createThreadPtyIoQueue();
       thread.ptyIoQueue = queue;
     }
+    var completion = !attachment && thread.shellSuggestion?.submission;
+    if (completion) thread.shellSuggestion.submission = null;
     var encoded = new TextEncoder().encode(text);
     var pendingBytes = queue.pendingInputBytes;
     var pendingWrites = queue.pendingInputWrites;
@@ -12805,6 +12823,10 @@
     queue.pendingInputWrites = pendingWrites + 1;
     var previous = queue.inputTail;
     var result = previous.then(async function () {
+      // A failed completion leaves a different line on screen. Never submit
+      // that line or replay the dependent Enter on a replacement client.
+      if (completion && (!(await completion.result) || !completion.sameClient() ||
+          thread.ptyIoQueue !== queue)) return false;
       if (queue.closed) return false;
       if (attachment && (!Number.isSafeInteger(originalGeneration) || originalGeneration <= 0 ||
           !attachment.current() || !(await attachment.validate()) || queue.closed ||
