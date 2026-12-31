@@ -419,7 +419,9 @@ describe('suggestions in a shell pane', () => {
     expect(pane.sent.slice(-2)).toEqual(['tus', '\r']);
   });
 
-  it.each(['\r', '\n'])('withholds a dependent %j after a failed completion and reports the failure once', async submit => {
+  it.each([
+    ['\r', '\r'], ['\r', '\n'], ['\n', '\r'], ['\n', '\n'],
+  ])('withholds repeated %j and %j while the same completion is pending', async (submit, repeat) => {
     const pane = page();
     await pane.type('git sta');
     const warning = vi.fn();
@@ -430,10 +432,14 @@ describe('suggestions in a shell pane', () => {
     }));
     expect(await pane.press('ArrowRight')).toBe(false);
     const enter = pane.sendKey(submit);
+    const repeated = pane.sendKey(repeat);
     const next = pane.sendKey('x');
+    const afterText = pane.sendKey(repeat);
     reject();
     await expect(enter).resolves.toBe(false);
+    await expect(repeated).resolves.toBe(false);
     await expect(next).resolves.toBe(true);
+    await expect(afterText).resolves.toBe(false);
     expect(pane.sent.join('')).toBe('git stax');
     expect(warning).toHaveBeenCalledTimes(1);
     expect(warning.mock.calls[0][0]).toContain('[pty_write]');
@@ -444,15 +450,17 @@ describe('suggestions in a shell pane', () => {
     expect(pane.thread.ptyIoQueue.pendingInputBytes).toBe(0);
   });
 
-  it('keeps an interrupted line and its following Enter independent of an old completion', async () => {
+  it.each([false, true])('keeps Ctrl+C and subsequent Enter independent (prior Enter: %s)', async prior => {
     const pane = page();
     await pane.type('git sta');
     let reject!: () => void;
     pane.write.mockImplementationOnce(() => new Promise<void>((_, fail) => { reject = fail; }));
     expect(await pane.press('ArrowRight')).toBe(false);
+    const dependent = prior ? pane.sendKey('\r') : null;
     const interrupt = pane.sendKey('\x03');
     const enter = pane.sendKey('\r');
     reject();
+    if (dependent) await expect(dependent).resolves.toBe(false);
     await Promise.all([interrupt, enter]);
     expect(pane.sent.slice(-2)).toEqual(['\x03', '\r']);
   });

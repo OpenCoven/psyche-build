@@ -3646,10 +3646,14 @@
   function noteShellInput(thread, data) {
     if (!isShellThread(thread) || !thread.term || PsycheTerminalInput.isTerminalReport(data)) return;
     var suggestion = shellSuggestionState(thread);
-    // Bind just this submission to the completion it depends on, before
-    // Enter retires the prompt. An interrupt or a new prompt breaks the link.
+    // Enter retires the prompt locally, but until the completion settles
+    // even a repeated Enter could submit the same unfinished command.
     var pending = suggestion.pendingCompletion;
-    if (pending && pending.prompt === currentShellPrompt(thread) && /[\r\n]/.test(data)) {
+    if (pending && data === "\x03") {
+      suggestion.pendingCompletion = null;
+    } else if (pending && /[\r\n]/.test(data) &&
+        (pending.submitted ? pending.sameClient() : pending.prompt === currentShellPrompt(thread))) {
+      pending.submitted = true;
       suggestion.submission = pending;
     }
     // Ctrl+Z puts an agent aside. Look at once: titles are the shell's now.
@@ -3719,6 +3723,7 @@
     noteThreadInput(thread, text);
     var pending = {
       prompt: prompt,
+      submitted: false,
       sameClient: function () {
         return isLiveThread(thread) && thread.ptyStarted && !thread.closeStarted && thread.status === "running" &&
           thread.ptyGeneration === prompt.generation && thread.ptyLifecycleToken === prompt.lifecycle;
