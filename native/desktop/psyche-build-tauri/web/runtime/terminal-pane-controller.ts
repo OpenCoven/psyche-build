@@ -439,6 +439,8 @@ function watchTmuxStartup(parser: NonNullable<TerminalAdapter['parser']>, curren
     parser.registerOscHandler(11, finish),
   ];
   return {
+    get remaining() { return remaining; },
+    finish,
     finished(bytes: number) {
       remaining -= bytes;
       return stage < 0 || remaining <= 0;
@@ -772,7 +774,18 @@ export function createTerminalPaneController(
     writeInProgress = true;
     if (hidden) lastHiddenDrainAt = now();
     try {
-      terminal.write(write.data, () => completeWrite(write));
+      // xterm parses a whole write before its callback. End the probe window
+      // at the byte boundary even when a native batch straddles it. Both
+      // views go to the same parser in order, with one completion and ack.
+      const guard = write.generation !== undefined && write.generation === ptyClient.currentPtyGeneration?.()
+        ? startup : undefined;
+      const limit = guard?.remaining ?? write.data.length;
+      if (guard && write.data.length > limit) {
+        terminal.write(write.data.subarray(0, limit), guard.finish);
+        terminal.write(write.data.subarray(limit), () => completeWrite(write));
+      } else {
+        terminal.write(write.data, () => completeWrite(write));
+      }
     } catch (error) {
       const shouldComplete = writeInProgress && activeWrite === write;
       activeWrite = null;

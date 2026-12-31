@@ -1240,12 +1240,13 @@ describe('tmux attach probes with the vendored xterm parser', () => {
     const data: string[] = [];
     const frames = frameQueue();
     const id = 'startup-probes';
+    const invoke = vi.fn(async (_command: string) => undefined);
     const controller = createTerminalPaneController({
       paneId: id, threadId: id, container: new FakeElement(),
       frameScheduler: new FrameScheduler(frames.requestFrame),
       terminalFactory: () => term, fitAddonFactory: () => null, webglAddonFactory: () => null,
       initialVisibility: visible, ...unavailableObserverFactories,
-      invoke: async () => undefined, onData: value => data.push(value),
+      invoke, onData: value => data.push(value),
     });
     controllers.push(controller);
     let generation = 0;
@@ -1256,14 +1257,18 @@ describe('tmux attach probes with the vendored xterm parser', () => {
     }
     async function output(text: string) {
       const parsed = new Promise<void>(resolve => {
-        const sub = term.onWriteParsed(() => { sub.dispose(); resolve(); });
+        const sub = term.onWriteParsed(() => {
+          if (controller.rendererSnapshot().writeInProgress) return;
+          sub.dispose();
+          resolve();
+        });
       });
       expect(controller.receive({ ...batch(id, ++sequence, [...Buffer.from(text)]), generation })).toBe(true);
       frames.flush();
       await parsed;
       await flushPromises();
     }
-    return { controller, data, term, start, output };
+    return { controller, data, term, start, output, invoke };
   }
 
   it('avoids unsolicited Bash input from the split tmux 3.8 startup exchange on attach and reattach', async () => {
@@ -1314,6 +1319,42 @@ describe('tmux attach probes with the vendored xterm parser', () => {
     await output(theme + 'x'.repeat(4096));
     await output(attributes + sync);
     expect(data).toEqual(replies);
+  });
+
+  it.each([4096, 4096 - theme.length - 2])(
+    'ends the probe window inside a single PTY batch after %i filler bytes with one acknowledgement',
+    async count => {
+      const { data, start, output, invoke, controller } = await pane();
+      await start('tmux');
+      await output(theme + 'x'.repeat(count) + attributes + sync + 'tail');
+      expect(data).toEqual(replies);
+      expect(controller.tail(2).replace('\n', '')).toContain('tail');
+      expect(invoke.mock.calls.filter(([cmd]) => cmd === 'pty_ack')).toHaveLength(1);
+    },
+  );
+
+  it('handles a valid handshake before the boundary and renders a split UTF-8 character once', async () => {
+    const { data, start, output, invoke, controller } = await pane();
+    await start('tmux');
+    await output(theme);
+    const padding = ' '.repeat(4095 - theme.length - attributes.length - sync.length);
+    await output(attributes + sync + padding + '雪' + attributes + sync);
+    expect(data).toEqual(replies);
+    expect(controller.tail(1).trim()).toBe('雪');
+    expect(invoke.mock.calls.filter(([cmd]) => cmd === 'pty_ack')).toHaveLength(2);
+  });
+
+  it('does not acknowledge a replaced batch or end the next attach with a stale completion', async () => {
+    const { data, start, output, invoke, controller } = await pane();
+    await start('tmux');
+    const pending = output('x'.repeat(4100));
+    expect(controller.markPtyExited(1)).toBe(true);
+    await start('tmux');
+    await pending;
+    expect(invoke.mock.calls.filter(([cmd]) => cmd === 'pty_ack')).toHaveLength(0);
+    await output(theme + attributes + sync);
+    expect(data).toEqual([]);
+    expect(invoke.mock.calls.filter(([cmd]) => cmd === 'pty_ack')).toHaveLength(1);
   });
 
   it('ends negotiation at the colour requests when tmux 3.6/3.7 omits the sync probe', async () => {
