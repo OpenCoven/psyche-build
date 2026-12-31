@@ -16,7 +16,9 @@ const tauriConfig = JSON.parse(readFileSync(join(tauriRoot, 'tauri.conf.json'), 
 
 describe('macOS WKWebView frame pacing', () => {
   it('unlocks the native display refresh rate for every Tauri webview', () => {
-    expect(cargoToml).toMatch(/^rust-version = "1\.85"$/m);
+    // tauri-plugin-macos-fps needs Rust 1.85. tauri itself may ask for more.
+    const [, major, minor] = /^rust-version = "(\d+)\.(\d+)"$/m.exec(cargoToml) ?? [];
+    expect(Number(major) * 1000 + Number(minor)).toBeGreaterThanOrEqual(1 * 1000 + 85);
     expect(cargoToml).toMatch(
       /\[target\.'cfg\(target_os = "macos"\)'\.dependencies\][\s\S]*^tauri-plugin-macos-fps = "0\.1\.0"$/m,
     );

@@ -563,4 +563,82 @@ describe('security and supply-chain baseline contract', () => {
       expect(entry.match(/update-types:/g)).toHaveLength(1);
     }
   });
+
+  it('keeps the direct webview crates on the versions tauri and wry use', () => {
+    // The app passes tauri's own webview handles to these crates (browser_focus.rs
+    // and lib.rs). A direct requirement on another line compiles a second copy
+    // whose types do not match, and only the Windows or Linux build fails.
+    const manifest = readFileSync(path.resolve(desktopManifestPath), 'utf8');
+    const lock = lockedPackages();
+    const sections: Record<string, string[]> = {
+      windows: ['webview2-com', 'windows'],
+      linux: ['gtk', 'webkit2gtk'],
+    };
+    for (const owner of ['tauri', 'wry']) {
+      const entries = lock.filter((entry) => entry.name === owner);
+      expect(entries, `one locked ${owner}`).toHaveLength(1);
+      for (const [os, crates] of Object.entries(sections)) {
+        const section =
+          new RegExp(`^\\[target\\.'cfg\\(target_os = "${os}"\\)'\\.dependencies\\]\\n((?:(?!\\[).*\\n)*)`, 'm').exec(
+            manifest,
+          )?.[1] ?? '';
+        for (const name of crates) {
+          const requirement = new RegExp(`^${name} *= *(?:"([^"]+)"|\\{[^}\\n]*\\bversion *= *"([^"]+)")`, 'm').exec(
+            section,
+          );
+          expect(requirement, `${name} in the ${os} dependencies`).not.toBeNull();
+          const wanted = requirement![1] ?? requirement![2]!;
+          const edge = entries[0]!.dependencies.find((dependency) => dependency.split(' ')[0] === name);
+          expect(edge, `${owner} depends on ${name}`).toBeDefined();
+          const used =
+            edge!.split(' ')[1] ?? lock.filter((entry) => entry.name === name).map((entry) => entry.version)[0]!;
+          expect(caretMatches(wanted, used), `${name} "${wanted}" must accept ${owner}'s ${used}`).toBe(true);
+        }
+      }
+    }
+  });
 });
+
+const desktopManifestPath = 'native/desktop/psyche-build-tauri/src-tauri/Cargo.toml';
+
+function lockedPackages(): Array<{ name: string; version: string; dependencies: string[] }> {
+  const lock = readFileSync(
+    path.resolve('native/desktop/psyche-build-tauri/src-tauri/Cargo.lock'),
+    'utf8',
+  ).replaceAll('\r\n', '\n');
+  return lock
+    .split('[[package]]\n')
+    .slice(1)
+    .map((block) => ({
+      name: /^name = "([^"]+)"$/m.exec(block)?.[1] ?? '',
+      version: /^version = "([^"]+)"$/m.exec(block)?.[1] ?? '',
+      dependencies: [...block.matchAll(/^ "([^"]+)",?$/gm)].map(([, dependency]) => dependency!),
+    }));
+}
+
+function compareVersions(left: string, right: string): number {
+  const a = left.split(/[.+-]/).slice(0, 3).map(Number);
+  const b = right.split(/[.+-]/).slice(0, 3).map(Number);
+  for (let index = 0; index < 3; index += 1) {
+    if (a[index] !== b[index]) return (a[index] ?? 0) - (b[index] ?? 0);
+  }
+  return 0;
+}
+
+/**
+ * Whether a Cargo requirement such as "0.39", "^3" or "=0.39.1" accepts a
+ * version. Anything else, and any pre-release, fails closed.
+ */
+function caretMatches(requirement: string, version: string): boolean {
+  if (!/^\d+\.\d+\.\d+$/.test(version)) return false;
+  if (requirement.startsWith('=')) return requirement.slice(1) === version;
+  if (!/^\^?\d+(\.\d+){0,2}$/.test(requirement)) return false;
+  const wanted = requirement.replace(/^\^/, '').split('.').map(Number);
+  const actual = version.split(/[.+-]/).slice(0, 3).map(Number);
+  const significant = wanted.findIndex((part) => part !== 0);
+  const fixed = significant === -1 ? wanted.length : significant + 1;
+  for (let index = 0; index < fixed; index += 1) {
+    if (actual[index] !== wanted[index]) return false;
+  }
+  return compareVersions(version, [...wanted, 0, 0].slice(0, 3).join('.')) >= 0;
+}
