@@ -71,7 +71,9 @@ mod tests {
             assert_eq!(attributes.data_store_identifier, None, "{}", window.label);
             // What `.data_store_identifier(profile.main_store)` sets.
             attributes.data_store_identifier = Some(store);
-            let used = attributes.profile_identifier.or(attributes.data_store_identifier);
+            let used = attributes
+                .profile_identifier
+                .or(attributes.data_store_identifier);
             assert_eq!(used, Some(store), "{}", window.label);
         }
     }
@@ -86,7 +88,10 @@ mod tests {
             .split("[[package]]")
             .find(|entry| entry.contains("\nname = \"tauri-runtime-wry\"\n"))
             .expect("a locked tauri-runtime-wry");
-        assert!(entry.contains("\nversion = \"2.14."), "tauri-runtime-wry left 2.14:{entry}");
+        assert!(
+            entry.contains("\nversion = \"2.14."),
+            "tauri-runtime-wry left 2.14:{entry}"
+        );
     }
 }
 
