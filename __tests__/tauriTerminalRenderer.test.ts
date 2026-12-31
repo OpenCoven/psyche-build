@@ -1232,13 +1232,26 @@ describe('tmux attach probes with the vendored xterm parser', () => {
 
   const colours = '\x1b]10;?\x1b\\\x1b]11;?\x1b\\';
 
-  async function pane() {
+  async function pane(withWindowReports = false) {
     const { createRequire } = await import('node:module');
     const { Terminal } = createRequire(import.meta.url)(resolve('native/desktop/psyche-build-tauri/web/xterm.js'));
-    const term = new Terminal({ allowProposedApi: true });
+    const term = new Terminal({
+      allowProposedApi: true,
+      windowOptions: withWindowReports ? {
+        getWinSizeChars: true, getWinSizePixels: true, getCellSizePixels: true,
+      } : {},
+    });
     // No DOM or operating system clipboard. Exercise actual parser, input and paste paths.
     term.open = () => {
-      term._core._themeService = { colors: { foreground: { rgba: 0xffffffff }, background: { rgba: 255 } } };
+      term._core._themeService = {
+        colors: { foreground: { rgba: 0xffffffff }, background: { rgba: 255 }, ansi: [{ rgba: 255 }] },
+      };
+      if (withWindowReports) {
+        term._core._renderService = {
+          refreshRows() {},
+          dimensions: { css: { canvas: { height: 400, width: 600 }, cell: { height: 10, width: 5 } } },
+        };
+      }
     };
     term._core.textarea = { value: '' };
     const data: string[] = [];
@@ -1381,6 +1394,25 @@ describe('tmux attach probes with the vendored xterm parser', () => {
     expect(data).toEqual([
       expect.stringContaining(']10;rgb:'), expect.stringContaining(']11;rgb:'), ...replies, '\x1b[0n',
     ]);
+  });
+
+  it('isolates late palette, status string, focus and window responses from a replacement PTY', async () => {
+    const { data, start, output, controller, term } = await pane(true);
+    const queries = '\x1b]4;0;?\x07\x1bP$qm\x1b\\\x1b[?1004h\x1b[14t\x1b[16t\x1b[18t';
+    await start();
+    const pending = output(queries);
+    expect(controller.markPtyExited(1)).toBe(true);
+    await start('tmux');
+    term.input(queries);
+    await pending;
+    expect(data.splice(0)).toEqual([queries]);
+    expect(term.modes.sendFocusMode).toBe(false);
+    await output(queries);
+    expect(data).toEqual([
+      '\x1b]4;0;rgb:0000/0000/0000\x1b\\', '\x1bP1$r0m\x1b\\', '\x1b[O',
+      '\x1b[4;400;600t', '\x1b[6;10;5t', '\x1b[8;24;80t',
+    ]);
+    expect(term.modes.sendFocusMode).toBe(true);
   });
 
   it('ends negotiation at the colour requests when tmux 3.6/3.7 omits the sync probe', async () => {
