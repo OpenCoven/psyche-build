@@ -5076,10 +5076,8 @@
       if (terminalController && typeof terminalController.markPtyStarted === "function") {
         terminalController.markPtyStarted(
           ptyStartAttempt,
-          ptyStartResult && Number.isSafeInteger(ptyStartResult.generation) &&
-            ptyStartResult.generation > 0
-            ? ptyStartResult.generation
-            : undefined
+          generation ?? undefined,
+          "tmux"
         ).catch(function () {});
       }
       syncThreadPaneMetadata(thread);

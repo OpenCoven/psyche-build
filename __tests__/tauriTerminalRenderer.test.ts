@@ -1223,3 +1223,103 @@ it('keeps the last row at a rounded canvas boundary across repeated fits', async
     expect(terminal.rows).toBe(45);
   }
 });
+
+describe('tmux attach probes with the vendored xterm parser', () => {
+  const theme = '\x1b[?2031h\x1b[?996n';
+  const attributes = '\x1b[c\x1b[>c\x1b[>q';
+  const sync = '\x1b[?2026$p';
+  const replies = ['\x1b[?1;2c', '\x1b[>0;276;0c', '\x1b[?2026;2$y'];
+
+  async function pane() {
+    const { createRequire } = await import('node:module');
+    const { Terminal } = createRequire(import.meta.url)(resolve('native/desktop/psyche-build-tauri/web/xterm.js'));
+    const term = new Terminal({ allowProposedApi: true });
+    // No DOM or operating system clipboard. Exercise actual parser, input and paste paths.
+    term.open = () => {};
+    term._core.textarea = { value: '' };
+    const data: string[] = [];
+    const frames = frameQueue();
+    const id = 'startup-probes';
+    const controller = createTerminalPaneController({
+      paneId: id, threadId: id, container: new FakeElement(),
+      frameScheduler: new FrameScheduler(frames.requestFrame),
+      terminalFactory: () => term, fitAddonFactory: () => null, webglAddonFactory: () => null,
+      initialVisibility: visible, ...unavailableObserverFactories,
+      invoke: async () => undefined, onData: value => data.push(value),
+    });
+    controllers.push(controller);
+    let generation = 0;
+    let sequence = 0;
+    async function start(transport?: 'tmux') {
+      sequence = 0;
+      await controller.markPtyStarted(controller.prepareForPtyStart(), ++generation, transport);
+    }
+    async function output(text: string) {
+      const parsed = new Promise<void>(resolve => {
+        const sub = term.onWriteParsed(() => { sub.dispose(); resolve(); });
+      });
+      expect(controller.receive({ ...batch(id, ++sequence, [...Buffer.from(text)]), generation })).toBe(true);
+      frames.flush();
+      await parsed;
+      await flushPromises();
+    }
+    return { controller, data, term, start, output };
+  }
+
+  it('avoids unsolicited Bash input from the split tmux 3.8 startup exchange on attach and reattach', async () => {
+    const { controller, data, term, start, output } = await pane();
+    for (const generation of [1, 2]) {
+      await start('tmux');
+      await output(theme + '\x1b[m\x1b[?25h\x1b[');
+      await output('c\x1b[>c\x1b[>q\x1b[?20');
+      await output('26$p');
+      expect(data.splice(0)).toEqual([]);
+      // Later application queries and synchronized output controls still work.
+      await output(attributes + sync + '\x1b[?2026h' + sync + '\x1b[?2026l');
+      expect(data.splice(0)).toEqual([...replies, '\x1b[?2026;1$y']);
+      term.input('codex');
+      expect(data.splice(0)).toEqual(['codex']);
+      expect(controller.markPtyExited(generation)).toBe(true);
+    }
+  });
+
+  it('preserves identical keyboard bytes and bracketed paste even while an attach is negotiating', async () => {
+    const { data, term, start, output } = await pane();
+    await start('tmux');
+    await output('\x1b[?2004h' + theme);
+    for (const value of replies) term.input(value);
+    term.paste(replies.join(''));
+    await output(attributes + sync + '\x1b[5n');
+    expect(data).toEqual([...replies, '\x1b[200~' + replies.join('') + '\x1b[201~', '\x1b[0n']);
+  });
+
+  it('leaves direct sessions and unrelated or reordered queries alone', async () => {
+    const { data, start, output } = await pane();
+    await start();
+    await output(theme + attributes + sync);
+    expect(data.splice(0)).toEqual(replies);
+    await start('tmux');
+    await output(theme + sync + attributes);
+    expect(data).toEqual([replies[2], replies[0], replies[1]]);
+  });
+
+  it('does not carry a partial exchange into another generation or late ordinary output', async () => {
+    const { data, start, output } = await pane();
+    await start('tmux');
+    await output(theme);
+    await start('tmux');
+    await output(attributes + sync);
+    expect(data.splice(0)).toEqual(replies);
+    await start('tmux');
+    await output(theme + 'x'.repeat(4096));
+    await output(attributes + sync);
+    expect(data).toEqual(replies);
+  });
+
+  it('ends negotiation at the colour requests when tmux 3.6/3.7 omits the sync probe', async () => {
+    const { data, start, output } = await pane();
+    await start('tmux');
+    await output(theme + attributes + '\x1b]10;?\x07\x1b]11;?\x07' + sync);
+    expect(data).toEqual([replies[2]]);
+  });
+});

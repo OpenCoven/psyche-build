@@ -1941,6 +1941,18 @@ describe('Tauri workspace persistence model', () => {
     return { ...api, mountTerminal, thread, state, invoke, saveWorkspaceSoon };
   }
 
+  test('arms tmux startup handling only on a successful attach and reattach', async () => {
+    const markPtyStarted = vi.fn(async () => true);
+    let generation = 20;
+    const h = closeRace({ pty_attach: async () => ({ generation: ++generation }) }, {
+      ensureThreadPtyController: () => ({ prepareForPtyStart: () => generation, markPtyStarted }),
+    });
+    expect(await h.attachThreadClient(h.thread)).toBe(true);
+    h.thread.ptyStarted = false;
+    expect(await h.attachThreadClient(h.thread)).toBe(true);
+    expect(markPtyStarted.mock.calls).toEqual([[20, 21, 'tmux'], [21, 22, 'tmux']]);
+  });
+
   test('rollback restores the exited terminal and its Retry menu without restarting a stopped shell', async () => {
     const h = closeRace({});
     const dispose = vi.fn();

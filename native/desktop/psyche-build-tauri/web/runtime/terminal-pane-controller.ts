@@ -63,6 +63,13 @@ interface TerminalElement extends BoxProbe {
 }
 
 export interface TerminalAdapter {
+  parser?: {
+    registerCsiHandler(
+      id: { prefix?: string; intermediates?: string; final: string },
+      handler: (params: (number | number[])[]) => boolean,
+    ): TerminalDisposable;
+    registerOscHandler(id: number, handler: (data: string) => boolean): TerminalDisposable;
+  };
   element?: TerminalElement;
   // Optional dimensions from the same renderer used by the vendored FitAddon.
   _core?: {
@@ -113,6 +120,7 @@ export type WebglAddonFactory = () => WebglAddonAdapter | null;
 export type TerminalPanePtyFactory = (options: PtyClientOptions) => TerminalPanePtyClient;
 
 export interface TerminalPaneController extends PtyClientController {
+  markPtyStarted(attempt?: number, generation?: number, transport?: 'tmux'): Promise<boolean>;
   receive(batch: PtyDataBatch): boolean;
   setVisibility(state: VisibilityState): Promise<boolean>;
   scheduleFit(): void;
@@ -175,6 +183,7 @@ export interface TerminalPaneControllerOptions {
 
 type QueuedWrite = {
   source: 'pty' | 'synthetic';
+  generation?: number;
   data: Uint8Array;
   complete: () => void;
 };
@@ -395,6 +404,51 @@ function disposeTracked<T extends TerminalDisposable>(
   if (disposeOnce(disposable)) resources.delete(disposable);
 }
 
+// tmux 3.8 treats DA1, DA2 and DECRPM replies arriving after its five-second
+// startup timer as keystrokes. A hidden pane or a busy input lane can outlast
+// that timer. Consume the probes at the parser, never filter onData (which
+// also carries the user's typing and paste). The theme prelude and ordered
+// queries below follow tty_start_tty and tty_send_requests in tmux 3.6–3.8.
+function watchTmuxStartup(parser: NonNullable<TerminalAdapter['parser']>, current: () => boolean) {
+  let stage = 0;
+  let remaining = 4096;
+  const probe = (index: number, param: number, consume = false) =>
+    (params: (number | number[])[]) => {
+      if (!current() || stage < 0) return false;
+      if (index === 0 && params[0] !== 2031) return false; // unrelated private modes
+      if (stage !== index || params.length !== 1 || params[0] !== param) {
+        stage = -1;
+        return false;
+      }
+      stage = index === 5 ? -1 : stage + 1;
+      return consume;
+    };
+  const finish = () => {
+    if (current()) stage = -1;
+    return false;
+  };
+  const hooks = [
+    parser.registerCsiHandler({ prefix: '?', final: 'h' }, probe(0, 2031)),
+    parser.registerCsiHandler({ prefix: '?', final: 'n' }, probe(1, 996)),
+    parser.registerCsiHandler({ final: 'c' }, probe(2, 0, true)),
+    parser.registerCsiHandler({ prefix: '>', final: 'c' }, probe(3, 0, true)),
+    parser.registerCsiHandler({ prefix: '>', final: 'q' }, probe(4, 0)),
+    parser.registerCsiHandler({ prefix: '?', intermediates: '$', final: 'p' }, probe(5, 2026, true)),
+    // 3.6 and 3.7 proceed straight to colour queries without probing sync.
+    parser.registerOscHandler(10, finish),
+    parser.registerOscHandler(11, finish),
+  ];
+  return {
+    finished(bytes: number) {
+      remaining -= bytes;
+      return stage < 0 || remaining <= 0;
+    },
+    dispose() {
+      for (const hook of hooks) disposeOnce(hook);
+    },
+  };
+}
+
 export function createTerminalPaneController(
   options: TerminalPaneControllerOptions,
 ): TerminalPaneController {
@@ -423,6 +477,7 @@ export function createTerminalPaneController(
   const ptyWrites: QueuedWrite[] = [];
   let syntheticWrite: QueuedWrite | null = null;
   let activeWrite: QueuedWrite | null = null;
+  let startup: ReturnType<typeof watchTmuxStartup> | undefined;
   const registrations: TerminalDisposable[] = [];
   const framePrefix = `terminal-pane:${options.paneId}:`;
   const renderKey = `${framePrefix}render`;
@@ -696,6 +751,11 @@ export function createTerminalPaneController(
 
   function completeWrite(write: QueuedWrite): void {
     if (!writeInProgress || activeWrite !== write) return;
+    if (write.generation !== undefined && write.generation === ptyClient.currentPtyGeneration?.() &&
+        startup?.finished(write.data.byteLength)) {
+      startup.dispose();
+      startup = undefined;
+    }
     activeWrite = null;
     writeInProgress = false;
     write.complete();
@@ -776,7 +836,7 @@ export function createTerminalPaneController(
 
   function queuePtyWrite(data: Uint8Array, complete: () => void): void {
     if (disposed) return;
-    ptyWrites.push({ source: 'pty', data, complete });
+    ptyWrites.push({ source: 'pty', data, complete, generation: ptyClient.currentPtyGeneration?.() ?? undefined });
     scheduleDelivery();
   }
 
@@ -953,13 +1013,25 @@ export function createTerminalPaneController(
     restoreAfterFailedPtyStart: (attempt) => ptyClient.restoreAfterFailedPtyStart(attempt),
     adoptRunningPty: (attempt, generation) =>
       refitActivatedPty(ptyClient.adoptRunningPty(attempt, generation), generation),
-    markPtyStarted: (attempt, generation) =>
-      refitActivatedPty(ptyClient.markPtyStarted(attempt, generation), generation),
+    markPtyStarted(attempt, generation, transport) {
+      const previous = ptyClient.currentPtyGeneration?.();
+      const sync = ptyClient.markPtyStarted(attempt, generation);
+      // The client commits the generation synchronously, before queued output
+      // can be parsed. Stale launch replies must not re-arm a live generation.
+      if (generation !== undefined && previous !== generation && ptyClient.currentPtyGeneration?.() === generation) {
+        startup?.dispose();
+        startup = transport === 'tmux' && terminal.parser
+          ? watchTmuxStartup(terminal.parser, () => activeWrite?.generation === generation)
+          : undefined;
+      }
+      return refitActivatedPty(sync, generation);
+    },
     markPtyExited: (generation) => ptyClient.markPtyExited(generation),
     stopPtyDelivery: () => ptyClient.stopPtyDelivery(),
     dispose() {
       if (disposed) return;
       disposed = true;
+      startup?.dispose();
       fonts?.removeEventListener('loadingdone', refit);
       rendererState = 'disposed';
       rendererFallbackReason = null;
