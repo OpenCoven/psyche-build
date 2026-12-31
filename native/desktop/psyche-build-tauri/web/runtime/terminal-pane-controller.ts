@@ -68,6 +68,10 @@ export interface TerminalAdapter {
       id: { prefix?: string; intermediates?: string; final: string },
       handler: (params: (number | number[])[]) => boolean,
     ): TerminalDisposable;
+    registerDcsHandler(
+      id: { intermediates: string; final: string },
+      handler: (data: string, params: (number | number[])[]) => boolean,
+    ): TerminalDisposable;
     registerOscHandler(id: number, handler: (data: string) => boolean): TerminalDisposable;
   };
   element?: TerminalElement;
@@ -479,7 +483,7 @@ export function createTerminalPaneController(
   const ptyWrites: QueuedWrite[] = [];
   let syntheticWrite: QueuedWrite | null = null;
   let activeWrite: QueuedWrite | null = null;
-  const startups = new Map<number, ReturnType<typeof watchTmuxStartup>>();
+  let startup: ReturnType<typeof watchTmuxStartup> | undefined;
   const registrations: TerminalDisposable[] = [];
   const framePrefix = `terminal-pane:${options.paneId}:`;
   const renderKey = `${framePrefix}render`;
@@ -751,29 +755,18 @@ export function createTerminalPaneController(
     }
   }
 
-  // xterm can still be parsing a previous generation when a replacement
-  // attaches. Its guard must live through the last queued parser callback.
-  function releaseIdleStartups(): void {
-    for (const [generation, guard] of startups) {
-      if (generation === ptyClient.currentPtyGeneration?.() ||
-          generation === activeWrite?.generation ||
-          ptyWrites.some(write => write.generation === generation)) continue;
-      guard.dispose();
-      startups.delete(generation);
-    }
+  function endStartup(): void {
+    startup?.dispose();
+    startup = undefined;
   }
 
   function completeWrite(write: QueuedWrite): void {
     if (!writeInProgress || activeWrite !== write) return;
-    activeWrite = null;
-    if (write.generation !== undefined && startups.size) {
-      const guard = startups.get(write.generation);
-      if (guard?.finished(write.data.byteLength)) {
-        guard.dispose();
-        startups.delete(write.generation);
-      }
-      releaseIdleStartups();
+    if (write.generation !== undefined && write.generation === ptyClient.currentPtyGeneration?.() &&
+        startup?.finished(write.data.byteLength)) {
+      endStartup();
     }
+    activeWrite = null;
     writeInProgress = false;
     write.complete();
     if (disposed) return;
@@ -792,7 +785,8 @@ export function createTerminalPaneController(
       // xterm parses a whole write before its callback. End the probe window
       // at the byte boundary even when a native batch straddles it. Both
       // views go to the same parser in order, with one completion and ack.
-      const guard = write.generation === undefined ? undefined : startups.get(write.generation);
+      const guard = write.generation !== undefined && write.generation === ptyClient.currentPtyGeneration?.()
+        ? startup : undefined;
       const limit = guard?.remaining ?? write.data.length;
       if (guard && write.data.length > limit) {
         terminal.write(write.data.subarray(0, limit), guard.finish);
@@ -807,7 +801,7 @@ export function createTerminalPaneController(
       ptyWrites.length = 0;
       syntheticWrite = null;
       ptyClient.stopPtyDelivery();
-      releaseIdleStartups();
+      endStartup();
       if (shouldComplete) {
         try {
           write.complete();
@@ -914,8 +908,13 @@ export function createTerminalPaneController(
       parser.registerCsiHandler({ prefix: '?', final: 'n' }, stale),
       parser.registerCsiHandler({ intermediates: '$', final: 'p' }, stale),
       parser.registerCsiHandler({ prefix: '?', intermediates: '$', final: 'p' }, stale),
+      parser.registerDcsHandler({ intermediates: '$', final: 'q' }, stale),
+      // DECSET 1004 immediately reports focus, including in a mode list.
+      parser.registerCsiHandler({ prefix: '?', final: 'h' }, params => stale() && params.includes(1004)),
+      parser.registerCsiHandler({ final: 't' }, ([op]) =>
+        stale() && (op === 14 || op === 16 || op === 18)),
     );
-    for (const id of [10, 11, 12]) {
+    for (const id of [4, 10, 11, 12]) {
       // OSC 10 can query multiple colours in one request (10;?;?).
       registrations.push(parser.registerOscHandler(id, data => stale() && /(^|;)\?(;|$)/.test(data)));
     }
@@ -1069,27 +1068,26 @@ export function createTerminalPaneController(
       // The client commits the generation synchronously, before queued output
       // can be parsed. Stale launch replies must not re-arm a live generation.
       if (generation !== undefined && previous !== generation && ptyClient.currentPtyGeneration?.() === generation) {
-        releaseIdleStartups();
-        if (transport === 'tmux' && terminal.parser && !startups.has(generation)) {
-          startups.set(generation, watchTmuxStartup(terminal.parser, () => activeWrite?.generation === generation));
-        }
+        endStartup();
+        startup = transport === 'tmux' && terminal.parser
+          ? watchTmuxStartup(terminal.parser, () => activeWrite?.generation === generation)
+          : undefined;
       }
       return refitActivatedPty(sync, generation);
     },
     markPtyExited(generation) {
       const exited = ptyClient.markPtyExited(generation);
-      if (exited) releaseIdleStartups();
+      if (exited) endStartup();
       return exited;
     },
     stopPtyDelivery() {
       ptyClient.stopPtyDelivery();
-      releaseIdleStartups();
+      endStartup();
     },
     dispose() {
       if (disposed) return;
       disposed = true;
-      for (const guard of startups.values()) guard.dispose();
-      startups.clear();
+      endStartup();
       fonts?.removeEventListener('loadingdone', refit);
       rendererState = 'disposed';
       rendererFallbackReason = null;
