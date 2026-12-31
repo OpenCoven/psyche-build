@@ -2628,6 +2628,9 @@ fn ensure_browser(
             NewWindowResponse::Deny
         });
 
+    // tauri 2.13 deprecates this setter for `profile_identifier`, which selects
+    // the same WKWebsiteDataStore on macOS, the only acceptance platform.
+    #[allow(deprecated)]
     let builder = if let Some(profile) = acceptance::profile() {
         builder.data_store_identifier(profile.browser_store)
     } else {

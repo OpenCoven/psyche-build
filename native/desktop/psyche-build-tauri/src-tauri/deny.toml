@@ -27,12 +27,7 @@ unmaintained = "all"
 unsound = "all"
 unused-ignored-advisory = "deny"
 
-# A yanked version. An entry here names a crate, not an advisory, and has no
-# expiry or allow list.
-
-[[advisories.ignore]]
-crate = "field-offset@0.3.6"
-reason = "Yanked; Linux only, through gtk 0.19, which tauri 2.13 and muda use. Its only unyanked successor is 0.3.8: move to it, then remove this entry."
+# Yanked versions: none is ignored.
 
 # Vulnerabilities: none is ignored.
 

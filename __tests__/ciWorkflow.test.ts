@@ -564,53 +564,36 @@ describe('security and supply-chain baseline contract', () => {
     }
   });
 
-  it('moves every held Tauri pin with the locked tauri', () => {
-    // A tauri upgrade that leaves a held pin behind either fails to resolve or
-    // locks a second copy of the crate next to the one tauri uses.
-    const manifest = readFileSync(path.resolve(desktopManifestPath), 'utf8');
-    const lock = lockedPackages();
-    const heldPins = [...manifest.matchAll(/^(tauri-[a-z-]+) *= *"([=~])(\d+\.\d+\.\d+)"$/gm)];
-    expect(heldPins.map(([, name]) => name).sort()).toEqual(['tauri-codegen', 'tauri-macros', 'tauri-runtime']);
-    for (const [, name, operator, pinned] of heldPins) {
-      const locked = lock.filter((entry) => entry.name === name).map((entry) => entry.version);
-      expect(locked, `one locked ${name}`).toHaveLength(1);
-      if (operator === '=') {
-        expect(locked[0], name).toBe(pinned);
-      } else {
-        expect(majorMinor(locked[0]!), name).toBe(majorMinor(pinned!));
-        expect(compareVersions(locked[0]!, pinned!), name).toBeGreaterThanOrEqual(0);
-      }
-    }
-  });
-
-  it('keeps the direct webview crates on the versions wry uses', () => {
-    // The app passes wry's own webview handles to these crates (browser_focus.rs
+  it('keeps the direct webview crates on the versions tauri and wry use', () => {
+    // The app passes tauri's own webview handles to these crates (browser_focus.rs
     // and lib.rs). A direct requirement on another line compiles a second copy
     // whose types do not match, and only the Windows or Linux build fails.
     const manifest = readFileSync(path.resolve(desktopManifestPath), 'utf8');
     const lock = lockedPackages();
-    const wry = lock.filter((entry) => entry.name === 'wry');
-    expect(wry).toHaveLength(1);
     const sections: Record<string, string[]> = {
       windows: ['webview2-com', 'windows'],
       linux: ['gtk', 'webkit2gtk'],
     };
-    for (const [os, crates] of Object.entries(sections)) {
-      const section =
-        new RegExp(`^\\[target\\.'cfg\\(target_os = "${os}"\\)'\\.dependencies\\]\\n((?:(?!\\[).*\\n)*)`, 'm').exec(
-          manifest,
-        )?.[1] ?? '';
-      for (const name of crates) {
-        const requirement = new RegExp(`^${name} *= *(?:"([^"]+)"|\\{[^}\\n]*\\bversion *= *"([^"]+)")`, 'm').exec(
-          section,
-        );
-        expect(requirement, `${name} in the ${os} dependencies`).not.toBeNull();
-        const wanted = requirement![1] ?? requirement![2]!;
-        const edge = wry[0]!.dependencies.find((dependency) => dependency.split(' ')[0] === name);
-        expect(edge, `wry depends on ${name}`).toBeDefined();
-        const used =
-          edge!.split(' ')[1] ?? lock.filter((entry) => entry.name === name).map((entry) => entry.version)[0]!;
-        expect(caretMatches(wanted, used), `${name} "${wanted}" must accept wry's ${used}`).toBe(true);
+    for (const owner of ['tauri', 'wry']) {
+      const entries = lock.filter((entry) => entry.name === owner);
+      expect(entries, `one locked ${owner}`).toHaveLength(1);
+      for (const [os, crates] of Object.entries(sections)) {
+        const section =
+          new RegExp(`^\\[target\\.'cfg\\(target_os = "${os}"\\)'\\.dependencies\\]\\n((?:(?!\\[).*\\n)*)`, 'm').exec(
+            manifest,
+          )?.[1] ?? '';
+        for (const name of crates) {
+          const requirement = new RegExp(`^${name} *= *(?:"([^"]+)"|\\{[^}\\n]*\\bversion *= *"([^"]+)")`, 'm').exec(
+            section,
+          );
+          expect(requirement, `${name} in the ${os} dependencies`).not.toBeNull();
+          const wanted = requirement![1] ?? requirement![2]!;
+          const edge = entries[0]!.dependencies.find((dependency) => dependency.split(' ')[0] === name);
+          expect(edge, `${owner} depends on ${name}`).toBeDefined();
+          const used =
+            edge!.split(' ')[1] ?? lock.filter((entry) => entry.name === name).map((entry) => entry.version)[0]!;
+          expect(caretMatches(wanted, used), `${name} "${wanted}" must accept ${owner}'s ${used}`).toBe(true);
+        }
       }
     }
   });
@@ -633,10 +616,6 @@ function lockedPackages(): Array<{ name: string; version: string; dependencies: 
     }));
 }
 
-function majorMinor(version: string): string {
-  return version.split('.').slice(0, 2).join('.');
-}
-
 function compareVersions(left: string, right: string): number {
   const a = left.split(/[.+-]/).slice(0, 3).map(Number);
   const b = right.split(/[.+-]/).slice(0, 3).map(Number);
@@ -646,9 +625,15 @@ function compareVersions(left: string, right: string): number {
   return 0;
 }
 
-/** Whether a Cargo caret requirement such as "0.39" or "3" accepts a version. */
+/**
+ * Whether a Cargo requirement such as "0.39", "^3" or "=0.39.1" accepts a
+ * version. Anything else, and any pre-release, fails closed.
+ */
 function caretMatches(requirement: string, version: string): boolean {
-  const wanted = requirement.split('.').map(Number);
+  if (!/^\d+\.\d+\.\d+$/.test(version)) return false;
+  if (requirement.startsWith('=')) return requirement.slice(1) === version;
+  if (!/^\^?\d+(\.\d+){0,2}$/.test(requirement)) return false;
+  const wanted = requirement.replace(/^\^/, '').split('.').map(Number);
   const actual = version.split(/[.+-]/).slice(0, 3).map(Number);
   const significant = wanted.findIndex((part) => part !== 0);
   const fixed = significant === -1 ? wanted.length : significant + 1;

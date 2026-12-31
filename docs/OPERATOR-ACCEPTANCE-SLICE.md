@@ -202,18 +202,23 @@ contents in evidence.
 | Network and user commands | No automatic provider activity or browser restore; explicit local fixture navigation/terminal commands only by operator contract | Not a network firewall; subresources, system services and arbitrary commands can reach shared resources |
 
 The supported API is documented in
-[Tauri `WebviewBuilder::data_store_identifier`](https://docs.rs/tauri/2.10.3/tauri/webview/struct.WebviewBuilder.html#method.data_store_identifier).
-The lock selects Tauri 2.10.3, tauri-runtime 2.10.1,
-tauri-runtime-wry 2.10.1 and Wry 0.54.4.
-That runtime's actual `WebviewAttributes::from(&WindowConfig)` conversion omits
-`data_store_identifier`. Assigning the config field does **not** isolate an
-automatically created cockpit. Acceptance therefore defers only windows marked
-for automatic creation, then builds them explicitly with the direct setter in
-setup. The FPS plugin still registers before any WebView is built. A locked-crate
-Rust conversion test records the omission; source contract checks cover the
-explicit builder path. These tests are not an observed WKWebsiteDataStore or GUI
-restart result; independent review and subsequent authorized runtime proof remain
-required.
+[Tauri `WebviewBuilder::data_store_identifier`](https://docs.rs/tauri/2.13.1/tauri/webview/struct.WebviewBuilder.html#method.data_store_identifier).
+Tauri 2.13 deprecates it for `profile_identifier`, which selects the same
+WKWebsiteDataStore on macOS. The lock selects Tauri 2.13.1, tauri-runtime
+2.13.1, tauri-runtime-wry 2.14.0 and Wry 0.58.3. That runtime's
+`WebviewAttributes::from(&WindowConfig)` conversion now carries the config's
+store identifier, and on macOS a profile identifier takes precedence over it.
+A store in the window config would apply to every launch, not only to
+acceptance. Acceptance therefore defers only windows marked for automatic
+creation, then builds them explicitly with the direct setter in setup. The FPS
+plugin still registers before any WebView is built. A locked-crate Rust test
+converts the configured windows for the build target and checks that none
+brings an identifier of its own, so the store set in setup is the one used. A
+second test fails when tauri-runtime-wry leaves the 2.14 line, whose precedence
+was read. Source contract checks cover the explicit builder path and every
+Tauri config file. These tests are not an observed WKWebsiteDataStore or GUI
+restart result; independent review and subsequent authorized runtime proof
+remain required.
 
 Startup enumerates `home/config/data/cache/run/scratch` together using no-follow,
 descriptor-relative traversal. Two stable snapshots must account for every

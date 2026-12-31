@@ -17,22 +17,76 @@ use super::*;
 
 #[cfg(test)]
 mod tests {
-    // On macOS the locked runtime applies `profile_identifier`, then
-    // `data_store_identifier`. The acceptance windows set their store with the
-    // direct setter, so it is the store applied only while the converted window
-    // config brings no profile identifier of its own.
+    use std::path::Path;
+
+    use tauri::utils::config::WindowConfig;
+    use tauri_runtime::webview::WebviewAttributes;
+
+    fn manifest_file(name: &str) -> Option<String> {
+        match std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(name)) {
+            Ok(text) => Some(text.replace("\r\n", "\n")),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => panic!("{name}: {error}"),
+        }
+    }
+
+    /// The windows the app creates on this target. A platform config's
+    /// `app.windows` replaces the base list, because Tauri merges the two as a
+    /// JSON merge patch.
+    fn configured_windows() -> Vec<WindowConfig> {
+        let windows = |name: &str| {
+            manifest_file(name).and_then(|text| {
+                let config: serde_json::Value = serde_json::from_str(&text).expect(name);
+                config.pointer("/app/windows").cloned()
+            })
+        };
+        let platform = if cfg!(target_os = "macos") {
+            "tauri.macos.conf.json"
+        } else if cfg!(target_os = "windows") {
+            "tauri.windows.conf.json"
+        } else {
+            "tauri.linux.conf.json"
+        };
+        let list = windows(platform)
+            .or_else(|| windows("tauri.conf.json"))
+            .expect("a configured window list");
+        serde_json::from_value(list).expect("window configs parse")
+    }
+
+    // In the acceptance profile, each window is built from its config and then
+    // given the profile's store with the direct setter (`run` below). On macOS
+    // tauri-runtime-wry 2.14.0 hands WebKit `profile_identifier`, falling back
+    // to `data_store_identifier`. So the store is the one used only while the
+    // converted config brings no identifier of its own.
     #[test]
     #[allow(deprecated)]
-    fn acceptance_store_setter_is_not_overridden_by_a_converted_profile() {
+    fn acceptance_store_is_the_one_each_configured_window_uses() {
         let store = [42; 16];
-        let config = tauri::utils::config::WindowConfig {
-            data_store_identifier: Some(store),
-            ..Default::default()
-        };
-        let attributes = tauri_runtime::webview::WebviewAttributes::from(&config);
-        // This is the actual locked runtime conversion, not a source-text proxy.
-        assert_eq!(attributes.data_store_identifier, Some(store));
-        assert_eq!(attributes.profile_identifier, None);
+        let windows = configured_windows();
+        assert!(!windows.is_empty());
+        for window in &windows {
+            // This is the actual locked runtime conversion, not a source-text proxy.
+            let mut attributes = WebviewAttributes::from(window);
+            assert_eq!(attributes.profile_identifier, None, "{}", window.label);
+            assert_eq!(attributes.data_store_identifier, None, "{}", window.label);
+            // What `.data_store_identifier(profile.main_store)` sets.
+            attributes.data_store_identifier = Some(store);
+            let used = attributes.profile_identifier.or(attributes.data_store_identifier);
+            assert_eq!(used, Some(store), "{}", window.label);
+        }
+    }
+
+    #[test]
+    fn store_precedence_was_read_for_the_locked_tauri_runtime_wry() {
+        // The precedence above was read in tauri-runtime-wry 2.14.0, where it
+        // creates a macOS webview. tauri 2.13 holds that crate on ~2.14.0. Read
+        // the new source again before moving to another line.
+        let lock = manifest_file("Cargo.lock").expect("Cargo.lock");
+        let entry = lock
+            .split("[[package]]")
+            .find(|entry| entry.contains("\nname = \"tauri-runtime-wry\"\n"))
+            .expect("a locked tauri-runtime-wry");
+        assert!(entry.contains("\nversion = \"2.14."), "tauri-runtime-wry left 2.14:{entry}");
     }
 }
 
@@ -218,8 +272,12 @@ pub fn run() {
         .setup(move |app| {
             if let Some(profile) = acceptance::profile() {
                 for window in &acceptance_windows {
-                    // Set the store here, after the config is converted. A
-                    // profile identifier would take precedence; none is set.
+                    // Set the store after the config is converted; on macOS a
+                    // profile identifier would win over it (see the tests
+                    // above). tauri 2.13 deprecates this setter for
+                    // `profile_identifier`, which selects the same
+                    // WKWebsiteDataStore on macOS.
+                    #[allow(deprecated)]
                     tauri::WebviewWindowBuilder::from_config(app, window)?
                         .data_store_identifier(profile.main_store)
                         .incognito(false)

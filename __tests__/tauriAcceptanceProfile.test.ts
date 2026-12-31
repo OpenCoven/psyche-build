@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 
 const read = (path: string) => readFileSync(new URL(
@@ -8,6 +8,9 @@ const main = read('web/main.js');
 const app = read('src-tauri/src/app.rs');
 const lib = read('src-tauri/src/lib.rs');
 const profile = read('src-tauri/src/acceptance.rs');
+const rustSources = () => readdirSync(
+  new URL('../native/desktop/psyche-build-tauri/src-tauri/src/', import.meta.url), { recursive: true },
+).map(String).filter((name) => name.endsWith('.rs'));
 
 function body(name: string) {
   const start = main.indexOf(`function ${name}(`);
@@ -52,13 +55,23 @@ describe('explicit native acceptance profile', () => {
     expect(app.indexOf('acceptance::initialize')).toBeLessThan(app.indexOf('tauri::Builder::default'));
     expect(app).toContain('window.create = false');
     expect(app).toContain('.data_store_identifier(profile.main_store)');
-    // A window's profile identifier would win over the store set above.
-    const config = JSON.parse(read('src-tauri/tauri.conf.json'));
-    for (const window of config.app.windows) {
-      expect(Object.keys(window)).not.toContain('profileIdentifier');
-      expect(Object.keys(window)).not.toContain('profile-identifier');
+    // On macOS a window's profile identifier would win over the store set
+    // above, and a configured store would also apply to ordinary windows.
+    // A platform config's windows replace the base list, so check every file.
+    const configs = readdirSync(new URL('../native/desktop/psyche-build-tauri/src-tauri/', import.meta.url))
+      .filter((name) => /^tauri(\.[a-z]+)?\.conf\.json$/.test(name));
+    expect(configs).toContain('tauri.macos.conf.json');
+    for (const name of configs) {
+      for (const window of JSON.parse(read(`src-tauri/${name}`)).app?.windows ?? []) {
+        for (const key of ['profileIdentifier', 'profile-identifier', 'dataStoreIdentifier', 'data-store-identifier']) {
+          expect(Object.keys(window), `${name} ${key}`).not.toContain(key);
+        }
+      }
     }
-    expect(app + lib).not.toContain('.profile_identifier(');
+    // One mechanism: moving to `profile_identifier` moves both setters and this test.
+    for (const name of rustSources()) {
+      expect(read(`src-tauri/src/${name}`), name).not.toMatch(/\.profile_identifier\(/);
+    }
     expect(app).toContain('.incognito(false)');
     expect(app.indexOf('tauri_plugin_macos_fps::init()'))
       .toBeLessThan(app.indexOf('tauri::WebviewWindowBuilder::from_config'));

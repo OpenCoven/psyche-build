@@ -2,9 +2,12 @@
 name = "psyche-build-tauri"
 version = "0.0.6"
 edition = "2021"
-# tauri 2.13 and its runtime crates require Rust 1.92. CI and release builds
-# remain pinned to Rust 1.95.0 in the repository toolchain file and workflows.
-rust-version = "1.92"
+# The Rust release CI and release builds are pinned to, in the repository
+# toolchain file and workflows. tauri 2.13 needs 1.92, and parking_lot 0.13 and
+# sysinfo 0.40 need 1.95. Resolver 3 skips any release that needs a newer Rust,
+# so `cargo update` keeps the lock buildable on the pinned toolchain.
+rust-version = "1.95"
+resolver = "3"
 
 [lib]
 name = "psyche_build_tauri_lib"
