@@ -4752,7 +4752,8 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  max-width: calc(var(--sidebar-w) - var(--toggle-x) - 30px - 64px);
+  /* The whole space, so its text never sets its width. */
+  width: calc(var(--sidebar-w) - var(--toggle-x) - 30px - 64px);
   height: 28px;
   margin-top: calc((var(--titlebar-h) + var(--inset-gap) - 1px - 28px) / 2);
   margin-left: calc(var(--toggle-x) + 30px);
@@ -4767,7 +4768,7 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
   letter-spacing: -0.012em;
   -webkit-app-region: no-drag;
 }
-.app[data-sidebar="collapsed"] .project-select { max-width: min(420px, 50vw); }
+.app[data-sidebar="collapsed"] .project-select { width: auto; max-width: min(420px, 50vw); }
 .project-select:hover,
 .project-select[aria-expanded="true"] { background: var(--hover-fill); }
 .project-select:focus-visible { outline: none; box-shadow: var(--focus-ring); }
@@ -4796,12 +4797,12 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
 .app[data-sidebar="collapsed"] .project-select-filter,
 .app[data-sidebar="collapsed"] .project-select-more,
 .app:not([data-sidebar="collapsed"]) .project-select-name { display: none; }
-.project-select-chevron { flex: none; color: var(--faint); }
+.project-select-chevron { flex: none; margin-left: auto; color: var(--faint); }
 .project-select:hover .project-select-chevron,
 .project-select[aria-expanded="true"] .project-select-chevron { color: var(--muted); }
 
-/* Open, the menu lines up with the New Session button and stays inside the
-   sidebar. Collapsed, it hangs from the selector. */
+/* Open, the menu lines up with the New Session button and fills the sidebar.
+   Collapsed, it hangs from the selector at the same width. */
 .project-menu {
   position: fixed;
   top: calc(var(--titlebar-h) + 4px);
@@ -4827,7 +4828,6 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
 .project-menu:focus { outline: none; }
 .app[data-sidebar="collapsed"] .project-menu {
   left: calc(var(--toggle-x) + 30px);
-  width: 256px;
 }
 @keyframes project-menu-in {
   from { opacity: 0; transform: translateY(-4px) scale(0.985); }
@@ -4906,15 +4906,17 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
   background: var(--project-check) center / 10px no-repeat var(--accent);
   --project-check: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3 8.5 3.3 3.3L13 5'/%3E%3C/svg%3E");
 }
-/* Beside the box while its project is pointed at: list that project alone. */
+/* Beside the box while its project is pointed at: list that project alone, or
+   close it. */
 .project-menu-row { position: relative; }
 .project-menu-row > .project-menu-item { padding-right: 10px; }
 .project-menu-row:hover > .project-menu-item,
 .project-menu-row:focus-within > .project-menu-item { background: var(--active-fill); color: var(--text); }
-/* Room for Only after the last text: the hint when there is one, else the name. */
+/* Room for both after the last text: the hint when there is one, else the name. */
 .project-menu-row:hover .project-menu-item > :last-child,
-.project-menu-row:focus-within .project-menu-item > :last-child { margin-right: 40px; }
-.project-menu-only {
+.project-menu-row:focus-within .project-menu-item > :last-child { margin-right: 62px; }
+.project-menu-only,
+.project-menu-close {
   position: absolute;
   top: 6px;
   right: 31px;
@@ -4928,14 +4930,38 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
   font-size: 11.5px;
   opacity: 0;
 }
-.project-menu-row:hover .project-menu-only:not(:disabled),
-.project-menu-row:focus-within .project-menu-only:not(:disabled) { opacity: 1; }
+.project-menu-only { right: 54px; }
+.project-menu-row:hover > button:not(:disabled),
+.project-menu-row:focus-within > button:not(:disabled) { opacity: 1; }
 .project-menu-only:hover,
-.project-menu-only:focus {
+.project-menu-only:focus,
+.project-menu-close:hover,
+.project-menu-close:focus {
   outline: none;
   background: var(--hover-fill);
   color: var(--text);
 }
+.project-menu-close:not(.is-asking) { width: 22px; padding: 0; }
+.project-menu-close:not(.is-asking)::before {
+  content: "";
+  display: block;
+  height: 100%;
+  background: currentColor;
+  -webkit-mask: var(--project-close) center / 12px no-repeat;
+          mask: var(--project-close) center / 12px no-repeat;
+  --project-close: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round'%3E%3Cpath d='m4 4 8 8M12 4l-8 8'/%3E%3C/svg%3E");
+}
+/* In place of Only, with the name cut short: the same red as closing a session. */
+.project-menu-close.is-asking,
+.project-menu-close.is-asking:focus {
+  z-index: 1;
+  background: rgb(40, 18, 20);
+  color: #f4a6a6;
+  font-weight: 650;
+  box-shadow: 0 0 0 1px rgba(248, 113, 113, 0.5);
+}
+.project-menu-close.is-asking:hover { background: rgb(72, 28, 31); color: #ffd7d7; }
+.project-menu-row:has(> .is-asking) .project-menu-item > :last-child { margin-right: 106px; }
 .project-menu-all .project-menu-mark {
   background: var(--muted);
   -webkit-mask: var(--project-all) center / 14px no-repeat;

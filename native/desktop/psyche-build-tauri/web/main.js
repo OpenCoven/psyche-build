@@ -10815,14 +10815,17 @@
     return true;
   }
 
-  async function removeProject(id) {
+  async function removeProject(id, options) {
+    function reportError(message) {
+      setStatus(message, "error");
+      if (typeof showStatusError === "function") showStatusError(message);
+    }
     var project = findProject(id);
     if (!project || project.closing) return false;
     if (state.workspaceRestorePending || state.workspaceNotRestored) {
       // Removal stops the project's sessions, then has to record that.
-      setStatus(
-        project.name + " cannot be closed until the saved workspace is replaced or restored",
-        "error"
+      reportError(
+        project.name + " cannot be closed until the saved workspace is replaced or restored"
       );
       return false;
     }
@@ -10839,19 +10842,17 @@
     }
     function refuseUnsettledNativeCreate() {
       if (projectNativeSessionCreateCount(id) === 0) return false;
-      setStatus(
-        project.name + " cannot be closed while a native session is still being created",
-        "error"
+      reportError(
+        project.name + " cannot be closed while a native session is still being created"
       );
       return true;
     }
     if (refuseUnsettledNativeCreate()) return false;
     if (hasUnresolvedCovenLaunch()) {
-      setStatus(
+      reportError(
         project.name +
           " cannot be closed while a Coven launch outcome is unresolved; " +
-          "inspect Coven before closing",
-        "error"
+          "inspect Coven before closing"
       );
       return false;
     }
@@ -10870,11 +10871,10 @@
     project = findProject(id);
     if (!project || project.closing) return false;
     if (hasUnresolvedCovenLaunch()) {
-      setStatus(
+      reportError(
         project.name +
           " cannot be closed because its Coven launch outcome became unresolved; " +
-          "inspect Coven before closing",
-        "error"
+          "inspect Coven before closing"
       );
       return false;
     }
@@ -10892,9 +10892,8 @@
     } catch (error) {
       if (project.root) closingNativeProjectRoots.delete(project.root);
       project.closing = false;
-      setStatus(
-        "failed to prepare workspace persistence for " + project.name + ": " + String(error),
-        "error"
+      reportError(
+        "failed to prepare workspace persistence for " + project.name + ": " + String(error)
       );
       return false;
     }
@@ -11082,7 +11081,7 @@
       } catch (saveError) {
         message += "; restored workspace persistence also failed: " + String(saveError);
       }
-      setStatus(message, "error");
+      reportError(message);
       return false;
     }
 
@@ -11139,7 +11138,9 @@
       else Object.assign(state, { activeProjectId: null });
       state.activeThreadId = null;
       if (next) {
-        sidebarRefreshedByActiveProjectHandoff = await setActiveProject(next.id);
+        sidebarRefreshedByActiveProjectHandoff = options
+          ? await setActiveProject(next.id, options)
+          : await setActiveProject(next.id);
         if (!sidebarRefreshedByActiveProjectHandoff) {
           return failBeforeCommit("failed to select a remaining project after closing " + project.name);
         }
@@ -11168,13 +11169,12 @@
       } catch (saveError) {
         restoreSaveError = saveError;
       }
-      setStatus(
+      reportError(
         "failed to save removal of " + project.name + "; the project was restored: " +
           String(error) +
           (restoreSaveError
             ? "; restored workspace persistence also failed: " + String(restoreSaveError)
-            : ""),
-        "error"
+            : "")
       );
       return false;
     }
@@ -11191,11 +11191,10 @@
         "native session create remained unsettled after durable project removal"
       );
       quarantineNativeProjectRevocation(project, unsettledCreateError);
-      setStatus(
+      reportError(
         project.name +
           " was removed from the workspace, but native authority revocation was deferred " +
-          "because a native session create is still unsettled and cleanup was queued",
-        "error"
+          "because a native session create is still unsettled and cleanup was queued"
       );
       if (typeof refreshStatusController === "function") refreshStatusController();
       return false;
@@ -11216,7 +11215,7 @@
       }
       if (revokeError) {
         quarantineNativeProjectRevocation(project, revokeError);
-        setStatus(
+        reportError(
           project.name +
             " was removed from the workspace, but native project authority revocation " +
             "failed after 3 attempts and was queued for background retry: " +
@@ -11224,8 +11223,7 @@
             (finalWorkspaceSaveError
               ? "; final workspace persistence also failed: " +
                 String(finalWorkspaceSaveError)
-              : ""),
-          "error"
+              : "")
         );
         if (typeof refreshStatusController === "function") refreshStatusController();
         return false;
@@ -11233,11 +11231,10 @@
       closingNativeProjectRoots.delete(project.root);
     }
     if (finalWorkspaceSaveError) {
-      setStatus(
+      reportError(
         project.name +
           " was removed and native authority was revoked, but final workspace " +
-          "persistence failed: " + String(finalWorkspaceSaveError),
-        "error"
+          "persistence failed: " + String(finalWorkspaceSaveError)
       );
       if (typeof refreshStatusController === "function") refreshStatusController();
       return false;
@@ -15646,24 +15643,37 @@
       item.dataset.root = project.root;
       item.disabled = Boolean(project.closing);
       item.style.setProperty("--project-accent-rgb", appearance.accent.rgb);
-      if (!several) {
-        projectMenuEl.appendChild(item);
-        return;
-      }
       var row = document.createElement("div");
       row.className = "project-menu-row";
       row.setAttribute("role", "none");
-      var only = document.createElement("button");
-      only.type = "button";
-      only.className = "project-menu-only";
-      only.textContent = "Only";
-      only.disabled = item.disabled;
-      only.setAttribute("role", "menuitem");
-      only.setAttribute("tabindex", "-1");
-      only.setAttribute("aria-label", "Show only " + project.name);
-      only.addEventListener("click", function () { return showOnlyProject(project); });
       row.appendChild(item);
-      row.appendChild(only);
+      function addRowButton(name, label) {
+        var button = document.createElement("button");
+        button.type = "button";
+        button.className = "project-menu-" + name;
+        button.disabled = item.disabled;
+        button.setAttribute("role", "menuitem");
+        button.setAttribute("tabindex", "-1");
+        button.setAttribute("aria-label", label + " " + project.name);
+        row.appendChild(button);
+        return button;
+      }
+      if (several) {
+        var only = addRowButton("only", "Show only");
+        only.textContent = "Only";
+        only.addEventListener("click", function () { return showOnlyProject(project); });
+      }
+      var close = addRowButton("close", "Close");
+      close.title = "Close project";
+      close.addEventListener("click", function () { return closeProjectFromMenu(project, close); });
+      // The question it may be asking lasts only while it has focus. WebKit
+      // moves focus off a pressed button, so the confirming press must not.
+      close.addEventListener("mousedown", function (event) { event.preventDefault(); });
+      close.addEventListener("blur", function () {
+        close.className = "project-menu-close";
+        close.textContent = "";
+        close.setAttribute("aria-label", "Close " + project.name);
+      });
       projectMenuEl.appendChild(row);
     });
     var divider = document.createElement("div");
@@ -15767,6 +15777,51 @@
     });
   }
 
+  function runningTerminalCount(projectId) {
+    return state.threads.filter(function (thread) {
+      return thread.projectId === projectId && !threadIsToolPane(thread) &&
+        (thread.status === "running" || thread.status === "starting" || thread.persistentLive === true);
+    }).length;
+  }
+
+  // Closing a project stops its terminals, so with any running the button first
+  // says how many and has to be pressed again.
+  async function closeProjectFromMenu(project, button) {
+    var running = runningTerminalCount(project.id);
+    if (running && !button.textContent) {
+      button.className = "project-menu-close is-asking";
+      button.textContent = "Stop " + running + " & close";
+      button.setAttribute("aria-label", "Stop " + running + " running terminal" +
+        (running === 1 ? "" : "s") + " and close " + project.name);
+      button.focus();
+      return false;
+    }
+    var index = state.projects.indexOf(project);
+    // The menu holds the focus while the row goes, or it would close too.
+    projectMenuEl.focus();
+    Array.prototype.forEach.call(button.parentNode.querySelectorAll("button"), function (control) {
+      control.disabled = true;
+    });
+    var closed = false;
+    try {
+      closed = await removeProject(project.id, { focusTerminal: false });
+    } catch (error) {
+      showStatusError(project.name + " could not be closed: " + String(error && error.message || error));
+    }
+    if (!projectMenuOpen()) return closed;
+    if (!state.projects.length) {
+      closeProjectMenu(true);
+      return closed;
+    }
+    projectMenuEl.focus();
+    renderProjectMenu();
+    var nearest = state.projects[Math.min(index, state.projects.length - 1)];
+    (projectMenuItems().find(function (item) {
+      return item.dataset.root === nearest.root;
+    }) || projectMenuEl).focus();
+    return closed;
+  }
+
   function handleProjectMenuKeydown(event) {
     if (!projectMenuOpen()) return false;
     if (event.key === "Escape") {
@@ -15776,15 +15831,15 @@
     }
     var items = projectMenuItems();
     var focused = document.activeElement;
-    var only = focused && focused.className === "project-menu-only";
-    if (only) focused = focused.parentNode.querySelector(".project-menu-item");
-    var index = items.indexOf(focused);
-    // Right reaches a project's Only button, and Left comes back from it.
+    var row = focused && focused.parentNode;
+    var controls = row && row.className === "project-menu-row"
+      ? Array.prototype.slice.call(row.querySelectorAll("button"))
+      : [focused];
+    var index = items.indexOf(controls[0]);
+    // Right reaches a project's Only and Close buttons, and Left comes back.
     if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
-      var side = event.key === "ArrowLeft"
-        ? only && focused
-        : !only && index >= 0 && focused.parentNode.querySelector(".project-menu-only");
-      if (!side || focused.parentNode === projectMenuEl) return false;
+      var side = controls[controls.indexOf(focused) + (event.key === "ArrowRight" ? 1 : -1)];
+      if (!side) return false;
       event.preventDefault();
       side.focus();
       return true;

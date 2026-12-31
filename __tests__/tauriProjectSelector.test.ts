@@ -61,8 +61,9 @@ class FakeElement {
 }
 
 type Project = { id: string; name: string; root: string; closing?: boolean };
+type Thread = { projectId: string; kind: string; status: string; persistentLive?: boolean };
 
-function harness(projects: Project[], activeId: string | null = projects[0]?.id ?? null, projectFilter: string[] = []) {
+function harness(projects: Project[], activeId: string | null = projects[0]?.id ?? null, projectFilter: string[] = [], threads: Thread[] = []) {
   const page = { activeElement: null as FakeElement | null };
   const element = () => new FakeElement(page);
   const button = element();
@@ -73,20 +74,26 @@ function harness(projects: Project[], activeId: string | null = projects[0]?.id 
   const saveSettings = vi.fn();
   const openAddProject = vi.fn();
   const scheduleBrowserBounds = vi.fn();
+  const showStatusError = vi.fn();
+  const removeProject = vi.fn(async (id: string, _options?: unknown) => {
+    projects.splice(projects.findIndex((project) => project.id === id), 1);
+    return true;
+  });
   const api = Function(
     'document', 'state', 'projectSelectEl', 'projectMenuEl', 'activeProject', 'setActiveProject',
     'openAddProject', 'scheduleBrowserBounds', 'PsycheSessions', 'projectAppearances',
-    'settings', 'saveSettings', 'renderSessionList', 'renderWorkspaceTitle',
+    'settings', 'saveSettings', 'renderSessionList', 'renderWorkspaceTitle', 'removeProject', 'showStatusError',
     `"use strict";
     var projectFilterChange = Promise.resolve();
     ${['projectMenuOpen', 'projectMenuHint', 'createProjectMenuItem', 'renderProjectMenu', 'projectMenuItems',
       'openProjectMenu', 'closeProjectMenu', 'toggleProjectMenu', 'showOnlyProject', 'handleProjectMenuKeydown',
-      'syncProjectMenuChecks', 'changeProjectFilter',
+      'syncProjectMenuChecks', 'changeProjectFilter', 'threadIsToolPane', 'runningTerminalCount',
+      'closeProjectFromMenu',
       'projectMenuCovers'].map(functionSource).join('\n')}
     return { openProjectMenu, closeProjectMenu, toggleProjectMenu, handleProjectMenuKeydown, projectMenuCovers };`,
   )(
     Object.assign(page, { createElement: element }),
-    { projects },
+    { projects, threads },
     button,
     menu,
     () => projects.find((project) => project.id === activeId) ?? projects[0] ?? null,
@@ -105,6 +112,8 @@ function harness(projects: Project[], activeId: string | null = projects[0]?.id 
     saveSettings,
     vi.fn(),
     vi.fn(),
+    removeProject,
+    showStatusError,
   ) as {
     openProjectMenu: () => void;
     closeProjectMenu: (restoreFocus?: boolean) => void;
@@ -115,6 +124,9 @@ function harness(projects: Project[], activeId: string | null = projects[0]?.id 
   const buttons = () => menu.querySelectorAll('button');
   const items = () => buttons().filter((item) => item.className.startsWith('project-menu-item'));
   const only = (name: string) => buttons().find((item) => item.getAttribute('aria-label') === `Show only ${name}`)!;
+  const close = (name: string) => buttons().find((entry) => (
+    entry.className.startsWith('project-menu-close') && entry.parentNode === item(name).parentNode
+  ))!;
   const item = (name: string) => items().find((entry) => entry.text('project-menu-name') === name)!;
   const checked = () => items().filter((entry) => entry.getAttribute('aria-checked') === 'true')
     .map((entry) => entry.text('project-menu-name'));
@@ -122,7 +134,7 @@ function harness(projects: Project[], activeId: string | null = projects[0]?.id 
     const event = { key, preventDefault: vi.fn(), stopPropagation: vi.fn() };
     return { handled: api.handleProjectMenuKeydown(event), event };
   };
-  return { api, page, button, menu, items, item, only, checked, press, settings, setActiveProject, openAddProject, scheduleBrowserBounds };
+  return { api, page, button, menu, items, item, only, close, removeProject, showStatusError, checked, press, settings, setActiveProject, openAddProject, scheduleBrowserBounds };
 }
 
 const build: Project = { id: 'build', name: 'psyche-build', root: '/code/opencoven/psyche-build' };
@@ -145,7 +157,18 @@ describe('project selector', () => {
     expect(rule).toMatch(/margin-left: calc\(var\(--toggle-x\) \+ 30px\);/);
     expect(section).not.toMatch(/data-sidebar="collapsed"\][^{]*\.project-select \{[^}]*margin-left/);
     // Beside an open sidebar it stops before the Sessions and Files switch.
-    expect(rule).toMatch(/max-width: calc\(var\(--sidebar-w\) - var\(--toggle-x\)/);
+    expect(rule).toMatch(/[^-]width: calc\(var\(--sidebar-w\) - var\(--toggle-x\)/);
+  });
+
+  it('keeps the selector and its menu one width, whatever they list', () => {
+    const section = stylesCss.slice(stylesCss.indexOf('/* -------- Project selector'));
+    const body = (selector: string) => section.slice(section.indexOf(`\n${selector} {`)).split('}')[0];
+    // A width, not a limit: the text inside no longer sets it.
+    expect(body('.project-select')).not.toContain('max-width');
+    expect(body('.project-select-chevron')).toContain('margin-left: auto;');
+    expect(body('.project-menu')).toMatch(/[^-]width: calc\(var\(--sidebar-w\) - 20px\);/);
+    // Collapsing the sidebar moves the menu but does not resize it.
+    expect(body('.app[data-sidebar="collapsed"] .project-menu')).not.toContain('width');
   });
 
   it('offers every project, then each one, then adding another', () => {
@@ -267,9 +290,9 @@ describe('project selector', () => {
   });
 
   it('cannot pick a project that is closing', () => {
-    const { api, item, only } = harness([build, { ...familiars, closing: true }]);
+    const { api, item, only, close } = harness([build, { ...familiars, closing: true }]);
     api.openProjectMenu();
-    expect([item('familiars').disabled, only('familiars').disabled]).toEqual([true, true]);
+    expect([item('familiars').disabled, only('familiars').disabled, close('familiars').disabled]).toEqual([true, true, true]);
   });
 
   it('moves with the arrow keys, skips closing projects, and closes on Escape', () => {
@@ -298,21 +321,97 @@ describe('project selector', () => {
     expect(press('ArrowDown').handled).toBe(false);
   });
 
-  it('reaches Only with the right arrow and comes back with the left', () => {
-    const { api, page, item, items, only, press } = harness([build, familiars]);
+  it('reaches Only and Close with the right arrow and comes back with the left', () => {
+    const { api, page, item, items, only, close, press } = harness([build, familiars]);
     api.openProjectMenu();
     expect(press('ArrowRight').handled).toBe(false);
     press('ArrowDown');
     expect(press('ArrowRight').handled).toBe(true);
     expect(page.activeElement).toBe(only('psyche-build'));
+    expect(press('ArrowRight').handled).toBe(true);
+    expect(page.activeElement).toBe(close('psyche-build'));
     expect(press('ArrowRight').handled).toBe(false);
+    press('ArrowLeft');
+    expect(page.activeElement).toBe(only('psyche-build'));
     press('ArrowDown');
     expect(page.activeElement).toBe(item('familiars'));
+    expect(press('ArrowLeft').handled).toBe(false);
     press('ArrowRight');
     press('ArrowLeft');
     expect(page.activeElement).toBe(item('familiars'));
     press('End');
     expect(page.activeElement).toBe(items().at(-1));
+  });
+
+  it('closes any project, also one without sessions, and stays open for the next', async () => {
+    const { api, page, menu, item, items, close, removeProject, showStatusError } = harness([build, familiars, coven]);
+    api.openProjectMenu();
+    expect(close('familiars').getAttribute('aria-label')).toBe('Close familiars');
+    await close('familiars').click();
+    // Without the terminal taking focus, which would close the menu.
+    expect(removeProject).toHaveBeenCalledExactlyOnceWith('glyphed', { focusTerminal: false });
+    expect(items().map((entry) => entry.text('project-menu-name'))).toEqual(['All projects', 'psyche-build', 'coven', 'Add project…']);
+    expect(menu.hidden).toBe(false);
+    expect(page.activeElement).toBe(item('coven'));
+    expect(showStatusError).not.toHaveBeenCalled();
+  });
+
+  it('asks again before it stops running terminals', async () => {
+    const shell = { projectId: 'build', kind: 'shell', status: 'running' };
+    const { api, page, close, removeProject } = harness([build, coven], 'build', [], [
+      shell,
+      { ...shell, status: 'starting' },
+      // Its connection failed, but the shell behind it still runs.
+      { ...shell, status: 'failed', persistentLive: true },
+      { ...shell, status: 'exited' },
+      { ...shell, kind: 'web' },
+      { ...shell, projectId: 'coven' },
+    ]);
+    api.openProjectMenu();
+    const button = close('psyche-build');
+    await button.click();
+    expect(removeProject).not.toHaveBeenCalled();
+    expect(button.textContent).toBe('Stop 3 & close');
+    expect(button.getAttribute('aria-label')).toBe('Stop 3 running terminals and close psyche-build');
+    expect(page.activeElement).toBe(button);
+    await button.click();
+    expect(removeProject).toHaveBeenCalledTimes(1);
+  });
+
+  it('forgets the question once focus leaves the button', async () => {
+    const { api, close, removeProject } = harness([build, coven], 'build', [], [
+      { projectId: 'build', kind: 'shell', status: 'running' },
+    ]);
+    api.openProjectMenu();
+    const button = close('psyche-build');
+    await button.click();
+    expect(button.getAttribute('aria-label')).toBe('Stop 1 running terminal and close psyche-build');
+    button.listeners.get('blur')!();
+    expect(button.textContent).toBe('');
+    expect(button.getAttribute('aria-label')).toBe('Close psyche-build');
+    await button.click();
+    expect(removeProject).not.toHaveBeenCalled();
+  });
+
+  it('closes the last project and the menu with it', async () => {
+    const { api, page, button, menu, close } = harness([build]);
+    api.openProjectMenu();
+    await close('psyche-build').click();
+    expect(menu.hidden).toBe(true);
+    expect(page.activeElement).toBe(button);
+  });
+
+  it('leaves a project that could not be closed in the menu, ready to try again', async () => {
+    const { api, page, item, close, removeProject, showStatusError } = harness([build, coven]);
+    removeProject.mockResolvedValueOnce(false).mockRejectedValueOnce(new Error('disk full'));
+    api.openProjectMenu();
+    await close('coven').click();
+    expect([item('coven').disabled, close('coven').disabled]).toEqual([false, false]);
+    expect(page.activeElement).toBe(item('coven'));
+    // removeProject has said why.
+    expect(showStatusError).not.toHaveBeenCalled();
+    await close('coven').click();
+    expect(showStatusError).toHaveBeenCalledExactlyOnceWith('coven could not be closed: disk full');
   });
 
   it('moves a browser page out from under the open menu, and only then', () => {
@@ -519,8 +618,8 @@ describe('long names on a narrow window', () => {
     return stylesCss.slice(start, stylesCss.indexOf('}', start));
   };
 
-  it('keeps Only clear of a project\'s folder hint in the menu', () => {
-    expect(stylesCss).toMatch(/\.project-menu-row:hover \.project-menu-item > :last-child,\n\.project-menu-row:focus-within \.project-menu-item > :last-child \{ margin-right: 40px; \}/);
+  it('keeps Only and Close clear of a project\'s folder hint in the menu', () => {
+    expect(stylesCss).toMatch(/\.project-menu-row:hover \.project-menu-item > :last-child,\n\.project-menu-row:focus-within \.project-menu-item > :last-child \{ margin-right: 62px; \}/);
     expect(stylesCss).not.toMatch(/\.project-menu-row:hover \.project-menu-name/);
   });
 
