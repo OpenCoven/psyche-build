@@ -3697,14 +3697,27 @@
       text = suggestion.remainder;
     }
     if (!text || !PsycheTerminalInput.isPlainText(text)) return false;
+    // Leave the key to xterm while input is backed up. Otherwise Enter could
+    // retire this prompt before the queued completion reaches the shell.
+    var queue = thread.ptyIoQueue;
+    if (queue && (queue.closed || queue.pendingInputWrites > 0)) {
+      hideShellSuggestion(thread);
+      return false;
+    }
     event.preventDefault();
-    // A preceding write can delay this completion until another client is
-    // active. Reuse the queue's guarded path without changing ordinary input.
+    if (consumeTerminalDataSuppression(thread, text)) {
+      hideShellSuggestion(thread);
+      return true;
+    }
     noteShellInput(thread, text);
     noteThreadInput(thread, text);
     sendToThread(thread, text, {
       current: function () { return currentShellPrompt(thread) === prompt; },
       validate: function () { return settings.shellSuggestions !== false; },
+    }).then(function (sent) {
+      if (!sent && currentShellPrompt(thread) === prompt && thread.terminalController) {
+        thread.terminalController.write("\r\n\x1b[31m[pty_write]\x1b[0m Check the command before continuing.\r\n");
+      }
     });
     return true;
   }

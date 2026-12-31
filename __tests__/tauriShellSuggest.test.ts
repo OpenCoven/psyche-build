@@ -256,14 +256,19 @@ describe('suggestions in a shell pane', () => {
       }
     };
     let waiting = true;
+    const suppress = vi.fn(() => false);
+    const write = vi.fn(async () => {});
     const ipc = async (command: string, args: { root: string; path: string; bytes: number[] }) => {
       if (command === 'native_session_activity') return [{ id: 't', atPrompt: waiting, cwd: '/repo' }];
-      if (command === 'pty_write') return echo(Buffer.from(args.bytes).toString());
+      if (command === 'pty_write') {
+        await write();
+        return echo(Buffer.from(args.bytes).toString());
+      }
       return invoke(command, args);
     };
     api = Function(
       'settings', 'document', 'requestAnimationFrame', 'invoke', 'findProject', 'isDormantThread',
-      'PsycheTerminalInput', 'scheduleSessionActivity', 'routeTerminalData', 'thread',
+      'PsycheTerminalInput', 'scheduleSessionActivity', 'routeTerminalData', 'thread', 'consumeTerminalDataSuppression',
       `"use strict"; var shellHistories = new Map(), shellListings = new Map(), shellCharWidths = new Map(), SHELL_LISTING_TTL_MS = 4000;
       var state = { threads: [thread] }, sessionActivityAt = 0, findThread = () => thread;
       var PsycheSessions = { agentMark: () => null }, nameSessionOnDevice = () => false;
@@ -273,7 +278,7 @@ describe('suggestions in a shell pane', () => {
       return { detach: () => { state.threads = []; }, ${names.join(', ')} };`,
     )(settings, document, (callback: () => void) => frames.push(callback), ipc,
       (id: string) => (id === 'p' ? { id: 'p', root: '/repo' } : null), () => false,
-      input, scheduleSessionActivity, routeTerminalData, thread);
+      input, scheduleSessionActivity, routeTerminalData, thread, suppress);
     api.attachShellSuggestions(thread, thread.term);
     print('$ ');
     parsed();
@@ -327,7 +332,11 @@ describe('suggestions in a shell pane', () => {
     };
     const focus = () => { document.activeElement = textarea; };
     const detach = () => { api.detach(); };
-    return { thread, detach, type, typeChunk, sample, press, echoNow, release, focus, settle, ghost, ghosts, sent, invoke, settings, shell, document, atPrompt, scheduleSessionActivity, handlers, rows };
+    const sendKey = (data: string) => {
+      api.noteShellInput(thread, data);
+      return api.sendToThread(thread, data);
+    };
+    return { thread, detach, sendKey, suppress, write, type, typeChunk, sample, press, echoNow, release, focus, settle, ghost, ghosts, sent, invoke, settings, shell, document, atPrompt, scheduleSessionActivity, handlers, rows };
   }
 
   it('removes a visible suggestion immediately when a fresh sample reports prompt loss', async () => {
@@ -379,6 +388,56 @@ describe('suggestions in a shell pane', () => {
     resume();
     await pane.thread.ptyIoQueue.inputTail;
     expect(pane.sent).toEqual(before);
+  });
+
+  it('leaves Right to xterm when Enter could overtake a delayed completion', async () => {
+    const pane = page();
+    await pane.type('git sta');
+    let release!: () => void;
+    pane.write.mockImplementationOnce(() => new Promise<void>(resolve => { release = resolve; }));
+    const prior = pane.sendKey('\x1b[I');
+    await Promise.resolve();
+    const passed = await pane.press('ArrowRight');
+    if (passed) void pane.sendKey('\x1b[C');
+    const enter = pane.sendKey('\r');
+    release();
+    await Promise.all([prior, enter]);
+    expect(passed).toBe(true);
+    expect(pane.sent.slice(-3)).toEqual(['\x1b[I', '\x1b[C', '\r']);
+  });
+
+  it('keeps an accepted completion ahead of Enter while its write is pending', async () => {
+    const pane = page();
+    await pane.type('git sta');
+    let release!: () => void;
+    pane.write.mockImplementationOnce(() => new Promise<void>(resolve => { release = resolve; }));
+    expect(await pane.press('ArrowRight')).toBe(false);
+    const enter = pane.sendKey('\r');
+    expect(pane.write).toHaveBeenCalledTimes(1);
+    release();
+    await enter;
+    expect(pane.sent.slice(-2)).toEqual(['tus', '\r']);
+  });
+
+  it('respects terminal suppression before sending a completion', async () => {
+    const pane = page();
+    await pane.type('git sta');
+    pane.suppress.mockReturnValue(true);
+    expect(await pane.press('ArrowRight')).toBe(false);
+    expect(pane.write).not.toHaveBeenCalled();
+  });
+
+  it('warns once when the completion write fails and never retries', async () => {
+    const pane = page();
+    await pane.type('git sta');
+    const warning = vi.fn();
+    pane.thread.terminalController = { write: warning };
+    pane.write.mockRejectedValueOnce(new Error('private diagnostic'));
+    expect(await pane.press('ArrowRight')).toBe(false);
+    expect(pane.write).toHaveBeenCalledTimes(1);
+    expect(warning).toHaveBeenCalledTimes(1);
+    expect(warning.mock.calls[0][0]).toContain('[pty_write]');
+    expect(warning.mock.calls[0][0]).not.toContain('private diagnostic');
   });
 
   it('passes composing keys through and preserves completion across equivalent samples', async () => {
