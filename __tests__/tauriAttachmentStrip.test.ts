@@ -95,7 +95,7 @@ describe('terminal selection strip', () => {
     f.trigger.click();
     f.row.action('Codex');
     f.row.action('Startup images');
-    f.row.action('Paste image in Codex');
+    f.row.action('Image paste shortcut');
     expect(f.notice).toHaveBeenCalledWith(expect.stringContaining('Control-V'));
     expect(f.send).not.toHaveBeenCalled();
     expect(f.pick).not.toHaveBeenCalled();

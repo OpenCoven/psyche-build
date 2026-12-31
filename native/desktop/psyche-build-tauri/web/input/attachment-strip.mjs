@@ -196,7 +196,7 @@ export function mountAttachments({ header, body, thread, current, pick, inspect,
     const controls = [button('Choose files…', () => choose(op))];
     if (!op.provider) controls.push(...providers(op));
     if (op.provider === 'codex') controls.push(
-      button('Paste image in Codex', () => {
+      button('Image paste shortcut', () => {
         if (stale(op)) return;
         dismiss(true);
         notice('In the Codex composer, press Control-V yourself to paste an image. Check the preview.');
