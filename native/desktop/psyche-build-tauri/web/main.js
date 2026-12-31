@@ -3392,18 +3392,29 @@
   }
   async function refreshSessionActivity() {
     sessionActivityAt = Date.now();
-    // Enter or the tmux prefix after this poll began makes its answer stale.
+    // Polls can overlap. Keep making progress while a later request is pending,
+    // but never let an older answer overwrite an already received sample.
+    var poll = (state.sessionActivityPoll || 0) + 1;
+    state.sessionActivityPoll = poll;
     var asked = new Map(state.threads.map(function (thread) {
-      return [thread.id, thread.promptTurn || 0];
+      return [thread.id, {
+        thread: thread,
+        turn: thread.promptTurn || 0,
+        generation: thread.ptyGeneration,
+        lifecycle: thread.ptyLifecycleToken,
+      }];
     }));
     var sessions = await invoke("native_session_activity");
-    if (!Array.isArray(sessions)) return false;
+    if (!Array.isArray(sessions) || poll < (state.sessionActivityReceived || 0)) return false;
+    state.sessionActivityReceived = poll;
     var changed = false;
     sessions.forEach(function (session) {
       var thread = session && findThread(session.id);
       if (!thread) return;
-      var current = asked.get(thread.id) === (thread.promptTurn || 0);
-      thread.atPrompt = current && session.atPrompt === true;
+      var sample = asked.get(thread.id);
+      if (!sample || sample.thread !== thread || sample.turn !== (thread.promptTurn || 0) ||
+          sample.generation !== thread.ptyGeneration || sample.lifecycle !== thread.ptyLifecycleToken) return;
+      thread.atPrompt = session.atPrompt === true;
       thread.promptCwd = typeof session.cwd === "string" ? session.cwd : "";
       if (thread.atPrompt) scheduleShellSuggestion(thread);
       var mark = PsycheSessions.agentMark(session.agent);
