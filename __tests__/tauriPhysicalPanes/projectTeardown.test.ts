@@ -112,6 +112,7 @@ describe('Tauri physical terminal panes', () => {
       openFiles: [],
     };
     let revokeAttempts = 0;
+    const showStatusError = vi.fn();
     const removeProject = compileFunction<(
       id: string,
     ) => Promise<boolean>>(functionSource('removeProject'), {
@@ -127,6 +128,7 @@ describe('Tauri physical terminal panes', () => {
         revokeAttempts += 1;
       },
       setStatus: () => undefined,
+      showStatusError,
       startCovenPolling: () => undefined,
       setActiveProject: async () => true,
       renderPaneWorkspace: () => undefined,
@@ -147,6 +149,8 @@ describe('Tauri physical terminal panes', () => {
 
     await expect(removeProject(project.id)).resolves.toBe(false);
 
+    // The window shows this one; a status alone reaches nobody.
+    expect(showStatusError).toHaveBeenCalledExactlyOnceWith('failed to close every pane for Repo');
     expect(revokeAttempts).toBe(0);
     expect(project.closing).toBe(false);
     expect(state.projects).toEqual([project]);
