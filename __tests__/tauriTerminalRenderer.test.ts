@@ -1230,12 +1230,16 @@ describe('tmux attach probes with the vendored xterm parser', () => {
   const sync = '\x1b[?2026$p';
   const replies = ['\x1b[?1;2c', '\x1b[>0;276;0c', '\x1b[?2026;2$y'];
 
+  const colours = '\x1b]10;?\x1b\\\x1b]11;?\x1b\\';
+
   async function pane() {
     const { createRequire } = await import('node:module');
     const { Terminal } = createRequire(import.meta.url)(resolve('native/desktop/psyche-build-tauri/web/xterm.js'));
     const term = new Terminal({ allowProposedApi: true });
     // No DOM or operating system clipboard. Exercise actual parser, input and paste paths.
-    term.open = () => {};
+    term.open = () => {
+      term._core._themeService = { colors: { foreground: { rgba: 0xffffffff }, background: { rgba: 255 } } };
+    };
     term._core.textarea = { value: '' };
     const data: string[] = [];
     const frames = frameQueue();
@@ -1350,7 +1354,7 @@ describe('tmux attach probes with the vendored xterm parser', () => {
     async deferFrame => {
       const { data, start, output, invoke, controller, term } = await pane();
       await start('tmux');
-      const pending = output(theme + attributes + sync + 'x'.repeat(4100), deferFrame);
+      const pending = output(theme + attributes + sync + colours + 'x'.repeat(4100), deferFrame);
       expect(controller.markPtyExited(1)).toBe(true);
       await start('tmux');
       term.input('codex');
@@ -1363,10 +1367,26 @@ describe('tmux attach probes with the vendored xterm parser', () => {
     },
   );
 
+  it('keeps later stale queries out of the new client and preserves its own colours and input', async () => {
+    const { data, start, output, controller, term } = await pane();
+    await start('tmux');
+    await output(theme + attributes + sync + 'x'.repeat(4100));
+    const pending = output(colours + '\x1b]10;?;?\x07' + attributes + sync + '\x1b[5n');
+    expect(controller.markPtyExited(1)).toBe(true);
+    await start();
+    term.input(colours);
+    await pending;
+    expect(data.splice(0)).toEqual([colours]);
+    await output(colours + attributes + sync + '\x1b[5n');
+    expect(data).toEqual([
+      expect.stringContaining(']10;rgb:'), expect.stringContaining(']11;rgb:'), ...replies, '\x1b[0n',
+    ]);
+  });
+
   it('ends negotiation at the colour requests when tmux 3.6/3.7 omits the sync probe', async () => {
     const { data, start, output } = await pane();
     await start('tmux');
     await output(theme + attributes + '\x1b]10;?\x07\x1b]11;?\x07' + sync);
-    expect(data).toEqual([replies[2]]);
+    expect(data).toEqual([expect.stringContaining(']10;rgb:'), expect.stringContaining(']11;rgb:'), replies[2]]);
   });
 });
