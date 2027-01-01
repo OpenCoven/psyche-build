@@ -553,6 +553,26 @@ describe('New Session', () => {
     expect(indexHtml.match(/<button\s+id="rail-new-tab"[^>]*>/)?.[0]).not.toMatch(/aria-haspopup|aria-expanded/);
   });
 
+  it('starts in the project whose + was pressed, once that one is in front', async () => {
+    const [here, there] = [{ id: 'here' }, { id: 'there' }];
+    let active = here;
+    const createTerminalPane = vi.fn(async () => ({ id: 'shell', projectId: active.id }));
+    const setActiveProject = vi.fn(async () => { active = there; return true; });
+    const startProjectSession = Function('activeProject', 'setActiveProject', 'createTerminalPane',
+      `"use strict"; return (${functionSource('startProjectSession')});`)(
+      () => active, setActiveProject, createTerminalPane,
+    ) as (project: unknown) => Promise<unknown>;
+    await expect(startProjectSession(there)).resolves.toEqual({ id: 'shell', projectId: 'there' });
+    expect(setActiveProject).toHaveBeenCalledExactlyOnceWith('there');
+
+    // Kept back by unsaved changes, or overtaken by a switch to another project.
+    setActiveProject.mockResolvedValueOnce(false);
+    await expect(startProjectSession(there)).resolves.toBeNull();
+    setActiveProject.mockImplementationOnce(async () => { active = here; return true; });
+    await expect(startProjectSession(there)).resolves.toBeNull();
+    expect(createTerminalPane).toHaveBeenCalledTimes(1);
+  });
+
   it('asks for a project first when none is open', async () => {
     const { startNewSession, createTerminalPane, openAddProject } = start(null);
     await startNewSession();

@@ -36,7 +36,7 @@ describe('Tauri Coven session project rail', () => {
     renderer.render();
 
     expect(renderer.sessionListEl.querySelectorAll('.session-row').map((row) => row.dataset.threadId))
-      .toEqual(['crashed', 'starting', 'live']);
+      .toEqual(['live', 'starting', 'crashed']);
     expect(renderer.sessionListEl.textContent).not.toContain('Finished');
   });
 
@@ -86,7 +86,7 @@ describe('Tauri Coven session project rail', () => {
       .toEqual(['Alpha']);
     const populated = groups.find((group) => group.querySelector('.session-row'));
     expect(populated?.querySelectorAll('.session-row').map((row) => row.dataset.threadId))
-      .toEqual(['attached', 'local']);
+      .toEqual(['local', 'attached']);
   });
 
   it('keeps a hidden running project rendered without a session row and shows the empty message', () => {

@@ -53,8 +53,8 @@ export function createProjectGroup(projectModel, options, {
     attention.setAttribute("aria-label", projectModel.attentionCount + " need attention");
   }
   // The Show indicator appears only while the project's branch has hidden
-  // panes; the browser toggle is always there and keeps the last slot, so it
-  // doesn't move when the indicator comes and goes.
+  // panes; the browser toggle and New session are always there and keep the
+  // last slots, so they don't move when the indicator comes and goes.
   let panes = null;
   if (options.hiddenPaneCount > 0) {
     const showLabel = "Show " + options.hiddenPaneCount + " hidden pane" +
@@ -77,11 +77,18 @@ export function createProjectGroup(projectModel, options, {
   browser.title = options.browserOpen ? "Hide browser" : "Show browser";
   browser.setAttribute("aria-label", "Browser in " + projectModel.title);
   browser.setAttribute("aria-pressed", options.browserOpen ? "true" : "false");
+  const add = document.createElement("button");
+  add.type = "button";
+  add.className = "session-project-new";
+  add.dataset.projectControl = "new:" + projectModel.project.id;
+  add.title = "New session";
+  add.setAttribute("aria-label", "New session in " + projectModel.title);
   head.appendChild(title);
   if (hint) head.appendChild(hint);
   if (attention) head.appendChild(attention);
   if (panes) head.appendChild(panes);
   head.appendChild(browser);
+  head.appendChild(add);
   attachTooltip(
     head,
     (projectModel.project.root || projectModel.title) +
@@ -110,6 +117,7 @@ export function createProjectGroup(projectModel, options, {
     disclosure: disclosure,
     panes: panes,
     browser: browser,
+    add: add,
     children: children,
   };
 }

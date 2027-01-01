@@ -13,7 +13,8 @@ export function sanitizeSessionOrder(value) {
 /**
  * Match a saved order to the sessions that exist. `local` lists the project's
  * panes oldest first, and `coven` its Coven sessions. A new pane goes to the
- * top. A Coven session goes under the pane that launched it, or to the bottom.
+ * bottom, so the rows already there keep their places. A Coven session goes
+ * under the pane that launched it, or to the bottom.
  * Returns the same array when nothing changed.
  */
 export function reconcileSessionOrder(order, {
@@ -26,7 +27,7 @@ export function reconcileSessionOrder(order, {
 
   for (const { key } of local) {
     if (listed.has(key)) continue;
-    next.unshift(key);
+    next.push(key);
     listed.add(key);
   }
   for (const key of coven) {
@@ -50,12 +51,12 @@ export function moveSessionKey(order, key, targetKey, after) {
   return next.every((candidate, index) => candidate === order[index]) ? order : next;
 }
 
-/** Rows the order does not list yet come first, the last of them at the top. */
+/** Rows the order does not list yet come last. */
 export function orderSessionRows(rows, order = []) {
   const places = new Map(order.map((key, index) => [key, index]));
-  const unlisted = rows.filter((row) => !places.has(row.key)).reverse();
+  const unlisted = rows.filter((row) => !places.has(row.key));
   const listed = rows
     .filter((row) => places.has(row.key))
     .sort((left, right) => places.get(left.key) - places.get(right.key));
-  return [...unlisted, ...listed];
+  return [...listed, ...unlisted];
 }

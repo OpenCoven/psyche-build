@@ -10365,6 +10365,7 @@
       [
         [projectParts.panes, showHiddenProjectPanes],
         [projectParts.browser, toggleProjectBrowser],
+        [projectParts.add, startProjectSession],
       ].forEach(function (control) {
         if (!control[0]) return;
         control[0].addEventListener("pointerdown", function (event) {
@@ -15280,6 +15281,13 @@
   // is nowhere to start it, so it asks for a project instead.
   function startNewSession() {
     return activeProject() ? createTerminalPane() : openAddProject();
+  }
+
+  // The + on a project's heading starts a shell there, whichever project is in
+  // front. Getting there can be refused, or overtaken by another switch.
+  async function startProjectSession(project) {
+    if (!(await setActiveProject(project.id)) || activeProject() !== project) return null;
+    return createTerminalPane();
   }
 
   // Nothing in the app works without a project, so a start with none opens

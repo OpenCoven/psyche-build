@@ -27,11 +27,11 @@ function railWith(options: Parameters<typeof createRenderer>[0] = {}) {
 }
 
 describe('session order in the rail', () => {
-  it('puts a new session at the top, saves the order and then stops saving', () => {
+  it('adds a new session at the bottom, saves the order and then stops saving', () => {
     const { renderer, project, keys } = railWith();
     renderer.render();
-    expect(keys()).toEqual(['psyche:c', 'psyche:b', 'psyche:a']);
-    expect(project.sessionOrder).toEqual(['psyche:c', 'psyche:b', 'psyche:a']);
+    expect(keys()).toEqual(['psyche:a', 'psyche:b', 'psyche:c']);
+    expect(project.sessionOrder).toEqual(['psyche:a', 'psyche:b', 'psyche:c']);
     expect(renderer.saveWorkspaceSoon).toHaveBeenCalledOnce();
 
     renderer.render();
@@ -39,7 +39,7 @@ describe('session order in the rail', () => {
 
     renderer.state.threads.push(thread('d'));
     renderer.render();
-    expect(keys()).toEqual(['psyche:d', 'psyche:c', 'psyche:b', 'psyche:a']);
+    expect(keys()).toEqual(['psyche:a', 'psyche:b', 'psyche:c', 'psyche:d']);
   });
 
   it('keeps rows where they are when one is selected, waiting or hidden and shown again', () => {
@@ -48,14 +48,14 @@ describe('session order in the rail', () => {
     renderer.state.activeThreadId = 'a';
     renderer.state.threads[1].needsAttention = true;
     renderer.render();
-    expect(keys()).toEqual(['psyche:c', 'psyche:b', 'psyche:a']);
+    expect(keys()).toEqual(['psyche:a', 'psyche:b', 'psyche:c']);
 
     renderer.state.threads[1].hidden = true;
     renderer.render();
-    expect(keys()).toEqual(['psyche:c', 'psyche:a']);
+    expect(keys()).toEqual(['psyche:a', 'psyche:c']);
     renderer.state.threads[1].hidden = false;
     renderer.render();
-    expect(keys()).toEqual(['psyche:c', 'psyche:b', 'psyche:a']);
+    expect(keys()).toEqual(['psyche:a', 'psyche:b', 'psyche:c']);
   });
 
   it('neither saves nor forgets places while the workspace is being restored', () => {
@@ -63,7 +63,7 @@ describe('session order in the rail', () => {
     project.sessionOrder = ['psyche:later', 'psyche:a'];
     renderer.state.workspaceRestorePending = true;
     renderer.render();
-    expect(project.sessionOrder).toEqual(['psyche:b', 'psyche:later', 'psyche:a']);
+    expect(project.sessionOrder).toEqual(['psyche:later', 'psyche:a', 'psyche:b']);
     expect(renderer.saveWorkspaceSoon).not.toHaveBeenCalled();
   });
 
@@ -97,11 +97,11 @@ describe('session order in the rail', () => {
     const { renderer, project, keys } = railWith();
     renderer.render();
     renderer.saveWorkspaceSoon.mockClear();
-    renderer.moveSessionRow('alpha', 'psyche:a', 'psyche:c', false);
-    expect(keys()).toEqual(['psyche:a', 'psyche:c', 'psyche:b']);
+    renderer.moveSessionRow('alpha', 'psyche:c', 'psyche:a', false);
+    expect(keys()).toEqual(['psyche:c', 'psyche:a', 'psyche:b']);
     expect(project.sessionOrder).toEqual(keys());
     expect(renderer.saveWorkspaceSoon).toHaveBeenCalledOnce();
-    renderer.moveSessionRow('alpha', 'psyche:a', 'psyche:c', false);
+    renderer.moveSessionRow('alpha', 'psyche:c', 'psyche:a', false);
     expect(renderer.saveWorkspaceSoon).toHaveBeenCalledOnce();
   });
 
@@ -115,18 +115,18 @@ describe('session order in the rail', () => {
       renderer.handleTreeKeydown(event);
       return event;
     };
-    row('psyche:a').focus();
+    row('psyche:c').focus();
 
     expect(press('ArrowUp').defaultPrevented).toBe(true);
-    expect(keys()).toEqual(['psyche:a', 'psyche:c']);
-    expect(renderer.document.activeElement?.dataset.treeKey).toBe('psyche:a');
+    expect(keys()).toEqual(['psyche:c', 'psyche:a']);
+    expect(renderer.document.activeElement?.dataset.treeKey).toBe('psyche:c');
 
     press('ArrowUp');
-    expect(keys()).toEqual(['psyche:a', 'psyche:c']);
-    press('ArrowDown');
     expect(keys()).toEqual(['psyche:c', 'psyche:a']);
-    expect(row('psyche:a').getAttribute('aria-posinset')).toBe('2');
-    expect(row('psyche:a').getAttribute('aria-setsize')).toBe('2');
+    press('ArrowDown');
+    expect(keys()).toEqual(['psyche:a', 'psyche:c']);
+    expect(row('psyche:c').getAttribute('aria-posinset')).toBe('2');
+    expect(row('psyche:c').getAttribute('aria-setsize')).toBe('2');
   });
 
   it('does not move a row into another project from the keyboard', () => {

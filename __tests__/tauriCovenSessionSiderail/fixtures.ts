@@ -732,6 +732,7 @@ export function createRenderer(options: {
     extractFunctionSource(mainJs, 'projectBrowserIsOpen'),
     'function showHiddenProjectPanes() {}',
     'function toggleProjectBrowser() {}',
+    'function startProjectSession() {}',
     extractFunctionSource(mainJs, 'findFocusableThread'),
     extractFunctionSource(mainJs, 'focusThreadFromSidebar'),
     // Tree motion is exercised in tauriBranchedTree.test.ts.

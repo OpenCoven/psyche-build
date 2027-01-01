@@ -99,7 +99,7 @@ describe('Tauri Coven session project rail', () => {
     expect(covenRows(renderer.sessionListEl)[0]?.dataset.sessionId)
       .toBe('visible');
     expect(localRows(renderer.sessionListEl).map((row) => row.dataset.threadId))
-      .toEqual(['local-shell', 'local-agent']);
+      .toEqual(['local-agent', 'local-shell']);
   });
 
   it('deduplicates the project root from its hydrated main worktree', () => {
