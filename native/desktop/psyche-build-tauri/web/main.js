@@ -6951,6 +6951,11 @@
     var preserveTerminalFocus = !focusTargetThread &&
       (!options || options.preserveTerminalFocus !== false);
     var focusedThread = focusedTerminalThreadForRender();
+    var restoreReviewFocus;
+    if (preserveTerminalFocus && !focusedThread && state.threads) {
+      var activeThread = state.threads.find(item => item.id === state.activeThreadId);
+      restoreReviewFocus = activeThread?.attachments?.captureFocus();
+    }
     try {
       if (focusedThread && focusedThread.terminalController) {
         withTerminalFocusReportToken(
@@ -7012,6 +7017,7 @@
       scheduleTerminalPaneFits();
       scheduleBrowserBounds();
     } finally {
+      if (restoreReviewFocus) restoreReviewFocus();
       if (preserveTerminalFocus) restoreRenderedTerminalFocus(focusedThread);
     }
 
@@ -7316,6 +7322,7 @@
   function syncThreadPaneMetadata(thread) {
     if (!thread) return;
     if (thread.paneTitle) thread.paneTitle.textContent = thread.name;
+    thread.attachments?.syncName();
     var agent = PsycheSessions.agentMark(thread.agent);
     if (thread.paneGlyph) setSessionGlyph(thread.paneGlyph, agent, thread.kind);
     if (thread.paneMeta) {

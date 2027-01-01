@@ -188,8 +188,8 @@ fn is_agent_command(title: &str) -> bool {
     // An agent that writes its own name does so with a capital.
     words
         .first()
-        .is_some_and(|word| *word == word.to_lowercase())
-        && agent_in(&words.join(" ")).is_some()
+        .is_some_and(|word| word.contains('/') || *word == word.to_lowercase())
+        && match_agent(&words.join(" "), AgentUse::FilterTitle).is_some()
 }
 
 fn parse_processes(output: &str) -> Vec<Process> {
@@ -253,7 +253,19 @@ fn is_interpreter(name: &str) -> bool {
         || SHELLS.contains(&name)
 }
 
+// Keep filtering ambiguous command titles even when the evidence is too weak
+// to give a session an agent badge or use its topic for automatic naming.
+#[derive(PartialEq)]
+enum AgentUse {
+    Session,
+    FilterTitle,
+}
+
 fn agent_in(command: &str) -> Option<&'static str> {
+    match_agent(command, AgentUse::Session)
+}
+
+fn match_agent(command: &str, usage: AgentUse) -> Option<&'static str> {
     let mut words = command.split_whitespace();
     let program = words.next()?;
     let name = program_name(program);
@@ -262,16 +274,35 @@ fn agent_in(command: &str) -> Option<&'static str> {
     }
     // Claude's installer keeps each release in a file named by its version.
     if name.starts_with(|first: char| first.is_ascii_digit()) {
-        let owner = program.rsplit_once("/versions/")?.0;
-        return known_agent(&program_name(owner));
+        let (owner, version) = program.rsplit_once("/versions/")?;
+        let agent = known_agent(&program_name(owner))?;
+        if usage == AgentUse::Session && agent == "claude" {
+            let mut parts = version.split('.');
+            for _ in 0..3 {
+                let part = parts.next()?;
+                if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
+                    return None;
+                }
+            }
+            if parts.next().is_some() {
+                return None;
+            }
+        }
+        return Some(agent);
     }
     if !is_interpreter(&name) {
         return None;
     }
+    let node_script = matches!(name.as_str(), "node" | "bun");
     // The first word that isn't an option is the script.
     let script = loop {
         let word = words.next()?;
-        if word == "-c" || word == "-e" {
+        if word == "-c"
+            || word == "-e"
+            || (usage == AgentUse::Session
+                && node_script
+                && matches!(word, "--eval" | "--print" | "-p"))
+        {
             return None;
         }
         if word == "-m" {
@@ -284,7 +315,43 @@ fn agent_in(command: &str) -> Option<&'static str> {
             break word;
         }
     };
-    known_agent(&program_name(script)).or_else(|| known_agent(&package_name(script)?))
+    let package_path = script
+        .rsplit_once("/node_modules/")
+        .map(|(_, path)| path)
+        .or_else(|| script.strip_prefix("node_modules/"));
+    if node_script {
+        match package_path {
+            Some("@anthropic-ai/claude-code/cli.js") => return Some("claude"),
+            Some("@github/copilot/npm-loader.js") => return Some("copilot"),
+            Some(path) if usage == AgentUse::FilterTitle => {
+                for part in path.split('/') {
+                    match part {
+                        "claude-code" => return Some("claude"),
+                        "copilot" => return Some("copilot"),
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let agent =
+        known_agent(&program_name(script)).or_else(|| known_agent(&package_name(script)?))?;
+    if usage == AgentUse::Session && node_script && matches!(agent, "claude" | "copilot") {
+        // Only extensionless bin shims remain eligible outside the package
+        // entrypoints above. A lookalike script can belong to any project.
+        let bin = match package_path {
+            Some(path) => path.strip_prefix(".bin/")?,
+            None => script
+                .rsplit_once("/bin/")
+                .map(|(_, bin)| bin)
+                .or_else(|| script.strip_prefix("bin/"))?,
+        };
+        if known_agent(bin) != Some(agent) {
+            return None;
+        }
+    }
+    Some(agent)
 }
 
 /// A shell with a script or `-c` to run is busy; with options alone it's waiting.
@@ -648,6 +715,66 @@ mod tests {
             ),
         ] {
             assert_eq!(agent_in(command), Some(agent), "{command}");
+        }
+    }
+
+    #[test]
+    fn claude_lookalikes_are_neither_session_names_nor_safe_titles() {
+        for command in [
+            "node ./tools/claude.js",
+            "node ./tools/claude",
+            "node --eval claude",
+            "node --print claude",
+            "node -p claude",
+            "/Applications/Node/bin/node ./tools/claude.js",
+            "node node_modules/@other/claude-code/task.js",
+            "node /opt/node_modules/@other/claude-code/task.js",
+            "node /opt/node_modules/@anthropic-ai/claude-code/test.js",
+            "/opt/claude/versions/2notes",
+            "/opt/claude/versions/2.1.3.js",
+        ] {
+            assert_eq!(agent_in(command), None, "{command}");
+            assert!(is_agent_command(command), "{command}");
+        }
+        for command in [
+            "zsh /opt/bin/claude",
+            "node /opt/bin/claude",
+            "/Applications/Node/bin/node node_modules/@anthropic-ai/claude-code/cli.js",
+            "/Applications/claude/versions/2.1.358",
+            "node /opt/node_modules/.bin/claude",
+            "node node_modules/@anthropic-ai/claude-code/cli.js",
+            "node --require ./hook.js /opt/node_modules/@anthropic-ai/claude-code/cli.js",
+            "/opt/claude/versions/2.1.358",
+        ] {
+            assert_eq!(agent_in(command), Some("claude"), "{command}");
+            assert!(is_agent_command(command), "{command}");
+        }
+        assert!(!is_agent_command("Claude Code"));
+    }
+
+    #[test]
+    fn copilot_script_badges_require_a_known_launcher_but_titles_stay_filtered() {
+        for command in [
+            "node ./tools/copilot.js",
+            "bun ./tools/copilot",
+            "node /opt/node_modules/@other/copilot/npm-loader.js",
+            "node node_modules/@other/copilot/task.js",
+            "node /opt/node_modules/@github/copilot/test.js",
+            "node /opt/node_modules/@other/copilot/bin/copilot",
+        ] {
+            assert_eq!(agent_in(command), None, "{command}");
+            assert!(is_agent_command(command), "{command}");
+        }
+        for command in [
+            "copilot",
+            "/opt/homebrew/bin/copilot",
+            "node /opt/bin/copilot",
+            "node node_modules/.bin/copilot",
+            "node node_modules/@github/copilot/npm-loader.js",
+            "node --require ./hook.js /opt/node_modules/@github/copilot/npm-loader.js",
+        ] {
+            assert_eq!(agent_in(command), Some("copilot"), "{command}");
+            assert!(is_agent_command(command), "{command}");
         }
     }
 
