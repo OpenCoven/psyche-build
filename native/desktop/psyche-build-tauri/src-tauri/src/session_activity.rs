@@ -297,9 +297,32 @@ struct SeenTitles {
     entries: HashMap<String, SeenTitle>,
     // Survives missing sessions and is serialized by the activity poll lock.
     last_token: u64,
+    absent: std::collections::VecDeque<String>,
 }
 
 impl SeenTitles {
+    // A partial listing is indistinguishable from a removed terminal. Retire
+    // tokens immediately, but retain recent title suppression across gaps.
+    const MAX_ABSENT: usize = 256;
+
+    fn begin_poll(&mut self, terminals: &[Terminal]) {
+        let present: HashSet<_> = terminals.iter().map(|t| t.id.as_str()).collect();
+        self.absent.retain(|id| !present.contains(id.as_str()));
+        for (id, entry) in &mut self.entries {
+            if !present.contains(id.as_str()) {
+                entry.foreground = None;
+                if !self.absent.contains(id) {
+                    self.absent.push_back(id.clone());
+                }
+            }
+        }
+        while self.absent.len() > Self::MAX_ABSENT {
+            if let Some(id) = self.absent.pop_front() {
+                self.entries.remove(&id);
+            }
+        }
+    }
+
     fn retire_foreground(&mut self) {
         for entry in self.entries.values_mut() {
             entry.foreground = None;
@@ -389,17 +412,9 @@ fn describe(
     after: &[Process],
     seen: &mut SeenTitles,
 ) -> Vec<NativeSessionActivity> {
-    // A transiently empty listing cannot confirm a foreground process,
-    // but must not make a returning shell title eligible for disclosure.
-    // The next nonempty snapshot prunes absent sessions as usual.
-    if terminals.is_empty() {
-        seen.retire_foreground();
-        return Vec::new();
-    }
+    seen.begin_poll(&terminals);
     let foreground_after = foreground(after);
     let foreground = foreground(processes);
-    seen.entries
-        .retain(|id, _| terminals.iter().any(|terminal| terminal.id == *id));
     terminals
         .into_iter()
         .map(|terminal| {
@@ -419,8 +434,13 @@ fn describe(
             // Keep the original shell title suppressed across an incomplete
             // second sample, even though this poll cannot publish a title.
             let process = found.map(|(_, process)| process);
-            let title = own_title(seen, &terminal.id, process, terminal.title)
-                .filter(|_| confirmed.is_some());
+            // Missing foreground evidence is not a confirmed shell return.
+            let title = if group.is_empty() {
+                None
+            } else {
+                own_title(seen, &terminal.id, process, terminal.title)
+                    .filter(|_| confirmed.is_some())
+            };
             let foreground_token = seen
                 .entries
                 .get_mut(&terminal.id)
@@ -726,6 +746,49 @@ mod tests {
         assert_eq!(token(&changed, &shell), None);
         assert_eq!(token(&shell, &shell), None);
         assert_ne!(resumed, token(&changed, &changed).unwrap());
+    }
+
+    fn check_title_gap(missing_terminal: bool) {
+        let mut seen = SeenTitles::default();
+        let agent = parse_processes("10 10 10 ttys001 copilot");
+        let terminal = |title| {
+            let row = titled(&named("a"), "11", "0", "/dev/ttys001", "0", title, "/work");
+            parse_terminals(row.as_bytes())
+        };
+        let first = describe(terminal("shell command"), &agent, &agent, &mut seen);
+        let gap = if missing_terminal {
+            let other = record(&named("b"), "11", "0", "/dev/ttys002", "/work");
+            describe(parse_terminals(other.as_bytes()), &[], &[], &mut seen)
+        } else {
+            describe(terminal("topic"), &[], &agent, &mut seen)
+        };
+        assert_eq!(gap[0].foreground_token, None);
+        assert_eq!(gap[0].title, None);
+        let resumed = describe(terminal("topic"), &agent, &agent, &mut seen);
+        assert_ne!(first[0].foreground_token, resumed[0].foreground_token);
+        let restored = describe(terminal("shell command"), &agent, &agent, &mut seen);
+        assert_eq!(restored[0].title, None);
+    }
+
+    #[test]
+    fn a_missing_first_process_sample_does_not_expose_a_shell_title() {
+        check_title_gap(false);
+    }
+
+    #[test]
+    fn a_partial_terminal_listing_does_not_expose_a_shell_title() {
+        check_title_gap(true);
+    }
+
+    #[test]
+    fn absent_title_history_is_bounded() {
+        let mut seen = SeenTitles::default();
+        for n in 0..=SeenTitles::MAX_ABSENT {
+            own_title(&mut seen, &n.to_string(), Some(10), None);
+            seen.begin_poll(&[]);
+        }
+        assert_eq!(seen.entries.len(), SeenTitles::MAX_ABSENT);
+        assert!(!seen.entries.contains_key("0"));
     }
 
     #[test]
