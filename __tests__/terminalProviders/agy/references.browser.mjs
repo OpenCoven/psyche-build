@@ -1,7 +1,7 @@
 // Run against a checkout with the shared terminal attachment UI. See README.md.
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { entry, enterAgy, output, scenario, takeInput } from './browser.mjs';
+import { entry, enterAgy, output, scenario, expectInput } from './browser.mjs';
 
 if (!existsSync(new URL('input/attachment-strip.mjs', entry))) {
   throw new Error('Set AGY_CANDIDATE to a checkout with the shared terminal attachment controls.');
@@ -24,10 +24,10 @@ scenario('inserts ordered agy text references once after a draft without Enter',
   const files = ["/sample/note 雪's.txt", '/sample/sample.txt'];
   await pick(page, files);
   await insert(page).waitFor();
-  assert.equal(await takeInput(page), 'draft ');
+  await expectInput(page, 'draft ');
   await insert(page).click();
   await review(page).waitFor({ state: 'hidden' });
-  assert.equal(await takeInput(page), "'/sample/note 雪'\\''s.txt' '/sample/sample.txt'");
+  await expectInput(page, "'/sample/note 雪'\\''s.txt' '/sample/sample.txt'");
   assert.equal(await page.locator('.xterm-helper-textarea:focus').count(), 1);
   const checks = await page.evaluate(() => fixture.inspections.map(({ paths, root, threadId, generation }) =>
     [paths, root, threadId === fixture.sessions[0].id, generation]));
@@ -38,13 +38,13 @@ scenario('holds mixed batches for explicit removal and keeps images as text refe
   await enterAgy(page);
   await pick(page, ['/sample/diagram.png', '/sample/notes.txt']);
   await insert(page).click();
-  assert.equal(await takeInput(page), '');
+  await expectInput(page, '');
   assert.equal(await page.evaluate(() => fixture.inspections.length), 1);
   assert.equal(await button(page, 'Paste image path').count(), 0);
   await button(page, 'Remove notes.txt · file').click();
   await insert(page).click();
   await review(page).waitFor({ state: 'hidden' });
-  assert.equal(await takeInput(page), "'/sample/diagram.png'");
+  await expectInput(page, "'/sample/diagram.png'");
 });
 
 scenario('rejects outside, reserved, duplicate and control paths before file inspection', async page => {
@@ -56,7 +56,7 @@ scenario('rejects outside, reserved, duplicate and control paths before file ins
   assert.deepEqual(await page.evaluate(() => fixture.inspections.map(i => i.paths)), [['/sample/good.txt']]);
   assert.equal(await review(page).getByRole('button', { name: /^Remove / }).count(), 8);
   await button(page, 'Cancel').click();
-  assert.equal(await takeInput(page), '');
+  await expectInput(page, '');
 });
 
 scenario('does not send an earlier review after a changed file and permits explicit retry', async page => {
@@ -66,12 +66,12 @@ scenario('does not send an earlier review after a changed file and permits expli
   await insert(page).click();
   const retry = button(page, 'Choose again');
   await retry.waitFor();
-  assert.equal(await takeInput(page), '');
+  await expectInput(page, '');
   await page.evaluate(() => { fixture.files = ['/sample/replacement.txt']; });
   await retry.click();
   await insert(page).click();
   await review(page).waitFor({ state: 'hidden' });
-  assert.equal(await takeInput(page), "'/sample/replacement.txt'");
+  await expectInput(page, "'/sample/replacement.txt'");
 });
 
 scenario('cancels a late verification without replaying it over new terminal input', async page => {
@@ -90,7 +90,7 @@ scenario('cancels a late verification without replaying it over new terminal inp
   await page.clock.resume();
   await page.evaluate(() => fixture.releaseInspection());
   await page.keyboard.press('Tab');
-  assert.equal(await takeInput(page), 'next\t');
+  await expectInput(page, 'next\t');
   assert.equal(await review(page).count(), 0);
 });
 
@@ -111,7 +111,7 @@ scenario('discards a delayed picker result after a pane switch without stealing 
   await page.evaluate(() => fixture.releasePicker());
   await review(page).waitFor({ state: 'hidden' });
   await page.keyboard.type('neighbor');
-  assert.equal(await takeInput(page, 1), 'neighbor');
+  await expectInput(page, 'neighbor', 1);
   assert.equal(await page.evaluate(() => fixture.inspections.length), 0);
 });
 
@@ -130,7 +130,7 @@ scenario('rejects picker completion after a project switch', async page => {
   await page.evaluate(() => fixture.releasePicker());
   await review(page).waitFor({ state: 'hidden' });
   await page.keyboard.type('second');
-  assert.equal(await takeInput(page, 1), 'second');
+  await expectInput(page, 'second', 1);
   assert.equal(await page.evaluate(() => fixture.inspections.length), 0);
 });
 
@@ -156,9 +156,9 @@ scenario('moves focus to drop review so Escape does not interrupt agy', async pa
   assert.equal(await review(page).locator('button:focus').count(), 1);
   await page.keyboard.press('Escape');
   assert.equal(await review(page).count(), 0);
-  assert.equal(await takeInput(page), '');
+  await expectInput(page, '');
   await page.keyboard.press('Escape');
-  assert.equal(await takeInput(page), '\x1b');
+  await expectInput(page, '\x1b');
 });
 
 scenario('rejects a divider hit and a gesture crossing to a sibling pane at double scale', async page => {
@@ -183,7 +183,7 @@ scenario('rejects a divider hit and a gesture crossing to a sibling pane at doub
   assert.equal(await drag('drop', panes.nth(1)), false);
   assert.equal(await review(page).count(), 0);
   assert.equal(await page.evaluate(() => fixture.inspections.length), 2);
-  assert.equal(await takeInput(page), '');
+  await expectInput(page, '');
 }, { deviceScaleFactor: 2 });
 
 scenario('requires explicit agy choice on a Gemini-marked pane and sends only path text', async page => {
@@ -195,11 +195,11 @@ scenario('requires explicit agy choice on a Gemini-marked pane and sends only pa
   assert.equal(await drag('drop', screen), true);
   assert.equal(await insert(page).count(), 0);
   await button(page, 'Antigravity').click();
-  assert.equal(await takeInput(page), '');
+  await expectInput(page, '');
   assert.equal(await button(page, 'Paste image path').count(), 0);
   await insert(page).click();
   await review(page).waitFor({ state: 'hidden' });
-  assert.equal(await takeInput(page), "'/sample/diagram.png'");
+  await expectInput(page, "'/sample/diagram.png'");
 });
 
 scenario('preserves the original selection when a second drop arrives during review', async page => {
@@ -209,10 +209,10 @@ scenario('preserves the original selection when a second drop arrives during rev
   await button(page, 'Antigravity').click();
   await drag('enter', screen);
   assert.equal(await drag('drop', screen, ['/sample/different.png']), false);
-  assert.equal(await takeInput(page), '');
+  await expectInput(page, '');
   await insert(page).click();
   await review(page).waitFor({ state: 'hidden' });
-  assert.equal(await takeInput(page), "'/sample/diagram.png'");
+  await expectInput(page, "'/sample/diagram.png'");
   assert.deepEqual(await page.evaluate(() => fixture.inspections.flatMap(i => i.paths)),
     ['/sample/diagram.png', '/sample/diagram.png']);
 });
@@ -226,7 +226,7 @@ scenario('invalidates an in-flight drop when the active project changes', async 
   assert.equal(await drag('drop', screen, files), false);
   assert.equal(await review(page).count(), 0);
   assert.equal(await page.evaluate(() => fixture.inspections.length), 0);
-  assert.equal(await takeInput(page, 1), '');
+  await expectInput(page, '', 1);
   assert.equal(await drag('enter', screen, files), true);
   assert.equal(await drag('drop', screen, files), true);
   await button(page, 'Cancel').click();
@@ -244,7 +244,7 @@ scenario('uses the agy planner in the built registry without granting Gemini ima
     { status: 'planned', effect: 'native-image-paste', ids: ['a'] },
     { status: 'unsupported', code: 'unavailable' },
   ]);
-  assert.equal(await takeInput(page), '');
+  await expectInput(page, '');
 });
 
 scenario('lets Escape cancel a pending drop inspection before the review is populated', async page => {
@@ -260,7 +260,7 @@ scenario('lets Escape cancel a pending drop inspection before the review is popu
   await page.evaluate(() => fixture.releaseInspection());
   assert.equal(await dropped, false);
   assert.equal(await review(page).count(), 0);
-  assert.equal(await takeInput(page), '');
+  await expectInput(page, '');
   assert.equal(await page.locator('.xterm-helper-textarea:focus').count(), 1);
 });
 
@@ -293,5 +293,5 @@ scenario('disambiguates text drops and keeps the selected paths in keyboard orde
   await activate(button(page, 'Antigravity'));
   await activate(insert(page));
   await review(page).waitFor({ state: 'hidden' });
-  assert.equal(await takeInput(page), "'/sample/z/notes.txt' '/sample/a/notes.txt'");
+  await expectInput(page, "'/sample/z/notes.txt' '/sample/a/notes.txt'");
 });

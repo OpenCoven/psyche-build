@@ -139,6 +139,9 @@ export function scenario(name, run, { deviceScaleFactor = 1 } = {}) {
     await page.locator('.xterm-screen').first().click();
     await page.waitForFunction(() => fixture.starts.length);
     await run(page);
+    // Observe delayed IPC after the final assertion, including negative cases.
+    // Use the host clock so a frozen page clock cannot stall teardown.
+    await new Promise(resolve => setTimeout(resolve, 150));
     const { sessions, clients, violations, pending } = await page.evaluate(() => ({
       sessions: fixture.sessions.map(session => session.id),
       clients: fixture.starts.map(client => [client.threadId, client.sessionId, client.document]),
@@ -152,7 +155,13 @@ export function scenario(name, run, { deviceScaleFactor = 1 } = {}) {
   });
 }
 
-export async function takeInput(page, pane = 0) {
+export async function expectInput(page, expected, pane = 0) {
+  if (expected) {
+    await page.waitForFunction(
+      length => fixture.writes.reduce((sum, write) => sum + write.bytes.length, 0) >= length,
+      Buffer.byteLength(expected),
+    );
+  }
   const { writes, threadId, generation } = await page.evaluate(index => ({
     writes: fixture.writes.splice(0),
     threadId: fixture.sessions[index].id,
@@ -162,7 +171,7 @@ export async function takeInput(page, pane = 0) {
     assert.equal(write.threadId, threadId);
     assert.equal(write.generation, generation);
   }
-  return Buffer.from(writes.flatMap(write => write.bytes)).toString('utf8');
+  assert.deepEqual(Buffer.from(writes.flatMap(write => write.bytes)), Buffer.from(expected));
 }
 
 export async function output(page, text, pane = 0) {
@@ -194,5 +203,5 @@ export async function enterAgy(page) {
   await page.keyboard.type('agy');
   await page.keyboard.press('Enter');
   await page.locator('.terminal-pane-glyph[aria-label="Antigravity"]').first().waitFor();
-  assert.equal(await takeInput(page), 'agy\r');
+  await expectInput(page, 'agy\r');
 }
