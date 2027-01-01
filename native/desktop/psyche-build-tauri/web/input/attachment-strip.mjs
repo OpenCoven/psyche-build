@@ -102,8 +102,11 @@ export function mountAttachments({ header, body, thread, current, pick, inspect,
       controls.push(...actions);
     }
     controls.push(button('Clear', () => menu(op)));
-    if (selected.length !== op.rows.length) controls.push(button('Retry', () => choose(op)));
-    show(op, selected.length + ' selected · text only', controls);
+    const rejected = selected.length !== op.rows.length;
+    if (rejected) controls.push(button('Retry', () => choose(op)));
+    const summary = !selected.length && rejected ? '0 selected · all files rejected'
+      : selected.length + ' selected · ' + (rejected ? 'some files rejected · ' : '') + 'text only';
+    show(op, summary, controls);
   }
   async function insert(op, provider, imagePaste = false) {
     if (stale(op) || op.busy) return;

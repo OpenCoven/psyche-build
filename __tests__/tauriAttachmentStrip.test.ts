@@ -62,6 +62,14 @@ describe('terminal selection strip', () => {
     expect(f.writes).toHaveLength(mode === 'generic' ? 1 : 0);
   });
 
+  it.each([true, false])('announces rejection without reading private paths (mixed: %s)', async mixed => {
+    const f = fixture();
+    await f.strip.drop([...(mixed ? ['/p/a.png'] : []), '/elsewhere/private.txt']);
+    expect(f.row.children[0].textContent).toBe(mixed
+      ? '1 selected · some files rejected · text only'
+      : '0 selected · all files rejected');
+  });
+
   it('stages mixed Finder items, removes one and inserts only explicit shell text once', async () => {
     const f = fixture();
     await f.strip.drop(['/p/a.png', "/p/b's 雪.txt", '/elsewhere/x']);
