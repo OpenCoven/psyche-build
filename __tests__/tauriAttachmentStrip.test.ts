@@ -45,14 +45,15 @@ function fixture(selected = () => true) {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('terminal selection strip', () => {
-  it.each(['shell', 'replacement', 'return', 'generic'])('checks the original CLI context during inspection (%s)', async mode => {
+  it.each(['shell', 'replacement', 'return', 'interrupt', 'generic'])('checks the original CLI context during inspection (%s)', async mode => {
     const f = fixture();
-    const thread = Object.assign(f.thread, { agent: 'copilot' as string | null, atPrompt: false, foregroundRevision: 1 });
+    const thread = Object.assign(f.thread, { agent: 'copilot' as string | null, atPrompt: false, promptTurn: 1, foregroundRevision: 1 });
     f.trigger.click();
     f.row.action('Copilot');
     await f.row.action('Choose files…');
     const insertion = f.row.action(mode === 'generic' ? 'Insert paths' : 'Copilot references');
-    if (mode === 'return') thread.foregroundRevision++;
+    if (mode === 'interrupt') thread.promptTurn++;
+    else if (mode === 'return') thread.foregroundRevision++;
     else {
       thread.agent = mode === 'replacement' ? 'claude' : null;
       thread.atPrompt = !thread.agent;

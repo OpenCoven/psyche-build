@@ -3418,8 +3418,14 @@
         lifecycle: thread.ptyLifecycleToken,
       }];
     }));
-    var sessions = await invoke("native_session_activity");
-    if (!Array.isArray(sessions) || poll < (state.sessionActivityReceived || 0)) return false;
+    var sessions;
+    try {
+      sessions = await invoke("native_session_activity");
+    } catch {
+      sessions = [];
+    }
+    if (poll < (state.sessionActivityReceived || 0)) return false;
+    if (!Array.isArray(sessions)) sessions = [];
     state.sessionActivityReceived = poll;
     var changed = false;
     var received = new Map();
@@ -3440,7 +3446,13 @@
         if (!session && completion.prompt === thread.shellPrompt) completion.unconfirmed = true;
         if (session && !session.atPrompt) completion.unconfirmed = false;
       }
-      if (!session && !thread.atPrompt && !thread.shellPrompt) return;
+      var token = session?.foregroundToken ?? null;
+      var replaced = token !== (thread.foregroundToken ?? null);
+      thread.foregroundToken = token;
+      if (!session) {
+        if (replaced || thread.agent) thread.foregroundRevision = (thread.foregroundRevision || 0) + 1;
+        if (!thread.atPrompt && !thread.shellPrompt) return;
+      }
       var wasAtPrompt = thread.atPrompt === true;
       thread.atPrompt = session?.atPrompt === true;
       thread.promptCwd = typeof session?.cwd === "string" ? session.cwd : "";
@@ -3465,7 +3477,7 @@
       if (nameSessionOnDevice(thread, mark, session.title)) changed = true;
       // A transition can invalidate pending CLI text, never authorize it.
       // Remember it even if the same badge reappears before inspection ends.
-      if ((thread.agent || null) !== agent || (!wasAtPrompt && thread.atPrompt)) {
+      if (replaced || (thread.agent || null) !== agent || (!wasAtPrompt && thread.atPrompt)) {
         thread.foregroundRevision = (thread.foregroundRevision || 0) + 1;
       }
       if ((thread.agent || null) === agent) return;

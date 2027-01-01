@@ -165,6 +165,18 @@ describe('looking up what sessions run', () => {
     }
   });
 
+  it('invalidates CLI delivery across same-label process changes and missing observations', async () => {
+    const thread = { id: 'a', foregroundRevision: 0 };
+    const h = page([thread]);
+    const first = { id: 'a', agent: 'copilot', foregroundToken: 'opaque-a' };
+    const next = { ...first, foregroundToken: 'opaque-b' };
+    h.answers.push([first], [first], [next], [], [next]);
+    for (const revision of [1, 1, 2, 3, 4]) {
+      await h.refreshSessionActivity();
+      expect(thread.foregroundRevision).toBe(revision);
+    }
+  });
+
   it('notes which shells wait at their prompt, and where', async () => {
     const threads = [{ id: 'a' }, { id: 'b' }] as Array<Record<string, unknown>>;
     const { refreshSessionActivity, answers, scheduleShellSuggestion } = page(threads);
@@ -289,8 +301,8 @@ describe('looking up what sessions run', () => {
 
   it('keeps command lines on the native side', () => {
     const payload = native.slice(native.indexOf('pub(crate) struct NativeSessionActivity'), native.indexOf('#[derive(Debug, PartialEq, Eq)]'));
-    expect([...payload.matchAll(/pub\(crate\) (\w+):/g)].map((match) => match[1])).toEqual(['id', 'agent', 'at_prompt', 'cwd', 'title']);
-    expect(native).toContain('before.1.as_ref() != Some(title) && !is_agent_command(title)');
+    expect([...payload.matchAll(/pub\(crate\) (\w+):/g)].map((match) => match[1])).toEqual(['id', 'agent', 'foreground_token', 'at_prompt', 'cwd', 'title']);
+    expect(native).toContain('before.initial_title.as_ref() != Some(title) && !is_agent_command(title)');
     expect(payload).toContain("agent: Option<&'static str>");
     expect(native).toContain('ensure_trusted_caller(webview.label())?;');
     expect(native).toContain('tmux_off_main_thread(read_session_activity).await');
