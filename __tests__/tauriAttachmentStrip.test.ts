@@ -45,6 +45,31 @@ function fixture(selected = () => true) {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('terminal selection strip', () => {
+  it.each(['shell', 'replacement', 'return', 'interrupt', 'generic'])('checks the original CLI context during inspection (%s)', async mode => {
+    const f = fixture();
+    const thread = Object.assign(f.thread, { agent: 'copilot' as string | null, atPrompt: false, promptTurn: 1, foregroundRevision: 1 });
+    f.trigger.click();
+    f.row.action('Copilot');
+    await f.row.action('Choose files…');
+    const insertion = f.row.action(mode === 'generic' ? 'Insert paths' : 'Copilot references');
+    if (mode === 'interrupt') thread.promptTurn++;
+    else if (mode === 'return') thread.foregroundRevision++;
+    else {
+      thread.agent = mode === 'replacement' ? 'claude' : null;
+      thread.atPrompt = !thread.agent;
+    }
+    await insertion;
+    expect(f.writes).toHaveLength(mode === 'generic' ? 1 : 0);
+  });
+
+  it.each([true, false])('announces rejection without reading private paths (mixed: %s)', async mixed => {
+    const f = fixture();
+    await f.strip.drop([...(mixed ? ['/p/a.png'] : []), '/elsewhere/private.txt']);
+    expect(f.row.children[0].textContent).toBe(mixed
+      ? '1 selected · some files rejected · text only'
+      : '0 selected · all files rejected');
+  });
+
   it('stages mixed Finder items, removes one and inserts only explicit shell text once', async () => {
     const f = fixture();
     await f.strip.drop(['/p/a.png', "/p/b's 雪.txt", '/elsewhere/x']);

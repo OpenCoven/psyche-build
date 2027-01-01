@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   moveSessionKey,
+  orderSessionRows,
   reconcileSessionOrder,
   sanitizeSessionOrder,
 } from '../native/desktop/psyche-build-tauri/web/sessions/session-order.mjs';
@@ -11,11 +12,19 @@ const local = (id: string, covenSessionId?: string) => ({
 });
 
 describe('desktop session order', () => {
-  it('puts each new session at the top of its project', () => {
+  it('adds each new session below the others, which keep their places', () => {
     const first = reconcileSessionOrder([], { local: [local('a'), local('b')] });
-    expect(first).toEqual(['psyche:b', 'psyche:a']);
+    expect(first).toEqual(['psyche:a', 'psyche:b']);
     expect(reconcileSessionOrder(first, { local: [local('a'), local('b'), local('c')] }))
-      .toEqual(['psyche:c', 'psyche:b', 'psyche:a']);
+      .toEqual(['psyche:a', 'psyche:b', 'psyche:c']);
+    // Also in an order the user made, or one saved with the newest on top.
+    expect(reconcileSessionOrder(['psyche:b', 'psyche:a'], { local: [local('a'), local('b'), local('c')] }))
+      .toEqual(['psyche:b', 'psyche:a', 'psyche:c']);
+  });
+
+  it('shows rows the order does not list yet below the others, oldest first', () => {
+    const rows = ['x', 'a', 'y', 'b'].map((key) => ({ key }));
+    expect(orderSessionRows(rows, ['b', 'a']).map((row) => row.key)).toEqual(['b', 'a', 'x', 'y']);
   });
 
   it('returns the same list when nothing changed, so a render does not cause a save', () => {

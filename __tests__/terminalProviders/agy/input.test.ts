@@ -22,7 +22,7 @@ describe('Antigravity CLI manual shell input v1', () => {
     expect(planInput({ ...reference, source, items })).toEqual({
       status: 'planned', effect: 'reference', ids: ['b', 'a'],
     });
-    expect(planInput(reference)).toEqual({ status: 'planned', effect: 'reference', ids: ['f'] });
+    expect(planInput({ ...reference, source })).toEqual({ status: 'planned', effect: 'reference', ids: ['f'] });
     expect(planInput({ ...paste, source })).toEqual(unavailable);
   });
 
@@ -69,5 +69,38 @@ describe('Antigravity CLI manual shell input v1', () => {
     ...['', ' ', 'f\r', 'a\u009b', '/x.png', 'x.png', '雪', 'a'.repeat(65), 'a\u202e'].map<[unknown, string]>(id => [{ ...reference, items: [{ ...file, id }] }, 'shape']),
   ])('rejects invalid request %# atomically', (request, code) => {
     expect(planInput(request)).toEqual({ status: 'invalid', code });
+  });
+});
+
+describe('Antigravity route negotiation', () => {
+  it('keeps independent capabilities from enabling a fallback on the wrong route', () => {
+    const capabilities = ['native-image-paste', 'reference', 'startup-guidance'];
+    const allowed = new Map([
+      ['picker:reference', 'reference'],
+      ['drop:reference', 'reference'],
+      ['clipboard:image', 'native-image-paste'],
+    ]);
+    for (const source of ['picker', 'drop', 'clipboard']) {
+      for (const intent of ['image', 'reference', 'startup-image']) {
+        const route = source + ':' + intent;
+        const effect = allowed.get(route);
+        expect(planInput({ ...paste, source, intent, capabilities }), route).toEqual(
+          effect ? { status: 'planned', effect, ids: ['b'] } : unavailable,
+        );
+      }
+    }
+  });
+
+  it('takes a fresh snapshot when a selection is edited and retried', () => {
+    const request = { ...reference, items: [{ id: 'original', kind: 'file' }], capabilities: ['reference'] };
+    const first = planInput(request);
+    request.items[0].id = 'replacement';
+    request.capabilities.length = 0;
+    expect(planInput(request)).toEqual(unavailable);
+    request.capabilities.push('reference');
+    expect(planInput(request)).toEqual({
+      status: 'planned', effect: 'reference', ids: ['replacement'],
+    });
+    expect(first).toEqual({ status: 'planned', effect: 'reference', ids: ['original'] });
   });
 });

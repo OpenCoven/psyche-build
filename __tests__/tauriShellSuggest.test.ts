@@ -255,11 +255,11 @@ describe('suggestions in a shell pane', () => {
         parsed();
       }
     };
-    let waiting = true;
+    let waiting: boolean | null = true;
     const suppress = vi.fn(() => false);
     const write = vi.fn(async () => {});
     const ipc = async (command: string, args: { root: string; path: string; bytes: number[] }) => {
-      if (command === 'native_session_activity') return [{ id: 't', atPrompt: waiting, cwd: '/repo' }];
+      if (command === 'native_session_activity') return waiting === null ? [] : [{ id: 't', atPrompt: waiting, cwd: '/repo' }];
       if (command === 'pty_write') {
         await write();
         return echo(Buffer.from(args.bytes).toString());
@@ -326,7 +326,7 @@ describe('suggestions in a shell pane', () => {
       held.splice(index, 1)[0]();
       await settle();
     };
-    const sample = async (atPrompt: boolean) => {
+    const sample = async (atPrompt: boolean | null) => {
       waiting = atPrompt;
       await api.refreshSessionActivity();
     };
@@ -463,6 +463,30 @@ describe('suggestions in a shell pane', () => {
     if (dependent) await expect(dependent).resolves.toBe(false);
     await Promise.all([interrupt, enter]);
     expect(pane.sent.slice(-2)).toEqual(['\x03', '\r']);
+  });
+
+  it.each(['\r', '\n'])('retains the submission dependency through a missing activity sample (%j)', async key => {
+    const pane = page();
+    await pane.type('git sta');
+    let reject!: () => void;
+    pane.write.mockImplementationOnce(() => new Promise<void>((_, fail) => { reject = fail; }));
+    expect(await pane.press('ArrowRight')).toBe(false);
+    await pane.sample(null);
+    if (key === '\n') await pane.sample(true);
+    const enter = pane.sendKey(key);
+    reject();
+    await expect(enter).resolves.toBe(false);
+    expect(pane.sent.join('')).toBe('git sta');
+  });
+
+  it.each(['\n', '\x1a'])('retires the prompt before a late activity reply after %j', async key => {
+    const pane = page();
+    await pane.type('git sta');
+    const previous = pane.sample(true);
+    await pane.typeChunk(key);
+    await previous;
+    expect(pane.thread.atPrompt).toBe(false);
+    expect(pane.ghost()).toBe('');
   });
 
   it('does not intercept a CLI key after the shell prompt disappears', async () => {

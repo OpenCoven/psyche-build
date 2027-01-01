@@ -177,6 +177,7 @@ describe('Tauri physical terminal panes', () => {
     const restoreRenderedTerminalFocus = compileFunction<(
       target: PaneFocusThread | null,
     ) => void>(functionSource('restoreRenderedTerminalFocus'), {
+      document: { activeElement: null },
       requestAnimationFrame(callback: () => void) {
         queued.push(callback);
       },
@@ -222,6 +223,23 @@ describe('Tauri physical terminal panes', () => {
     while (harness.queued.length) harness.queued.shift()?.();
     expect(harness.state.activeThreadId).toBe('thread-target');
     expect(focus).toHaveBeenCalledTimes(calls);
+  });
+
+  it.each(['rerender', 'activation'])('respects review focus acquired after %s', async route => {
+    const focus = vi.fn();
+    const input = { id: 'terminal' };
+    const thread: PaneFocusThread = {
+      id: 'a', kind: 'shell', projectId: 'project-a', worktreePath: '/repo',
+      status: 'running', pane: { id: 'pane-a' }, host: { contains: node => node === input },
+      term: { blur: () => undefined, focus },
+    };
+    const harness = createPaneFocusHarness([thread], 'a', input);
+    if (route === 'activation') await harness.focusThread('a');
+    else harness.renderPaneWorkspace();
+    expect(harness.queued.length).toBeGreaterThan(0);
+    harness.documentRef.activeElement = { id: 'review', closest: () => ({}) };
+    while (harness.queued.length) harness.queued.shift()?.();
+    expect(focus).not.toHaveBeenCalled();
   });
 
   it('suppresses only the synchronous blur and focus reports during a pure rerender', () => {

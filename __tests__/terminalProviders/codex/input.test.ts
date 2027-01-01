@@ -50,6 +50,17 @@ describe('attachment ownership', () => {
 });
 
 describe('reviewed attachments', () => {
+  it('keeps valid files when a sibling exceeds the native UTF-8 path limit', async () => {
+    const { reviewFiles } = await import(pathToFileURL(resolve(base, 'attachments.mjs')).href);
+    const paths = ['/p/a', '/p/' + '雪'.repeat(1400)];
+    const rows = await reviewFiles(paths, '/p', async (batch: string[]) => {
+      expect(batch).toEqual(['/p/a']);
+      return ['stamp'];
+    });
+    expect(rows[0].stamp).toBe('stamp');
+    expect(rows[1].error).toBe('Unsafe or too long');
+  });
+
   it('rejects a changed selection and never retries an uncertain dispatch', async () => {
     const { reviewFiles, verifyFiles } = await import(pathToFileURL(resolve(base, 'attachments.mjs')).href);
     const rows = await reviewFiles(['/p/a.png', '/p/b.txt', '/p/b.txt'], '/p', async () => ['1', '2']);

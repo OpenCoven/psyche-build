@@ -183,6 +183,27 @@ export function dockRight(root, leaf, splitId, ratio = 0.5) {
   return { type: "split", id: splitId, orientation: ROW, ratio, first: root, second: leaf };
 }
 
+function columnCount(root) {
+  if (root.type === "leaf" || splitOrientation(root) !== ROW) return 1;
+  return columnCount(root.first) + columnCount(root.second);
+}
+
+/**
+ * Give `leaf` a full-height column of its own, as wide as an even share, right
+ * of everything but `dockId`: a pane that keeps the right edge (see rightDock).
+ */
+export function addColumn(root, leaf, splitId, dockId = null) {
+  if (!root) return leaf;
+  if (root.id === dockId) return dockRight(leaf, root, splitId);
+  if (dockId && root.type === "split") {
+    return root.second.id === dockId
+      ? { ...root, first: addColumn(root.first, leaf, splitId) }
+      : { ...root, second: addColumn(root.second, leaf, splitId, dockId) };
+  }
+  const columns = columnCount(root);
+  return dockRight(root, leaf, splitId, columns / (columns + 1));
+}
+
 /** The pane that has the full height of the right edge, if one does. */
 export function rightDock(root) {
   let node = root;

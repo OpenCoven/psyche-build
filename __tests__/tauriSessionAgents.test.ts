@@ -89,6 +89,7 @@ describe('looking up what sessions run', () => {
       'state', 'document', 'invoke', 'findThread', 'syncThreadPaneMetadata', 'renderSessionList', 'PsycheSessions', 'scheduleShellSuggestion', 'nameSessionOnDevice',
       `"use strict"; var SESSION_ACTIVITY_DELAY_MS = 500, SESSION_ACTIVITY_SOON_MS = 250, SESSION_ACTIVITY_INTERVAL_MS = 2500, sessionActivityTimer = 0, sessionActivityAt = 0;
       ${functionSource('scheduleSessionActivity')}
+      ${functionSource('hideShellSuggestion')}
       ${functionSource('refreshSessionActivity')}
       return { scheduleSessionActivity, refreshSessionActivity };`,
     )({ threads }, document, invoke, (id: string) => threads.find((thread) => thread.id === id) ?? null, syncThreadPaneMetadata, renderSessionList, sessions, scheduleShellSuggestion, nameSessionOnDevice);
@@ -153,6 +154,29 @@ describe('looking up what sessions run', () => {
     }
   });
 
+  it('records a return to the shell even when the same CLI starts again', async () => {
+    const thread = { id: 'a', agent: 'copilot', foregroundRevision: 0 };
+    const h = page([thread]);
+    const cli = { id: 'a', agent: 'copilot', atPrompt: false };
+    h.answers.push([cli], [{ id: 'a', agent: null, atPrompt: true }], [cli], [cli]);
+    for (const revision of [0, 1, 2, 2]) {
+      await h.refreshSessionActivity();
+      expect(thread.foregroundRevision).toBe(revision);
+    }
+  });
+
+  it('invalidates CLI delivery across same-label process changes and missing observations', async () => {
+    const thread = { id: 'a', foregroundRevision: 0 };
+    const h = page([thread]);
+    const first = { id: 'a', agent: 'copilot', foregroundToken: 'opaque-a' };
+    const next = { ...first, foregroundToken: 'opaque-b' };
+    h.answers.push([first], [first], [next], [], [next]);
+    for (const revision of [1, 1, 2, 3, 4]) {
+      await h.refreshSessionActivity();
+      expect(thread.foregroundRevision).toBe(revision);
+    }
+  });
+
   it('notes which shells wait at their prompt, and where', async () => {
     const threads = [{ id: 'a' }, { id: 'b' }] as Array<Record<string, unknown>>;
     const { refreshSessionActivity, answers, scheduleShellSuggestion } = page(threads);
@@ -160,6 +184,48 @@ describe('looking up what sessions run', () => {
     await refreshSessionActivity();
     expect(threads.map(({ atPrompt, promptCwd }) => [atPrompt, promptCwd])).toEqual([[true, '/repo/src'], [false, '']]);
     expect(scheduleShellSuggestion.mock.calls).toEqual([[threads[0]]]);
+  });
+
+  it.each([false, true])('retires a missing prompt without inferring exit (partial response: %s)', async partial => {
+    const missing: Record<string, unknown> = { id: 'a', status: 'running', ptyGeneration: 1, ptyLifecycleToken: 2 };
+    const other: Record<string, unknown> = { id: 'b' };
+    const h = page([missing, other]);
+    const sample = { id: 'a', agent: 'codex', atPrompt: true, cwd: '/repo' };
+    const neighbor = { id: 'b', atPrompt: true, cwd: '/repo/src' };
+    h.answers.push([sample, neighbor], partial ? [neighbor] : [], [sample]);
+    await h.refreshSessionActivity();
+    const original = missing.shellPrompt;
+    const adjacent = other.shellPrompt;
+    missing.shellSuggestion = {
+      awaiting: false, anchor: {}, request: 4, ghost: { hidden: false }, source: 'path', count: 1, remainder: 'file',
+    };
+
+    await expect(h.refreshSessionActivity()).resolves.toBe(false);
+    expect(missing).toMatchObject({
+      status: 'running', agent: 'codex', shellPrompt: null, atPrompt: false, promptCwd: '',
+      shellSuggestion: { awaiting: true, anchor: null, request: 5, ghost: { hidden: true }, count: 0, remainder: '' },
+    });
+    expect(other.shellPrompt).toBe(partial ? adjacent : null);
+    expect(h.nameSessionOnDevice).toHaveBeenCalledTimes(partial ? 3 : 2);
+    await h.refreshSessionActivity();
+    expect(missing.shellPrompt).toBeTruthy();
+    expect(missing.shellPrompt).not.toBe(original);
+  });
+
+  it('does not retire prompts established after the request began', async () => {
+    const threads = ['turn', 'generation', 'lifecycle', 'client'].map(id => ({
+      id, promptTurn: 1, ptyGeneration: 1, ptyLifecycleToken: 1, atPrompt: true,
+    }));
+    const h = page(threads);
+    h.whileAsking(() => {
+      threads[0].promptTurn++;
+      threads[1].ptyGeneration++;
+      threads[2].ptyLifecycleToken++;
+      threads[3] = { ...threads[3] };
+    });
+    h.answers.push([]);
+    await h.refreshSessionActivity();
+    expect(threads.every(thread => thread.atPrompt)).toBe(true);
   });
 
   it('lets no answer from before Enter put the prompt back', async () => {
@@ -235,8 +301,8 @@ describe('looking up what sessions run', () => {
 
   it('keeps command lines on the native side', () => {
     const payload = native.slice(native.indexOf('pub(crate) struct NativeSessionActivity'), native.indexOf('#[derive(Debug, PartialEq, Eq)]'));
-    expect([...payload.matchAll(/pub\(crate\) (\w+):/g)].map((match) => match[1])).toEqual(['id', 'agent', 'at_prompt', 'cwd', 'title']);
-    expect(native).toContain('before.1.as_ref() != Some(title) && !is_agent_command(title)');
+    expect([...payload.matchAll(/pub\(crate\) (\w+):/g)].map((match) => match[1])).toEqual(['id', 'agent', 'foreground_token', 'at_prompt', 'cwd', 'title']);
+    expect(native).toContain('before.initial_title.as_ref() != Some(title) && !is_agent_command(title)');
     expect(payload).toContain("agent: Option<&'static str>");
     expect(native).toContain('ensure_trusted_caller(webview.label())?;');
     expect(native).toContain('tmux_off_main_thread(read_session_activity).await');

@@ -43,6 +43,8 @@ const MAX_TITLE_CHARS: usize = 256;
 pub(crate) struct NativeSessionActivity {
     pub(crate) id: String,
     pub(crate) agent: Option<&'static str>,
+    /// A change invalidates pending input. Never an authorization to write.
+    pub(crate) foreground_token: Option<String>,
     /// The shell itself is in front, waiting for a command.
     pub(crate) at_prompt: bool,
     pub(crate) cwd: Option<String>,
@@ -357,7 +359,40 @@ fn is_prompt(command: &str) -> bool {
 
 /// For each session with an agent in front: which process that is, and the
 /// title that was already there when it was first seen.
-type SeenTitles = HashMap<String, (i32, Option<String>)>;
+#[derive(Default)]
+struct SeenTitles {
+    entries: HashMap<String, SeenTitle>,
+    // Survives missing sessions and is serialized by the activity poll lock.
+    last_token: u64,
+}
+
+struct SeenTitle {
+    pid: i32,
+    initial_title: Option<String>,
+    foreground: Option<(&'static str, u64)>,
+}
+
+impl SeenTitle {
+    fn new(pid: i32, title: Option<&str>) -> Self {
+        Self {
+            pid,
+            initial_title: title.map(str::to_owned),
+            foreground: None,
+        }
+    }
+
+    // The entry resets on PID change. Also retire its token on a different
+    // agent or an observation gap, without forgetting the suppressed title.
+    fn observe(&mut self, agent: Option<&'static str>, last_token: &mut u64) -> Option<String> {
+        if self.foreground.map(|(name, _)| name) != agent {
+            self.foreground = agent.and_then(|name| {
+                *last_token = last_token.checked_add(1)?;
+                Some((name, *last_token))
+            });
+        }
+        self.foreground.map(|(_, token)| format!("fg-{token:016x}"))
+    }
+}
 
 /// The title, once it is known to be the agent's own. The one it started under
 /// can be the shell's, which may spell out the command, so that one never counts.
@@ -370,16 +405,17 @@ fn own_title(
     title: Option<String>,
 ) -> Option<String> {
     let Some(agent) = agent else {
-        seen.remove(id);
+        seen.entries.remove(id);
         return None;
     };
     let before = seen
+        .entries
         .entry(id.to_string())
-        .or_insert_with(|| (agent, title.clone()));
-    if before.0 != agent {
-        *before = (agent, title.clone());
+        .or_insert_with(|| SeenTitle::new(agent, title.as_deref()));
+    if before.pid != agent {
+        *before = SeenTitle::new(agent, title.as_deref());
     }
-    title.filter(|title| before.1.as_ref() != Some(title) && !is_agent_command(title))
+    title.filter(|title| before.initial_title.as_ref() != Some(title) && !is_agent_command(title))
 }
 
 /// What runs in front on each terminal.
@@ -414,7 +450,8 @@ fn describe(
 ) -> Vec<NativeSessionActivity> {
     let foreground_after = foreground(after);
     let foreground = foreground(processes);
-    seen.retain(|id, _| terminals.iter().any(|terminal| terminal.id == *id));
+    seen.entries
+        .retain(|id, _| terminals.iter().any(|terminal| terminal.id == *id));
     terminals
         .into_iter()
         .map(|terminal| {
@@ -423,18 +460,31 @@ fn describe(
                 .map(Vec::as_slice)
                 .unwrap_or_default();
             let found = agent_of(group);
-            let stayed = foreground_after
+            // A process that quit or changed during the poll no longer owns the
+            // badge or title. Wait for a fresh poll before offering shell input.
+            let later = foreground_after
                 .get(terminal.tty.as_str())
-                .is_some_and(|group| agent_of(group) == found);
-            let agent = found.map(|(agent, _)| agent);
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            let confirmed = found.filter(|candidate| agent_of(later) == Some(*candidate));
+            let agent = confirmed.map(|(agent, _)| agent);
+            // Keep the original shell title suppressed across an incomplete
+            // second sample, even though this poll cannot publish a title.
             let process = found.map(|(_, process)| process);
-            let title = own_title(seen, &terminal.id, process, terminal.title).filter(|_| stayed);
+            let title = own_title(seen, &terminal.id, process, terminal.title)
+                .filter(|_| confirmed.is_some());
+            let foreground_token = seen
+                .entries
+                .get_mut(&terminal.id)
+                .and_then(|entry| entry.observe(agent, &mut seen.last_token));
             NativeSessionActivity {
                 id: terminal.id,
                 agent,
-                at_prompt: agent.is_none()
+                foreground_token,
+                at_prompt: found.is_none()
                     && !terminal.browsing
                     && group.len() == 1
+                    && group == later
                     && is_prompt(group[0].command.as_str()),
                 cwd: Path::new(&terminal.cwd)
                     .is_absolute()
@@ -476,6 +526,16 @@ fn list_processes() -> Result<String, String> {
 fn read_session_activity() -> Result<Vec<NativeSessionActivity>, String> {
     static SEEN_TITLES: Lazy<Mutex<SeenTitles>> = Lazy::new(Mutex::default);
     let mut seen = SEEN_TITLES.lock();
+    let result = sample_session_activity(&mut seen);
+    if result.is_err() {
+        for entry in seen.entries.values_mut() {
+            entry.foreground = None;
+        }
+    }
+    result
+}
+
+fn sample_session_activity(seen: &mut SeenTitles) -> Result<Vec<NativeSessionActivity>, String> {
     // The processes come first. A title read before them could still be the
     // prompt's, and the command's would then look like one the agent set.
     let listing = list_processes();
@@ -488,20 +548,21 @@ fn read_session_activity() -> Result<Vec<NativeSessionActivity>, String> {
         Vec::new()
     };
     if terminals.is_empty() {
+        seen.entries.clear();
         return Ok(Vec::new());
     }
     let processes = processes_on(&listing?, &terminals);
-    // Listed again, because an agent that quit in between leaves the shell's
-    // title behind. Without an agent there is no title to check.
-    let after = if processes
-        .iter()
-        .any(|process| agent_in(&process.command).is_some())
-    {
+    // Both agent titles and shell completion depend on the foreground
+    // process remaining in place while tmux is queried.
+    let after = if processes.iter().any(|process| {
+        process.group == process.foreground
+            && (agent_in(&process.command).is_some() || is_prompt(&process.command))
+    }) {
         processes_on(&list_processes().unwrap_or_default(), &terminals)
     } else {
         Vec::new()
     };
-    Ok(describe(terminals, &processes, &after, &mut seen))
+    Ok(describe(terminals, &processes, &after, seen))
 }
 
 #[tauri::command]
@@ -684,7 +745,7 @@ mod tests {
     }
 
     fn titles(output: &str, processes: &str) -> Vec<Option<String>> {
-        let mut seen = HashMap::new();
+        let mut seen = SeenTitles::default();
         let processes = parse_processes(processes);
         let mut poll = |titled: bool| {
             let mut terminals = parse_terminals(output.as_bytes());
@@ -738,7 +799,7 @@ mod tests {
 
     /// What each poll passes on, from (agent process, title) pairs.
     fn passed_on(polls: &[(Option<i32>, &str)]) -> Vec<Option<String>> {
-        let mut seen = HashMap::new();
+        let mut seen = SeenTitles::default();
         polls
             .iter()
             .map(|(agent, title)| {
@@ -746,6 +807,107 @@ mod tests {
                 own_title(&mut seen, "a", *agent, title)
             })
             .collect()
+    }
+
+    #[test]
+    fn foreground_token_changes_on_replacement_and_lost_observation() {
+        let mut seen = SeenTitles::default();
+        let terminal = record(&named("a"), "11", "0", "/dev/ttys001", "/work");
+        let first = parse_processes("10 10 10 ttys001 copilot --example private-argument");
+        let replacement = parse_processes("11 11 11 ttys001 copilot");
+        let changed = parse_processes("11 11 11 ttys001 codex");
+        let shell = parse_processes("5 5 5 ttys001 -zsh");
+        let mut token = |before: &[Process], after: &[Process]| {
+            describe(
+                parse_terminals(terminal.as_bytes()),
+                before,
+                after,
+                &mut seen,
+            )
+            .remove(0)
+            .foreground_token
+        };
+        let initial = token(&first, &first).unwrap();
+        assert_eq!(token(&first, &first).as_ref(), Some(&initial));
+        assert_ne!(initial, "10");
+        assert!(!initial.contains("private-argument"));
+        let next = token(&replacement, &replacement).unwrap();
+        assert_ne!(initial, next);
+        let switched = token(&changed, &changed).unwrap();
+        assert_ne!(next, switched);
+        assert_eq!(token(&changed, &[]), None);
+        let resumed = token(&changed, &changed).unwrap();
+        assert_ne!(switched, resumed);
+        assert_eq!(token(&changed, &shell), None);
+        assert_eq!(token(&shell, &shell), None);
+        assert_ne!(resumed, token(&changed, &changed).unwrap());
+    }
+
+    #[test]
+    fn shell_input_requires_a_stable_foreground_shell() {
+        let terminal = record(&named("a"), "11", "0", "/dev/ttys001", "/work");
+        let before = parse_processes("5 5 5 ttys001 -zsh");
+        for (after, expected) in [
+            ("10 10 10 ttys001 copilot", false),
+            ("11 11 11 ttys001 -zsh", false),
+            ("5 5 5 ttys001 zsh -c task", false),
+            ("5 5 5 ttys001 -zsh\n6 5 5 ttys001 task", false),
+            ("", false),
+            ("5 5 5 ttys001 -zsh", true),
+        ] {
+            let result = describe(
+                parse_terminals(terminal.as_bytes()),
+                &before,
+                &parse_processes(after),
+                &mut SeenTitles::default(),
+            );
+            assert_eq!(result[0].at_prompt, expected, "{after}");
+            assert!(result[0].agent.is_none());
+        }
+    }
+
+    #[test]
+    fn an_agent_badge_requires_the_same_foreground_process_across_the_poll() {
+        let terminal = record(&named("a"), "11", "0", "/dev/ttys001", "/work");
+        let before = parse_processes("10 10 10 ttys001 copilot");
+        for (after, expected) in [
+            ("5 5 5 ttys001 -zsh", None),
+            ("11 11 11 ttys001 copilot", None),
+            ("10 10 10 ttys001 codex", None),
+            ("", None),
+            ("10 10 10 ttys001 copilot", Some("copilot")),
+        ] {
+            let result = describe(
+                parse_terminals(terminal.as_bytes()),
+                &before,
+                &parse_processes(after),
+                &mut SeenTitles::default(),
+            );
+            assert_eq!(result[0].agent, expected, "{after}");
+            assert!(!result[0].at_prompt);
+        }
+    }
+
+    #[test]
+    fn an_incomplete_second_sample_cannot_expose_the_original_shell_title() {
+        let agent = parse_processes("10 10 10 ttys001 copilot");
+        let mut seen = SeenTitles::default();
+        let mut poll = |title: &str, after: &[Process]| {
+            let terminal = titled(&named("a"), "11", "0", "/dev/ttys001", "0", title, "/work");
+            describe(
+                parse_terminals(terminal.as_bytes()),
+                &agent,
+                after,
+                &mut seen,
+            )
+            .remove(0)
+            .title
+        };
+        assert_eq!(poll("shell command", &agent), None);
+        assert_eq!(poll("topic", &[]), None);
+        let resumed = poll("topic", &agent);
+        assert_eq!(poll("shell command", &agent), None);
+        assert_eq!(resumed.as_deref(), Some("topic"));
     }
 
     #[test]
@@ -766,7 +928,7 @@ mod tests {
                 title: Some(title.into()),
             };
             let agent = [process(10, "claude")];
-            let mut seen = HashMap::new();
+            let mut seen = SeenTitles::default();
             describe(vec![terminal("~")], &agent, &agent, &mut seen);
             describe(vec![terminal("my shell")], &agent, &[after], &mut seen)
                 .remove(0)
@@ -861,7 +1023,12 @@ mod tests {
              300 300 300 ttys007 -zsh\n\
              junk\n",
         );
-        let sessions = describe(terminals, &processes, &processes, &mut HashMap::new());
+        let sessions = describe(
+            terminals,
+            &processes,
+            &processes,
+            &mut SeenTitles::default(),
+        );
         let summary = sessions
             .iter()
             .map(|s| (s.id.as_str(), s.agent, s.at_prompt, s.cwd.as_deref()))
@@ -878,6 +1045,10 @@ mod tests {
         );
         let sent = serde_json::to_string(&sessions).unwrap();
         assert!(!sent.contains("hunter2"));
+        assert!(!sent.contains("pid"));
+        assert!(!sent.contains("command"));
+        assert!(sent.contains(r#""foregroundToken":null"#));
+        assert!(sent.contains(r#""foregroundToken":"fg-"#));
         assert!(sent.contains(r#""atPrompt":true"#));
     }
 
