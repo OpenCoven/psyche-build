@@ -255,11 +255,11 @@ describe('suggestions in a shell pane', () => {
         parsed();
       }
     };
-    let waiting: boolean | null = true;
+    let waiting: boolean | null | 'uncertain' = true;
     const suppress = vi.fn(() => false);
     const write = vi.fn(async () => {});
     const ipc = async (command: string, args: { root: string; path: string; bytes: number[] }) => {
-      if (command === 'native_session_activity') return waiting === null ? [] : [{ id: 't', atPrompt: waiting, cwd: '/repo' }];
+      if (command === 'native_session_activity') return waiting === null ? [] : [{ id: 't', atPrompt: waiting === true, foregroundToken: waiting === false ? 'observed' : null, cwd: '/repo' }];
       if (command === 'pty_write') {
         await write();
         return echo(Buffer.from(args.bytes).toString());
@@ -326,7 +326,7 @@ describe('suggestions in a shell pane', () => {
       held.splice(index, 1)[0]();
       await settle();
     };
-    const sample = async (atPrompt: boolean | null) => {
+    const sample = async (atPrompt: boolean | null | 'uncertain') => {
       waiting = atPrompt;
       await api.refreshSessionActivity();
     };
@@ -465,13 +465,15 @@ describe('suggestions in a shell pane', () => {
     expect(pane.sent.slice(-2)).toEqual(['\x03', '\r']);
   });
 
-  it.each(['\r', '\n'])('retains the submission dependency through a missing activity sample (%j)', async key => {
+  it.each([
+    [null, '\r'], [null, '\n'], ['uncertain', '\r'], ['uncertain', '\n'],
+  ] as const)('retains the submission dependency through an inconclusive observation (%j, %j)', async (sample, key) => {
     const pane = page();
     await pane.type('git sta');
     let reject!: () => void;
     pane.write.mockImplementationOnce(() => new Promise<void>((_, fail) => { reject = fail; }));
     expect(await pane.press('ArrowRight')).toBe(false);
-    await pane.sample(null);
+    await pane.sample(sample);
     if (key === '\n') await pane.sample(true);
     const enter = pane.sendKey(key);
     reject();

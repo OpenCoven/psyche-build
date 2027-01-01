@@ -3443,8 +3443,10 @@
       // of Enter on an already accepted write. A confirmed CLI takes its keys.
       var completion = thread.shellSuggestion?.pendingCompletion;
       if (completion && !completion.submitted && completion.sameClient()) {
-        if (!session && completion.prompt === thread.shellPrompt) completion.unconfirmed = true;
-        if (session && !session.atPrompt) completion.unconfirmed = false;
+        // A failed process sample also reports atPrompt=false. Only a
+        // confirmed foreground replacement cancels the old shell dependency.
+        if (session?.foregroundToken) completion.unconfirmed = false;
+        else if (!session?.atPrompt && completion.prompt === thread.shellPrompt) completion.unconfirmed = true;
       }
       var token = session?.foregroundToken ?? null;
       var replaced = token !== (thread.foregroundToken ?? null);
