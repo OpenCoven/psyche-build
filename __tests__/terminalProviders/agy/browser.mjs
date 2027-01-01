@@ -157,6 +157,8 @@ export function scenario(name, run, { deviceScaleFactor = 1 } = {}) {
       // file URLs, arbitrary thrown values and terminal content in diagnostics.
       const frames = error.stack?.match(/[\w.-]+\.m?js:\d+:\d+/g) ?? [];
       errors.push([error.name, ...frames.slice(0, 4)].join(' '));
+      // A failing test body can mask the after-hook assertion.
+      t.diagnostic('uncaught frontend errors: ' + errors.at(-1));
     });
     t.after(async () => {
       await page.close();
