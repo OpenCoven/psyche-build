@@ -811,6 +811,10 @@ describe('terminal hover arbitration', () => {
         listeners.set(name, [...(listeners.get(name) ?? []), callback]);
       },
     };
+    const pane = { dataset: { threadId: 'other' } };
+    const state = { activeThreadId: 'original', activeProjectId: 'alpha' };
+    const project = { root: '/alpha' };
+    const target = { pane, projectId: 'alpha', worktreePath: '/alpha' };
     const input = {};
     const doc = {
       activeElement: input, body: { classList: { contains: () => false } },
@@ -819,7 +823,7 @@ describe('terminal hover arbitration', () => {
     const emit = (type: string, x = 10, control = '') => listeners.get(type)?.forEach(listener => listener({
       target: type.startsWith('pointer') ? {
         closest: (selector: string) => selector === '.terminal-pane'
-          ? { dataset: { threadId: 'other' } } : control && selector.includes(control) ? {} : null,
+          ? pane : control && selector.includes(control) ? {} : null,
       } : input,
       pointerType: 'mouse', clientX: x, clientY: 20,
     }));
@@ -828,21 +832,32 @@ describe('terminal hover arbitration', () => {
     const transfers: Array<() => boolean> = [];
     const timers = new Set<() => void>();
     Function('terminalHost', 'document', 'editingContext', 'state', 'findThread', 'focusThread',
-      'setTimeout', 'clearTimeout', mainJs.slice(start, mainJs.indexOf('// 5b.', start)))(
-      host, doc,
-      null, { activeThreadId: 'original' }, () => true, (id: string, options?: { isCurrent: () => boolean }) => {
+      'findProject', 'activeWorkspaceRoot', 'setTimeout', 'clearTimeout', mainJs.slice(start, mainJs.indexOf('// 5b.', start)))(
+      { ...host, contains: (node: unknown) => pane === node }, doc,
+      null, state, () => target, (id: string, options?: { isCurrent: () => boolean }) => {
         focused.push(id);
         transfers.push(options?.isCurrent ?? (() => true));
-      },
+      }, () => project, () => project.root,
       (fn: () => void) => { timers.add(fn); return fn; }, (fn: () => void) => timers.delete(fn),
     );
-    return { doc, emit, timers, focused, transfers, review: (visible: boolean) => { reviewing = visible; } };
+    return { state, target, project, doc, emit, timers, focused, transfers, review: (visible: boolean) => { reviewing = visible; } };
   }
 
   it.each(['keydown', 'beforeinput', 'compositionstart'])('keeps %s in the typing pane during dwell', type => {
     const { emit, timers, focused } = setup();
     emit('pointerover');
     emit(type);
+    timers.forEach(run => run());
+    expect(focused).toEqual([]);
+  });
+
+  it.each(['project', 'workspace', 'thread', 'pane'])('discards a dwell after a %s change', change => {
+    const { emit, timers, focused, state, project, target } = setup();
+    emit('pointerover');
+    if (change === 'project') state.activeProjectId = 'beta';
+    if (change === 'workspace') project.root = '/other';
+    if (change === 'thread') state.activeThreadId = 'new';
+    if (change === 'pane') target.pane = { ...target.pane };
     timers.forEach(run => run());
     expect(focused).toEqual([]);
   });

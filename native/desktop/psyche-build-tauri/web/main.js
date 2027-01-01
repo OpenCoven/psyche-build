@@ -4238,15 +4238,31 @@
       var generation = hoverInputGeneration;
       var threadId = paneEl.dataset.threadId;
       if (threadId === state.activeThreadId) return;
+      // A background thread can survive removal of its pane. A dwell belongs
+      // to the view that received the pointer, never to a later mount.
+      var sourceId = state.activeThreadId;
+      var projectId = state.activeProjectId;
+      var project = findProject(projectId);
+      var workspace = activeWorkspaceRoot(project);
+      var target = findThread(threadId);
+      function currentView() {
+        return generation === hoverInputGeneration &&
+          project && !project.closing && state.activeProjectId === projectId &&
+          findProject(projectId) === project && activeWorkspaceRoot(project) === workspace &&
+          target && target.projectId === projectId && target.worktreePath === workspace &&
+          findThread(threadId) === target && target.pane === paneEl &&
+          !terminalHost.hidden && terminalHost.contains(paneEl);
+      }
       hoverFocusTimer = setTimeout(function () {
         hoverFocusTimer = null;
         // Re-checked on fire, not just on entry: the dwell is long enough for a
         // drag to start or a dialog to open after the pointer arrived.
         if (hoverFocusBlocked()) return;
-        if (threadId === state.activeThreadId) return;
-        if (!findThread(threadId)) return;
+        if (state.activeThreadId !== sourceId || !currentView()) return;
         focusThread(threadId, {
-          isCurrent: function () { return generation === hoverInputGeneration; },
+          isCurrent: function () {
+            return (state.activeThreadId === sourceId || state.activeThreadId === threadId) && currentView();
+          },
         });
       }, HOVER_FOCUS_DWELL_MS);
     }
