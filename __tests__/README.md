@@ -7,6 +7,7 @@ Start at the repository root. Follow the [prerequisites and bootstrap](../CONTRI
 | Action result and callback chain | `pnpm exec vitest run __tests__/actions/viewAction.test.ts __tests__/actions/mergeAction.test.ts` |
 | Input, mouse and project selection | `pnpm exec vitest run useInputHandling. sidebarMouse` |
 | Desktop model and restore ordering | `pnpm exec vitest run tauriSidebarModel tauriWorktreeRefreshOrder` |
+| [Antigravity terminal checks](terminalProviders/agy/README.md) | `pnpm exec vitest run __tests__/terminalProviders/agy` for the planner. Run the linked WebKit scenarios separately. |
 | Pane creation and cleanup with disposable repositories | `pnpm exec vitest run transactionalPaneCreation worktreeCleanupService` |
 | Guarded action and daemon adapter | `pnpm exec vitest run controlRuntime daemon/controlHandlers` |
 | Shared editor fixtures | `pnpm exec vitest run vimFixturesV1Conformance` |
