@@ -15390,18 +15390,26 @@
   }
 
   async function routeGlobalShortcut(e) {
-    if (e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
-      if (e.code === "KeyT") {
+    if (e.ctrlKey && !e.metaKey) {
+      // In a terminal, leave Control combinations to the shell (⌃W deletes
+      // a word) except plain ⌃T and ⌃1–9. Leave IME processing alone too.
+      var terminalInput = isTerminalInput(e.target);
+      var plainControl = !e.altKey && !e.shiftKey;
+      if (terminalInput) {
+        if (!plainControl || e.isComposing || e.keyCode === 229) return;
+        if (e.code !== "KeyT" && !/^[1-9]$/.test(String(e.key))) return;
+        // xterm handles keydown even if its browser default was cancelled.
+        // Reserve missing pane slots too, before focus or shell creation.
         e.preventDefault();
+        e.stopPropagation();
+        if (e.repeat) return;
+      }
+      if (plainControl && e.code === "KeyT") {
+        if (!terminalInput) e.preventDefault();
         await runNewShellCommand();
         return;
       }
     }
-    // In a terminal, a Control combination is the shell's: ⌃W deletes a word,
-    // ⌃B and ⌃F move the cursor, ⌃[ is Escape. Only ⌃T above and ⌃1–9 below
-    // are the app's there. ⌘ combinations stay the app's everywhere.
-    if (e.ctrlKey && !e.metaKey && isTerminalInput(e.target) &&
-        !/^[1-9]$/.test(String(e.key))) return;
     if (routeGitPaneShortcut(e)) return;
     var meta = e.metaKey || e.ctrlKey;
     if (!meta) return;
@@ -15453,7 +15461,10 @@
       var paneIndex = parseInt(e.key, 10);
       if (Number.isInteger(paneIndex) && paneIndex >= 1) {
         var paneId = canvasThreadIds()[paneIndex - 1];
-        if (paneId) { await focusThread(paneId); e.preventDefault(); }
+        if (paneId) {
+          if (!terminalInput) e.preventDefault();
+          await focusThread(paneId);
+        }
         return;
       }
     }
