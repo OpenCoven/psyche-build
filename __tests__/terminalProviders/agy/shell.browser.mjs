@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
-import { scenario, expectInput, output, visible, enterAgy } from './browser.mjs';
+import { existsSync } from 'node:fs';
+import { test } from 'node:test';
+import { registerReferenceScenarios } from './references.mjs';
+import { entry, scenario, expectInput, output, visible, enterAgy } from './browser.mjs';
 
 scenario('starts a project shell and forwards only the manually typed agy command', async page => {
   const launches = () => page.evaluate(() => fixture.sessions.map(({ launchKind, cwd }) => [launchKind, cwd]));
@@ -186,3 +189,13 @@ scenario('returns to the same grid after wide and narrow agy resize cycles', asy
   assert.deepEqual(await measure(), initial);
   await expectInput(page, '');
 });
+
+// A separate candidate is an explicit request for integration coverage.
+// Locally the reference scenarios become routine as soon as the controls land.
+if (existsSync(new URL('input/attachment-strip.mjs', entry))) {
+  registerReferenceScenarios();
+} else if (process.env.AGY_CANDIDATE) {
+  throw new Error('AGY_CANDIDATE lacks the shared terminal attachment controls');
+} else {
+  test.skip('Antigravity references require the shared terminal attachment controls');
+}
