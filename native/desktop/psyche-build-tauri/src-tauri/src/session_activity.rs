@@ -358,11 +358,11 @@ fn describe(
             let found = agent_of(group);
             // A process that quit or changed during the poll no longer owns the
             // badge or title. Wait for a fresh poll before offering shell input.
-            let confirmed = found.filter(|candidate| {
-                foreground_after
-                    .get(terminal.tty.as_str())
-                    .is_some_and(|group| agent_of(group) == Some(*candidate))
-            });
+            let later = foreground_after
+                .get(terminal.tty.as_str())
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            let confirmed = found.filter(|candidate| agent_of(later) == Some(*candidate));
             let agent = confirmed.map(|(agent, _)| agent);
             let process = confirmed.map(|(_, process)| process);
             let title = own_title(seen, &terminal.id, process, terminal.title);
@@ -372,6 +372,7 @@ fn describe(
                 at_prompt: found.is_none()
                     && !terminal.browsing
                     && group.len() == 1
+                    && group == later
                     && is_prompt(group[0].command.as_str()),
                 cwd: Path::new(&terminal.cwd)
                     .is_absolute()
@@ -428,12 +429,12 @@ fn read_session_activity() -> Result<Vec<NativeSessionActivity>, String> {
         return Ok(Vec::new());
     }
     let processes = processes_on(&listing?, &terminals);
-    // Listed again, because an agent that quit in between leaves the shell's
-    // title behind. Without an agent there is no title to check.
-    let after = if processes
-        .iter()
-        .any(|process| agent_in(&process.command).is_some())
-    {
+    // Both agent titles and shell completion depend on the foreground
+    // process remaining in place while tmux is queried.
+    let after = if processes.iter().any(|process| {
+        process.group == process.foreground
+            && (agent_in(&process.command).is_some() || is_prompt(&process.command))
+    }) {
         processes_on(&list_processes().unwrap_or_default(), &terminals)
     } else {
         Vec::new()
@@ -623,6 +624,29 @@ mod tests {
                 own_title(&mut seen, "a", *agent, title)
             })
             .collect()
+    }
+
+    #[test]
+    fn shell_input_requires_a_stable_foreground_shell() {
+        let terminal = record(&named("a"), "11", "0", "/dev/ttys001", "/work");
+        let before = parse_processes("5 5 5 ttys001 -zsh");
+        for (after, expected) in [
+            ("10 10 10 ttys001 copilot", false),
+            ("11 11 11 ttys001 -zsh", false),
+            ("5 5 5 ttys001 zsh -c task", false),
+            ("5 5 5 ttys001 -zsh\n6 5 5 ttys001 task", false),
+            ("", false),
+            ("5 5 5 ttys001 -zsh", true),
+        ] {
+            let result = describe(
+                parse_terminals(terminal.as_bytes()),
+                &before,
+                &parse_processes(after),
+                &mut HashMap::new(),
+            );
+            assert_eq!(result[0].at_prompt, expected, "{after}");
+            assert!(result[0].agent.is_none());
+        }
     }
 
     #[test]
