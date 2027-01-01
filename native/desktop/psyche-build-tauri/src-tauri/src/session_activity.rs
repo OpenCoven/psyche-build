@@ -356,16 +356,20 @@ fn describe(
                 .map(Vec::as_slice)
                 .unwrap_or_default();
             let found = agent_of(group);
-            let stayed = foreground_after
-                .get(terminal.tty.as_str())
-                .is_some_and(|group| agent_of(group) == found);
-            let agent = found.map(|(agent, _)| agent);
-            let process = found.map(|(_, process)| process);
-            let title = own_title(seen, &terminal.id, process, terminal.title).filter(|_| stayed);
+            // A process that quit or changed during the poll no longer owns the
+            // badge or title. Wait for a fresh poll before offering shell input.
+            let confirmed = found.filter(|candidate| {
+                foreground_after
+                    .get(terminal.tty.as_str())
+                    .is_some_and(|group| agent_of(group) == Some(*candidate))
+            });
+            let agent = confirmed.map(|(agent, _)| agent);
+            let process = confirmed.map(|(_, process)| process);
+            let title = own_title(seen, &terminal.id, process, terminal.title);
             NativeSessionActivity {
                 id: terminal.id,
                 agent,
-                at_prompt: agent.is_none()
+                at_prompt: found.is_none()
                     && !terminal.browsing
                     && group.len() == 1
                     && is_prompt(group[0].command.as_str()),
@@ -619,6 +623,28 @@ mod tests {
                 own_title(&mut seen, "a", *agent, title)
             })
             .collect()
+    }
+
+    #[test]
+    fn an_agent_badge_requires_the_same_foreground_process_across_the_poll() {
+        let terminal = record(&named("a"), "11", "0", "/dev/ttys001", "/work");
+        let before = parse_processes("10 10 10 ttys001 copilot");
+        for (after, expected) in [
+            ("5 5 5 ttys001 -zsh", None),
+            ("11 11 11 ttys001 copilot", None),
+            ("10 10 10 ttys001 codex", None),
+            ("", None),
+            ("10 10 10 ttys001 copilot", Some("copilot")),
+        ] {
+            let result = describe(
+                parse_terminals(terminal.as_bytes()),
+                &before,
+                &parse_processes(after),
+                &mut HashMap::new(),
+            );
+            assert_eq!(result[0].agent, expected, "{after}");
+            assert!(!result[0].at_prompt);
+        }
     }
 
     #[test]
