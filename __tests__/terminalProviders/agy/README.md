@@ -18,18 +18,18 @@ pnpm exec vitest run __tests__/terminalProviders/agy
 
 ## Offline WebKit checks
 
-The browser tests require Playwright WebKit and run separately from Vitest. Use an existing installation compatible with the repository’s Playwright version. For a nonstandard installation set `AGY_WEBKIT` to the absolute path of its trusted WebKit launcher. These checks use the committed frontend beside the tests by default.
+The desktop terminal maintainer runs the following check before merging changes to terminal input, rendering, the provider registry or attachment review, and again on the combined candidate. CI runs the planner through Vitest. This separate check needs an existing Playwright WebKit compatible with the repository version. For a nonstandard installation set `AGY_WEBKIT` to the absolute path of its trusted launcher.
+
+From the repository root, exercise the committed frontend beside the tests. The entrypoint includes reference scenarios automatically when the shared attachment controls are present. A checkout without them reports that coverage as skipped.
 
 ```bash
-suite=__tests__/terminalProviders/agy
-node --test "$suite/shell.browser.mjs"
+node --test __tests__/terminalProviders/agy/shell.browser.mjs
 ```
 
-For the attachment suite, set `AGY_CANDIDATE` to the root of a trusted checkout with the shared attachment controls and matching generated bundles. Run from the test checkout. Replace the example path with the candidate root, or use `$PWD` if this checkout already contains the controls.
+To require attachment coverage, point `AGY_CANDIDATE` at a trusted checkout with the controls and matching generated bundles. Replace the example path with the candidate root, or use `$PWD` to require them locally. This command fails if the controls are missing.
 
 ```bash
-AGY_CANDIDATE=/path/to/checkout node --test --test-concurrency=1 \
-  "$suite/shell.browser.mjs" "$suite/references.browser.mjs"
+AGY_CANDIDATE=/path/to/checkout node --test __tests__/terminalProviders/agy/shell.browser.mjs
 ```
 
-Record the source revisions for the tests and the candidate separately. The tests exercise real xterm rendering and keyboard input with simulated Tauri session, PTY, dialog, drag and file metadata callbacks. They inspect outgoing bytes in memory. They do not start a provider, authenticate, submit prompts or verify Finder, the system clipboard, native filesystem checks or model consumption.
+Record the source revisions for the tests and the candidate separately. The tests exercise real xterm rendering and keyboard input with simulated Tauri session, PTY, dialog, drag and file metadata callbacks. They inspect outgoing bytes in memory and watch for extra input for 150 ms after the final action. Later writes are outside that observation window. They do not start a provider, authenticate, submit prompts or verify Finder, the system clipboard, native filesystem checks or model consumption.
