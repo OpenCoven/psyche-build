@@ -57,18 +57,18 @@ describe('a new session in the rail', () => {
     renderer.render();
     const creating = create();
 
-    expect(keys()).toEqual(['psyche:new-1', 'psyche:old']);
+    expect(keys()).toEqual(['psyche:old', 'psyche:new-1']);
     expect(selected()).toEqual(['psyche:new-1']);
-    expect(rows()[0].getAttribute('aria-busy')).toBe('true');
-    expect(rows()[0].textContent).toContain('BUSY');
+    expect(rows()[1].getAttribute('aria-busy')).toBe('true');
+    expect(rows()[1].textContent).toContain('BUSY');
     // Nothing that saves the workspace or sends input may see it yet.
     expect(renderer.state.threads.map((thread) => thread.id)).toEqual(['old']);
 
     native.resolve(undefined);
     await expect(creating).resolves.toMatchObject({ id: 'new-1' });
-    expect(keys()).toEqual(['psyche:new-1', 'psyche:old']);
+    expect(keys()).toEqual(['psyche:old', 'psyche:new-1']);
     expect(selected()).toEqual(['psyche:new-1']);
-    expect(rows()[0].getAttribute('aria-busy')).toBeNull();
+    expect(rows()[1].getAttribute('aria-busy')).toBeNull();
     expect(renderer.state.startingThreads).toEqual([]);
   });
 
@@ -90,7 +90,7 @@ describe('a new session in the rail', () => {
     renderer.render();
     expect(keys()).toEqual([]);
     void create();
-    expect(keys()).toEqual(['psyche:new-1', 'psyche:old']);
+    expect(keys()).toEqual(['psyche:old', 'psyche:new-1']);
   });
 
   it('is listed in a project that had no sessions', () => {
@@ -104,8 +104,8 @@ describe('a new session in the rail', () => {
     const { renderer, create, rows } = workspace();
     renderer.render();
     void create();
-    for (const event of ['click', 'dblclick', 'contextmenu']) await rows()[0].emit(event);
-    expect(rows()[0].querySelector('.session-close')).toBeNull();
+    for (const event of ['click', 'dblclick', 'contextmenu']) await rows()[1].emit(event);
+    expect(rows()[1].querySelector('.session-close')).toBeNull();
     expect(renderer.focusThread).not.toHaveBeenCalled();
     expect(renderer.editLabelInline).not.toHaveBeenCalled();
     expect(renderer.openSessionContextMenu).not.toHaveBeenCalled();

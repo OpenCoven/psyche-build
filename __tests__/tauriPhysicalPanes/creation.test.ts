@@ -597,6 +597,7 @@ describe('Tauri physical terminal panes', () => {
           paneLayoutKey: () => 'layout',
           nextPaneId: (kind: string) => `${kind}-${(nodes += 1)}`,
           measuredTerminalHost: () => ({ width: 4_000, height: 4_000 }),
+          browserDockId: () => null,
           paneAnchor: (layout: { root: unknown }) => ({
             leafId: PsychePanes.leafIds(layout.root)[0], docked: false,
           }),

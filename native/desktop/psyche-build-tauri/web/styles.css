@@ -4393,6 +4393,7 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
 
 /* Project row controls: the Show indicator while panes are hidden, then the
    browser toggle. Pressed matches the Sessions / Files switch above. */
+.session-project-new,
 .session-project-panes,
 .session-project-browser {
   flex: none;
@@ -4410,6 +4411,7 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
 }
 
 /* Icons are masks in currentColor, so the rows stay free of markup strings. */
+.session-project-new::before,
 .session-project-panes::before,
 .session-project-browser::before {
   content: "";
@@ -4421,6 +4423,7 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
   mask: var(--project-control-icon) center / contain no-repeat;
 }
 
+.session-project-new { --project-control-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round'%3E%3Cpath d='M8 3v10M3 8h10'/%3E%3C/svg%3E"); }
 .session-project-panes { --project-control-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1.6 8S3.9 3.9 8 3.9 14.4 8 14.4 8 12.1 12.1 8 12.1 1.6 8 1.6 8Z'/%3E%3Ccircle cx='8' cy='8' r='1.8'/%3E%3C/svg%3E"); }
 .session-project-browser { --project-control-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.3' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='8' cy='8' r='6'/%3E%3Cpath d='M2 8h12M8 2c1.8 1.7 2.7 3.7 2.7 6S9.8 12.3 8 14C6.2 12.3 5.3 10.3 5.3 8S6.2 3.7 8 2Z'/%3E%3C/svg%3E"); }
 
@@ -4438,6 +4441,7 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
   letter-spacing: normal;
 }
 
+.session-project-new:hover,
 .session-project-panes:hover,
 .session-project-browser:hover {
   background: var(--surface-3);
@@ -4450,6 +4454,7 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
   color: var(--text);
 }
 
+.session-project-new:focus-visible,
 .session-project-panes:focus-visible,
 .session-project-browser:focus-visible {
   outline: none;
@@ -4575,6 +4580,7 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
   --faint: #6c675f;
   --hover-fill: rgba(var(--rgb-ink), 0.045);
   --active-fill: rgba(var(--rgb-ink), 0.075);
+  --focused-row-fill: rgba(var(--rgb-ink), 0.15);
   --accent-soft: rgba(var(--rgb-accent), 0.14);
   --accent-line: rgba(var(--rgb-accent), 0.32);
   --focus-ring: 0 0 0 3px rgba(var(--rgb-accent), 0.22);
@@ -5376,8 +5382,10 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
 }
 .session-row:hover,
 .session-row-wrap:hover .session-row:not(.active) { background: var(--hover-fill); }
+/* The session with the keyboard: plainly stronger than a row under the pointer. */
 .session-row.active {
-  background: var(--active-fill);
+  border-color: rgba(var(--rgb-ink), 0.1);
+  background: var(--focused-row-fill);
   color: var(--text);
 }
 .session-title { font-weight: 500; }

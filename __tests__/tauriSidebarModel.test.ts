@@ -454,8 +454,8 @@ describe('Tauri sidebar model', () => {
       'shell-z': 'shell 8 · pnpm dev · 2',
     });
     expect(result.rows.map((row) => row.selectionKey)).toEqual([
-      'psyche:shell-a',
       'psyche:shell-z',
+      'psyche:shell-a',
     ]);
   });
 
@@ -482,7 +482,7 @@ describe('Tauri sidebar model', () => {
     expect(rowIds(buildSidebarProjectModel({ ...options, now: 99_000 }))).toEqual(expected);
   });
 
-  it('puts sessions missing from the saved order first, newest at the top', () => {
+  it('puts sessions missing from the saved order last, oldest first', () => {
     const result = buildSidebarProjectModel({
       project: baseProject,
       localSessions: [
@@ -492,7 +492,7 @@ describe('Tauri sidebar model', () => {
       order: ['psyche:old'],
       now: 10_000,
     });
-    expect(rowIds(result)).toEqual(['newest', 'newer', 'old']);
+    expect(rowIds(result)).toEqual(['old', 'newer', 'newest']);
   });
 
   it('searches across project, branch, category, title, id, kind, command, status, harness, cwd, and metadata', () => {
@@ -623,7 +623,7 @@ describe('Tauri sidebar model', () => {
       visibleCount: 4,
       attentionCount: 2,
     });
-    expect(result.rows.map((row) => row.type)).toEqual(['agents', 'agents', 'shells', 'shells']);
+    expect(result.rows.map((row) => row.type)).toEqual(['shells', 'shells', 'agents', 'agents']);
   });
 
   it('returns case-insensitive non-overlapping match ranges and highlights project, branch, title, and metadata', () => {
@@ -648,8 +648,8 @@ describe('Tauri sidebar model', () => {
 
     expect(result.titleMatches).toEqual([[0, 5]]);
     expect(result.rows[0].branch.titleMatches).toEqual([]);
-    expect(result.rows[0].titleMatches).toEqual([[0, 5]]);
-    expect(result.rows[1].metaMatches).toEqual([[0, 5]]);
+    expect(result.rows[1].titleMatches).toEqual([[0, 5]]);
+    expect(result.rows[0].metaMatches).toEqual([[0, 5]]);
 
     const branchResult = buildSidebarProjectModel({ ...options, query: 'web-pane' });
 
@@ -718,7 +718,7 @@ describe('Tauri sidebar model', () => {
       now: 10_000,
     });
 
-    expect(rowIds(result)).toEqual(['orphan-coven', 'orphan-shell']);
+    expect(rowIds(result)).toEqual(['orphan-shell', 'orphan-coven']);
     for (const row of result.rows) {
       expect(row.branch).toMatchObject({
         title: 'No worktree',
