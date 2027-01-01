@@ -45,7 +45,6 @@ const APP_COMMANDS: &[&str] = &[
     "native_session_list",
     "native_session_stop",
     "native_session_activity",
-    "session_title_generate",
     "native_session_capture",
     "agent_skills",
     "fs_list_dir",

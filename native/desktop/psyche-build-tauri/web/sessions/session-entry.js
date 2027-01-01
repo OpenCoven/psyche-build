@@ -41,7 +41,6 @@ export {
 export { createSessionReorder } from './session-reorder.mjs';
 export {
   isPlaceholderName,
-  modelTitle,
   programTitle,
   savedNameSource,
 } from './session-titles.mjs';

@@ -1,10 +1,9 @@
-// Automatic session names. What a program or a model calls a session is
+// Automatic session names. What a program calls a session is
 // untrusted: it comes out of here as one short line of plain text, or not at all.
 
 export const SESSION_TITLE_MAX = 48;
+/** Nothing names a session by "model" now, but a development build saved it. */
 export const NAME_SOURCES = ['manual', 'auto', 'model'];
-/** A model that writes more than this has answered instead of naming. */
-const MODEL_REPLY_MAX = 72;
 
 /** Words that say which agent runs or how it is doing, not what it works on. */
 const PLACEHOLDER_WORDS = new Set((
@@ -80,18 +79,6 @@ export function programTitle(raw, { names = [] } = {}) {
   const topic = parts.join('').trim();
   if (HOST.test(topic) || PATH.test(topic) || /^[\x20-\x7e]{0,2}$/u.test(topic)) return '';
   return shortened(topic);
-}
-
-/** The title in a model's reply, or '' when the reply is not a title. */
-export function modelTitle(raw) {
-  if (typeof raw !== 'string' || /\S[^\S\n]*\n\s*\S/u.test(raw)) return '';
-  const text = unquoted(plainLine(raw)
-    .replace(/^[#*_`\s]+|[*_`\s]+$/gu, '')
-    .replace(/^title:\s*/iu, ''))
-    .replace(/[.。]+$/u, '');
-  if (!/[\p{L}\p{N}]/u.test(text) || [...text].length > MODEL_REPLY_MAX) return '';
-  if (/^(?:I(?:['’]\w+)? |Sorry\b|Sure\b|Here(?:['’]s| is| are| you go)\b)/u.test(text)) return '';
-  return shortened(text);
 }
 
 /** Who chose a saved name. Names from before this was saved count as typed. */

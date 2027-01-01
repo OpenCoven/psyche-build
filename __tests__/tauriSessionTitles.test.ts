@@ -8,7 +8,7 @@ const web = join(process.cwd(), 'native/desktop/psyche-build-tauri/web');
 const mainJs = readFileSync(join(web, 'main.js'), 'utf8');
 const sessions = await import(pathToFileURL(join(web, 'sessions/session-entry.js')).href);
 const workspaceModel = await import(pathToFileURL(join(web, 'workspace/workspace-model.mjs')).href);
-const { programTitle, modelTitle, savedNameSource } = sessions;
+const { programTitle, savedNameSource } = sessions;
 const functionSource = (name: string) => readShellFunction(mainJs, name);
 
 const place = { names: ['psyche-build', 'feature-login', 'main'] };
@@ -50,29 +50,6 @@ describe('titles set by a program', () => {
     expect([...programTitle('🦊'.repeat(4) + 'x'.repeat(500), place)]).toHaveLength(48);
     expect(programTitle(`Fix ${'e\u0301\u0301\u0301\u0301'.repeat(3)}`, place)).toBe(`Fix ${'é\u0301\u0301'.repeat(3)}`);
   });
-});
-
-describe('titles from a model', () => {
-  it.each([
-    ['Fix login redirect', 'Fix login redirect'],
-    ['"Fix login redirect."\n', 'Fix login redirect'],
-    ['Title: Fix login redirect', 'Fix login redirect'],
-    ['**Fix login redirect**', 'Fix login redirect'],
-    ['Claude Code setup', 'Claude Code setup'],
-    ['I/O error handling', 'I/O error handling'],
-    ['Here documents in shell parser', 'Here documents in shell parser'],
-  ])('reads %j', (raw, title) => { expect(modelTitle(raw)).toBe(title); });
-
-  it.each([
-    '', null, '\n\n',
-    // An answer instead of a title.
-    'I need more information before I can help you with the login form on this page.',
-    'Fix login\n\nHere is how I would do it',
-    'I cannot help with that',
-    "I'm not sure what to name this",
-    "Here's a title",
-    'Here you go: Fix login',
-  ])('rejects %j', (raw) => { expect(modelTitle(raw)).toBe(''); });
 });
 
 describe('whether a saved name was typed', () => {
@@ -128,9 +105,9 @@ describe('naming sessions as they run', () => {
       'renderSessionList', 'saveWorkspaceSoon', 'PsycheSessions', 'scheduleShellSuggestion', 'threadLaneLabel',
       'setProjectStatus', 'statusLevel',
       `"use strict"; var sessionActivityAt = 0;
-      ${['refreshSessionActivity', 'nameSession', 'nameSessionOnDevice', 'nameSessionFromPrompt', 'renameThread']
+      ${['refreshSessionActivity', 'nameSession', 'nameSessionOnDevice', 'renameThread']
         .map(functionSource).join('\n')}
-      return { refreshSessionActivity, nameSessionFromPrompt, renameThread };`,
+      return { refreshSessionActivity, renameThread };`,
     )(
       state, settings, invoke, (id: string) => threads.find((thread) => thread.id === id) ?? null,
       () => project, (thread: Thread) => threads.includes(thread), syncThreadPaneMetadata,
@@ -176,12 +153,9 @@ describe('naming sessions as they run', () => {
 
   it('does nothing when it is off', async () => {
     const thread = shell();
-    const { report, nameSessionFromPrompt, invoke } = page([thread], 'off');
+    const { report } = page([thread], 'off');
     await report({ id: 'a', agent: 'claude', title: 'Fix login' });
-    invoke.mockClear();
-    await nameSessionFromPrompt(thread, 'Fix the login');
     expect(thread.name).toBe('session 1');
-    expect(invoke).not.toHaveBeenCalled();
   });
 
   it("does not put Coven's name over the agent it launched", async () => {
@@ -200,56 +174,15 @@ describe('naming sessions as they run', () => {
     expect(thread.name).toBe('Codex launch recovery');
   });
 
-  it('asks a model with the prompt alone, and keeps its title over later ones', async () => {
-    const thread = shell({ name: 'Claude' });
-    const { nameSessionFromPrompt, report, invoke } = page([thread], 'model');
-    invoke.mockResolvedValueOnce('Fix login redirect\n');
-    await nameSessionFromPrompt(thread, 'The login redirect is broken');
-    expect(invoke.mock.calls).toEqual([
-      ['session_title_generate', { prompt: 'The login redirect is broken' }],
-    ]);
-    expect(thread).toMatchObject({ name: 'Fix login redirect', nameSource: 'model' });
+  it('keeps a name that a development build got from a model', async () => {
+    const thread = shell({ name: 'Fix login redirect', nameSource: 'model' });
+    const { report } = page([thread]);
     await report({ id: 'a', agent: 'claude', title: 'Something else' });
-    expect(thread.name).toBe('Fix login redirect');
-  });
-
-  it.each(['device', 'off'])('sends no prompt when set to %s', async (setting) => {
-    const thread = shell();
-    const { nameSessionFromPrompt, invoke } = page([thread], setting);
-    await nameSessionFromPrompt(thread, 'The login redirect is broken');
-    expect(invoke).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    ['the user renames it', (p: ReturnType<typeof page>) => p.renameThread('a', 'Mine'), 'Mine'],
-    ['the setting is turned off', (p: ReturnType<typeof page>) => { p.settings.sessionTitles = 'off'; }, 'Claude'],
-    ['the session closes', (p: ReturnType<typeof page>) => { p.state.threads.length = 0; }, 'Claude'],
-  ])('drops a late title when %s', async (_, happens, name) => {
-    const thread = shell({ name: 'Claude' });
-    const p = page([thread], 'model');
-    p.invoke.mockImplementationOnce(async () => { happens(p); return 'Fix login'; });
-    await p.nameSessionFromPrompt(thread, 'Fix the login');
-    expect(thread.name).toBe(name);
-  });
-
-  it('keeps the name when the model fails, without passing the error on', async () => {
-    const thread = shell({ name: 'Claude' });
-    const { nameSessionFromPrompt, invoke } = page([thread], 'model');
-    invoke.mockRejectedValueOnce(new Error('not signed in'));
-    await expect(nameSessionFromPrompt(thread, 'Fix the login')).resolves.toBeUndefined();
-    expect(thread).toMatchObject({ name: 'Claude', nameSource: 'auto' });
+    expect(thread).toMatchObject({ name: 'Fix login redirect', nameSource: 'model' });
   });
 });
 
 describe('launching and duplicating', () => {
-  it('starts the title without waiting for it, once Coven has the prompt', () => {
-    const spawn = functionSource('spawnAgentThread');
-    const titled = spawn.indexOf('nameSessionFromPrompt(reservation, userPrompt);');
-    expect(titled).toBeGreaterThan(spawn.indexOf('await releaseCovenLaunchReservation(reservation);\n        setStatus(covenLaunch'));
-    expect(titled).toBeLessThan(spawn.indexOf('return await acceptCovenLaunchReservation'));
-    expect(spawn).not.toContain('await nameSessionFromPrompt');
-  });
-
   it('keeps a name typed while Coven was accepting the launch', () => {
     expect(functionSource('acceptCovenLaunchReservation')).toContain(
       'if (thread.nameSource !== "manual") thread.name = options.name || thread.name;',
@@ -285,7 +218,15 @@ describe('the setting', () => {
     expect(load('{"sessionTitles":"model"}')).toBe('device');
   });
 
-  it('offers no model, which nothing in the app could use yet', () => {
+  it('sends no prompt anywhere to get a name', () => {
+    const native = join(web, '../src-tauri');
+    for (const file of ['src/app.rs', 'src/lib.rs', 'build.rs', 'capabilities/default.json']) {
+      expect(readFileSync(join(native, file), 'utf8'), file).not.toMatch(/session[_-]title/);
+    }
+    expect(mainJs).not.toMatch(/session_title|nameSessionFromPrompt/);
+  });
+
+  it('offers no model', () => {
     const html = readFileSync(join(web, 'index.html'), 'utf8');
     const section = html.slice(html.indexOf('id="session-titles"') - 400, html.indexOf('id="session-titles"') + 900);
     expect(section).toContain('Name sessions automatically');

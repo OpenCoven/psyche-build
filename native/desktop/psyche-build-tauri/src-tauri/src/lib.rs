@@ -85,7 +85,6 @@ mod pty_reader;
 pub mod pty_transport;
 mod runtime_diagnostics;
 mod session_activity;
-mod session_title;
 mod support_bundle;
 #[cfg(unix)]
 mod support_store;
@@ -189,7 +188,6 @@ use pty_transport::{
 use runtime_diagnostics::{fixture_start_request, DiagnosticsFixture};
 use runtime_diagnostics::{runtime_diagnostics, runtime_process_metrics, RuntimeDiagnosticsState};
 use session_activity::native_session_activity;
-use session_title::session_title_generate;
 use update_check::{
     update_dismiss, update_set_checks_enabled, update_skip_version, update_status, UpdateCheck,
 };
