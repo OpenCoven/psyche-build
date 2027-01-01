@@ -1865,14 +1865,18 @@
       height: Math.max(0, rect.height - verticalPadding),
     };
   }
+  // A browser on the right edge keeps it, so new panes open left of it.
+  function browserDockId(root) {
+    var dock = PsychePanes.rightDock(root);
+    var thread = dock && findThread(dock.threadId);
+    return thread && thread.kind === "web" ? dock.id : null;
+  }
   // The pane a new one opens next to. A browser on the right edge keeps its full
   // height, so the new pane joins the others, or takes the left half if there
   // are none.
   function paneAnchor(layout) {
     var ids = PsychePanes.leafIds(layout.root);
-    var dock = PsychePanes.rightDock(layout.root);
-    var dockThread = dock && findThread(dock.threadId);
-    var dockId = dockThread && dockThread.kind === "web" ? dock.id : null;
+    var dockId = browserDockId(layout.root);
     if (layout.focusedLeafId !== dockId && ids.indexOf(layout.focusedLeafId) !== -1) {
       return { leafId: layout.focusedLeafId, docked: false };
     }
@@ -1882,11 +1886,21 @@
       ? { leafId: others[others.length - 1], docked: false }
       : { leafId: dockId, docked: true };
   }
-  function preparePanePlacement(threadId, projectId, worktreePath) {
+  // A new session asks for a column of its own beside the others, and goes below
+  // one of them only when another column does not fit.
+  function preparePanePlacement(threadId, projectId, worktreePath, ownColumn) {
     var key = paneLayoutKey(projectId, worktreePath);
     var current = paneLayouts.get(key) || null;
     var leaf = PsychePanes.createLeaf(nextPaneId("leaf"), threadId);
     var root = leaf;
+    if (current && current.root && ownColumn) {
+      root = PsychePanes.addColumn(
+        current.root, leaf, nextPaneId("split"), browserDockId(current.root)
+      );
+      if (PsychePanes.canFit(root, measuredTerminalHost(), PANE_MINIMUMS)) {
+        return { key: key, value: { root: root, focusedLeafId: leaf.id } };
+      }
+    }
     if (current && current.root) {
       var anchor = paneAnchor(current);
       root = PsychePanes.insertRelative(
@@ -4312,7 +4326,7 @@
     var worktreePath = opts.worktreePath || launch.cwd || launch.projectRoot ||
       (project && activeWorkspaceRoot(project));
     var projectId = project ? project.id : null;
-    var placement = preparePanePlacement(id, projectId, worktreePath);
+    var placement = preparePanePlacement(id, projectId, worktreePath, true);
     if (!placement) {
       setStatus("Not enough space for another terminal pane", "warn");
       return null;
@@ -4378,7 +4392,7 @@
         return null;
       }
       // Another pane may have opened or closed meanwhile, so find a place again.
-      placement = preparePanePlacement(id, projectId, worktreePath);
+      placement = preparePanePlacement(id, projectId, worktreePath, true);
       if (!placement) {
         thread.hidden = true;
         showPanePlacementWarning(

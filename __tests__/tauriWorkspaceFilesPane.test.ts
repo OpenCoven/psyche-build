@@ -149,7 +149,7 @@ describe('native Files pane layout contract', () => {
     const prepare = compileFunction<(pane: {
       id: string; projectId: string; workspaceRoot: string;
     }) => { key: string; value: Record<string, unknown> }>(
-      `(() => { ${extractFunctionSource('paneAnchor')}; return ${extractFunctionSource('prepareFilesPanePlacement')}; })()`,
+      `(() => { ${extractFunctionSource('browserDockId')}; ${extractFunctionSource('paneAnchor')}; return ${extractFunctionSource('prepareFilesPanePlacement')}; })()`,
       {
         findThread: () => null,
         filesPaneKey: () => key,

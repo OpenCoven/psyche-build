@@ -12,6 +12,7 @@
 
 ### Changed
 
+- A new session opens in its own column to the right of the panes already open, left of the browser if that is on the right edge. Before, it opened below the focused pane; it still does when another column does not fit.
 - Sessions stay where they are in the sidebar. Before, selecting one or a change in its status moved it. The focused session's row has a stronger background.
 - Beside an open sidebar, the project selector fills its space instead of changing width with its text. Its menu keeps the sidebar's width when the sidebar is collapsed.
 - **Only** in the project menu is now an icon.
