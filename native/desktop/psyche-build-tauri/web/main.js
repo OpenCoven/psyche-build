@@ -2470,8 +2470,7 @@
         // The projects chosen in the title bar; none means all of them.
         projectFilter: PsycheSessions.parseProjectFilter(saved.projectFilter),
         shellSuggestions: saved.shellSuggestions !== false,
-        // "model" is not offered until the app starts agents with a prompt again
-        // (#751). A development build may have saved it.
+        // A development build may have saved "model", which is gone (#751).
         sessionTitles: saved.sessionTitles === "off" ? "off" : "device",
         // Where folder dialogs start: the choice made in Settings, then the
         // place the last project was saved.
@@ -3383,7 +3382,14 @@
   var SESSION_ACTIVITY_INTERVAL_MS = 2500;
   var sessionActivityTimer = 0;
   var sessionActivityAt = 0;
+  // One lookup at a time. What is asked for during it waits: "soon" or "later".
+  var sessionActivityBusy = false;
+  var sessionActivityNext = null;
   function scheduleSessionActivity(soon) {
+    if (sessionActivityBusy) {
+      if (soon === true || !sessionActivityNext) sessionActivityNext = soon === true ? "soon" : "later";
+      return;
+    }
     if (soon && sessionActivityTimer) {
       clearTimeout(sessionActivityTimer);
       sessionActivityTimer = 0;
@@ -3393,7 +3399,13 @@
     var wait = soon === true ? -Infinity : sessionActivityAt + SESSION_ACTIVITY_INTERVAL_MS - Date.now();
     sessionActivityTimer = setTimeout(function () {
       sessionActivityTimer = 0;
-      refreshSessionActivity().catch(function () {});
+      sessionActivityBusy = true;
+      refreshSessionActivity().catch(function () {}).then(function () {
+        var next = sessionActivityNext;
+        sessionActivityBusy = false;
+        sessionActivityNext = null;
+        if (next) scheduleSessionActivity(next === "soon");
+      });
     }, Math.max(soon === true ? SESSION_ACTIVITY_SOON_MS : SESSION_ACTIVITY_DELAY_MS, wait));
   }
   async function refreshSessionActivity() {
@@ -8058,10 +8070,10 @@
     return true;
   }
   /** Give a session a name nobody typed. A name that was typed always stays. */
-  function nameSession(thread, name, source) {
+  function nameSession(thread, name) {
     if (!name || name === thread.name || thread.nameSource === "manual") return false;
     thread.name = name;
-    thread.nameSource = source;
+    thread.nameSource = "auto";
     syncThreadPaneMetadata(thread);
     saveWorkspaceSoon();
     return true;
@@ -8078,27 +8090,11 @@
         })
       ),
     });
-    if (topic) return nameSession(thread, topic, "auto");
+    if (topic) return nameSession(thread, topic);
     // A Coven session is already called after the agent Coven runs.
     var unnamed = /^session \d+$/.test(thread.name) ||
       thread.kind === "shell" && PsycheSessions.isPlaceholderName(thread.name);
-    return unnamed && nameSession(thread, agent.label, "auto");
-  }
-  /**
-   * Ask a small model to name the task. The prompt is all it is sent, and
-   * only when the setting is "model", which Settings does not offer for now.
-   * Nothing waits for the answer, and without one the session keeps its name.
-   */
-  async function nameSessionFromPrompt(thread, prompt) {
-    if (settings.sessionTitles !== "model") return;
-    var reply;
-    try {
-      reply = await invoke("session_title_generate", { prompt: prompt });
-    } catch (_) {
-      return;
-    }
-    if (settings.sessionTitles !== "model" || !isLiveThread(thread)) return;
-    if (nameSession(thread, PsycheSessions.modelTitle(reply), "model")) renderSessionList();
+    return unnamed && nameSession(thread, agent.label);
   }
   function renameProject(id, newName) {
     var p = findProject(id);
@@ -17922,7 +17918,6 @@
         setStatus(covenLaunchFailureStatus(entry, launchResult), "error");
         return null;
       }
-      nameSessionFromPrompt(reservation, userPrompt);
       return await acceptCovenLaunchReservation(reservation, {
         name: entry.label,
         sessionId: launchResult.sessionId,

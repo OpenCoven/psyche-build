@@ -58,7 +58,6 @@
     "allow-native-session-list",
     "allow-native-session-stop",
     "allow-native-session-activity",
-    "allow-session-title-generate",
     "allow-native-session-capture",
     "allow-agent-skills",
     "allow-fs-list-dir",

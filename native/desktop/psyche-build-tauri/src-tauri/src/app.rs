@@ -78,7 +78,6 @@ pub fn run() {
             )
             .plugin(tauri_plugin_dialog::init())
             .plugin(tauri_plugin_clipboard_manager::init())
-            .plugin(session_title::plugin())
     };
     builder
         .manage(runtime_diagnostics_state)
@@ -172,7 +171,6 @@ pub fn run() {
                 native_session_list,
                 native_session_stop,
                 native_session_activity,
-                session_title_generate,
                 native_session_capture,
                 agent_skills,
                 fs_list_dir,

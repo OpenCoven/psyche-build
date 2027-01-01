@@ -86,7 +86,7 @@ describe('looking up what sessions run', () => {
     const scheduleShellSuggestion = vi.fn();
     const api = Function(
       'state', 'document', 'invoke', 'findThread', 'syncThreadPaneMetadata', 'renderSessionList', 'PsycheSessions', 'scheduleShellSuggestion', 'nameSessionOnDevice',
-      `"use strict"; var SESSION_ACTIVITY_DELAY_MS = 500, SESSION_ACTIVITY_SOON_MS = 250, SESSION_ACTIVITY_INTERVAL_MS = 2500, sessionActivityTimer = 0, sessionActivityAt = 0;
+      `"use strict"; var SESSION_ACTIVITY_DELAY_MS = 500, SESSION_ACTIVITY_SOON_MS = 250, SESSION_ACTIVITY_INTERVAL_MS = 2500, sessionActivityTimer = 0, sessionActivityAt = 0, sessionActivityBusy = false, sessionActivityNext = null;
       ${functionSource('scheduleSessionActivity')}
       ${functionSource('refreshSessionActivity')}
       return { scheduleSessionActivity, refreshSessionActivity };`,
@@ -147,6 +147,39 @@ describe('looking up what sessions run', () => {
       expect(invoke).toHaveBeenCalledTimes(2);
       await vi.advanceTimersByTimeAsync(10_000);
       expect(invoke).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('asks one question at a time, however long the answer takes', async () => {
+    vi.useFakeTimers({ now: 100_000 });
+    try {
+      const { scheduleSessionActivity, invoke } = page([]);
+      let answer = (_sessions: unknown[]) => {};
+      let fail = (_error: Error) => {};
+      const slowly = () => new Promise<unknown[]>((resolve, reject) => { answer = resolve; fail = reject; });
+      invoke.mockImplementationOnce(slowly).mockImplementationOnce(slowly);
+      scheduleSessionActivity();
+      await vi.advanceTimersByTimeAsync(500);
+      for (let index = 0; index < 20; index += 1) {
+        scheduleSessionActivity(index === 3);
+        await vi.advanceTimersByTimeAsync(3_000);
+      }
+      expect(invoke).toHaveBeenCalledTimes(1);
+      // What was asked for meanwhile is looked up once, as soon as Enter asks for it.
+      answer([]);
+      await vi.advanceTimersByTimeAsync(249);
+      expect(invoke).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(invoke).toHaveBeenCalledTimes(2);
+      // A failure lets the next one through too.
+      scheduleSessionActivity();
+      fail(new Error('tmux took too long'));
+      await vi.advanceTimersByTimeAsync(2_500);
+      expect(invoke).toHaveBeenCalledTimes(3);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(invoke).toHaveBeenCalledTimes(3);
     } finally {
       vi.useRealTimers();
     }
