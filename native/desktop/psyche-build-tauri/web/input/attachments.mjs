@@ -19,7 +19,7 @@ export function classifyPaths(paths, root) {
   const seen = new Set();
   const rows = [];
   for (const path of paths.slice(0, 16)) {
-    if (typeof path !== 'string' || path.length > 4096 || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(path)) {
+    if (typeof path !== 'string' || path.length > 4096 || new TextEncoder().encode(path).length > 4096 || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(path)) {
       rows.push({ name: 'Invalid name', error: 'Unsafe or too long' });
       continue;
     }
