@@ -89,6 +89,7 @@ describe('looking up what sessions run', () => {
       'state', 'document', 'invoke', 'findThread', 'syncThreadPaneMetadata', 'renderSessionList', 'PsycheSessions', 'scheduleShellSuggestion', 'nameSessionOnDevice',
       `"use strict"; var SESSION_ACTIVITY_DELAY_MS = 500, SESSION_ACTIVITY_SOON_MS = 250, SESSION_ACTIVITY_INTERVAL_MS = 2500, sessionActivityTimer = 0, sessionActivityAt = 0;
       ${functionSource('scheduleSessionActivity')}
+      ${functionSource('hideShellSuggestion')}
       ${functionSource('refreshSessionActivity')}
       return { scheduleSessionActivity, refreshSessionActivity };`,
     )({ threads }, document, invoke, (id: string) => threads.find((thread) => thread.id === id) ?? null, syncThreadPaneMetadata, renderSessionList, sessions, scheduleShellSuggestion, nameSessionOnDevice);
@@ -160,6 +161,48 @@ describe('looking up what sessions run', () => {
     await refreshSessionActivity();
     expect(threads.map(({ atPrompt, promptCwd }) => [atPrompt, promptCwd])).toEqual([[true, '/repo/src'], [false, '']]);
     expect(scheduleShellSuggestion.mock.calls).toEqual([[threads[0]]]);
+  });
+
+  it.each([false, true])('retires a missing prompt without inferring exit (partial response: %s)', async partial => {
+    const missing: Record<string, unknown> = { id: 'a', status: 'running', ptyGeneration: 1, ptyLifecycleToken: 2 };
+    const other: Record<string, unknown> = { id: 'b' };
+    const h = page([missing, other]);
+    const sample = { id: 'a', agent: 'codex', atPrompt: true, cwd: '/repo' };
+    const neighbor = { id: 'b', atPrompt: true, cwd: '/repo/src' };
+    h.answers.push([sample, neighbor], partial ? [neighbor] : [], [sample]);
+    await h.refreshSessionActivity();
+    const original = missing.shellPrompt;
+    const adjacent = other.shellPrompt;
+    missing.shellSuggestion = {
+      awaiting: false, anchor: {}, request: 4, ghost: { hidden: false }, source: 'path', count: 1, remainder: 'file',
+    };
+
+    await expect(h.refreshSessionActivity()).resolves.toBe(false);
+    expect(missing).toMatchObject({
+      status: 'running', agent: 'codex', shellPrompt: null, atPrompt: false, promptCwd: '',
+      shellSuggestion: { awaiting: true, anchor: null, request: 5, ghost: { hidden: true }, count: 0, remainder: '' },
+    });
+    expect(other.shellPrompt).toBe(partial ? adjacent : null);
+    expect(h.nameSessionOnDevice).toHaveBeenCalledTimes(partial ? 3 : 2);
+    await h.refreshSessionActivity();
+    expect(missing.shellPrompt).toBeTruthy();
+    expect(missing.shellPrompt).not.toBe(original);
+  });
+
+  it('does not retire prompts established after the request began', async () => {
+    const threads = ['turn', 'generation', 'lifecycle', 'client'].map(id => ({
+      id, promptTurn: 1, ptyGeneration: 1, ptyLifecycleToken: 1, atPrompt: true,
+    }));
+    const h = page(threads);
+    h.whileAsking(() => {
+      threads[0].promptTurn++;
+      threads[1].ptyGeneration++;
+      threads[2].ptyLifecycleToken++;
+      threads[3] = { ...threads[3] };
+    });
+    h.answers.push([]);
+    await h.refreshSessionActivity();
+    expect(threads.every(thread => thread.atPrompt)).toBe(true);
   });
 
   it('lets no answer from before Enter put the prompt back', async () => {

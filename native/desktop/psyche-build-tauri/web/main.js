@@ -3422,14 +3422,20 @@
     if (!Array.isArray(sessions) || poll < (state.sessionActivityReceived || 0)) return false;
     state.sessionActivityReceived = poll;
     var changed = false;
+    var received = new Map();
     sessions.forEach(function (session) {
-      var thread = session && findThread(session.id);
-      if (!thread) return;
+      if (session) received.set(session.id, session);
+    });
+    state.threads.forEach(function (thread) {
       var sample = asked.get(thread.id);
       if (!sample || sample.thread !== thread || sample.turn !== (thread.promptTurn || 0) ||
           sample.generation !== thread.ptyGeneration || sample.lifecycle !== thread.ptyLifecycleToken) return;
-      thread.atPrompt = session.atPrompt === true;
-      thread.promptCwd = typeof session.cwd === "string" ? session.cwd : "";
+      // Missing activity withdraws completion eligibility, but says nothing
+      // about whether the session exited or its foreground agent changed.
+      var session = received.get(thread.id);
+      if (!session && !thread.atPrompt && !thread.shellPrompt) return;
+      thread.atPrompt = session?.atPrompt === true;
+      thread.promptCwd = typeof session?.cwd === "string" ? session.cwd : "";
       // Keep the same prompt across repeated samples, but retire it on loss
       // even if the same client later returns to the same directory.
       var prompt = thread.shellPrompt;
@@ -3444,6 +3450,7 @@
           hideShellSuggestion(thread);
         }
       }
+      if (!session) return;
       if (thread.atPrompt) scheduleShellSuggestion(thread);
       var mark = PsycheSessions.agentMark(session.agent);
       var agent = mark ? mark.id : null;
