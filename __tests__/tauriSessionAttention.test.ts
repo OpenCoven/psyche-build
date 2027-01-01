@@ -816,13 +816,18 @@ describe('native Paste menu dismissal', () => {
       pointerType: 'mouse', clientX: x, clientY: 20,
     }));
     const focused: string[] = [];
+    let reviewing = true;
     const timers = new Set<() => void>();
     Function('terminalHost', 'document', 'editingContext', 'state', 'findThread', 'focusThread',
       'setTimeout', 'clearTimeout', mainJs.slice(start, mainJs.indexOf('// 5b.', start)))(
-      host, { body: { classList: { contains: () => false } }, querySelector: () => null },
+      host, { body: { classList: { contains: () => false } }, querySelector: (selector: string) => reviewing && selector.includes('attachment-strip') },
       null, { activeThreadId: 'original' }, () => true, (id: string) => focused.push(id),
       (fn: () => void) => { timers.add(fn); return fn; }, (fn: () => void) => timers.delete(fn),
     );
+    emit('pointerover');
+    reviewing = false;
+    timers.forEach(run => run());
+    expect(focused).toEqual([]);
     emit('pointerover');
     expect(timers.size).toBe(1);
     emit('paste');

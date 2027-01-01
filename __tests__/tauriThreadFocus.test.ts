@@ -129,6 +129,7 @@ function focusDependencies(
     refreshSidebar: vi.fn(),
     requestAnimationFrame,
     editingContext: null,
+    document: { activeElement: null },
     isLiveThread: (thread: unknown) => state.threads.includes(thread),
     terminalHost: { hidden: false, contains: () => true },
     scheduleTerminalPaneFits: vi.fn(),

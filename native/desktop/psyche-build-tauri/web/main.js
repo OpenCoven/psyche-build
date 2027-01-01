@@ -4196,7 +4196,7 @@
         ? event.target.closest(".terminal-pane")
         : null;
       cancelHoverFocus();
-      if (!paneEl || !paneEl.dataset.threadId) return;
+      if (!paneEl || !paneEl.dataset.threadId || hoverFocusBlocked()) return;
       var threadId = paneEl.dataset.threadId;
       if (threadId === state.activeThreadId) return;
       hoverFocusTimer = setTimeout(function () {
