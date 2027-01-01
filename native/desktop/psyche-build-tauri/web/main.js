@@ -3434,6 +3434,7 @@
       // about whether the session exited or its foreground agent changed.
       var session = received.get(thread.id);
       if (!session && !thread.atPrompt && !thread.shellPrompt) return;
+      var wasAtPrompt = thread.atPrompt === true;
       thread.atPrompt = session?.atPrompt === true;
       thread.promptCwd = typeof session?.cwd === "string" ? session.cwd : "";
       // Keep the same prompt across repeated samples, but retire it on loss
@@ -3455,6 +3456,11 @@
       var mark = PsycheSessions.agentMark(session.agent);
       var agent = mark ? mark.id : null;
       if (nameSessionOnDevice(thread, mark, session.title)) changed = true;
+      // A transition can invalidate pending CLI text, never authorize it.
+      // Remember it even if the same badge reappears before inspection ends.
+      if ((thread.agent || null) !== agent || (!wasAtPrompt && thread.atPrompt)) {
+        thread.foregroundRevision = (thread.foregroundRevision || 0) + 1;
+      }
       if ((thread.agent || null) === agent) return;
       thread.agent = agent;
       changed = true;

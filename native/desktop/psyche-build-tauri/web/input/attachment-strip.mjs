@@ -66,6 +66,7 @@ export function mountAttachments({ header, body, thread, current, pick, inspect,
     return Object.entries(names).map(([key, label]) => button(label, () => {
       if (stale(op) || op.busy) return;
       op.provider = key;
+      op.foreground = { agent: thread.agent, prompt: thread.atPrompt === true, revision: thread.foregroundRevision };
       if (op.rows.length) review(op);
       else menu(op);
     }));
@@ -106,6 +107,9 @@ export function mountAttachments({ header, body, thread, current, pick, inspect,
   }
   async function insert(op, provider, imagePaste = false) {
     if (stale(op) || op.busy) return;
+    const sameContext = () => !provider || (op.foreground.revision === thread.foregroundRevision &&
+      op.foreground.agent === thread.agent && (op.foreground.prompt || !thread.atPrompt));
+    const canSend = () => active(op) && sameContext();
     const rows = op.rows.filter(row => !row.error);
     if (provider) {
       if (new Set(rows.map(row => row.kind)).size > 1) {
@@ -125,7 +129,7 @@ export function mountAttachments({ header, body, thread, current, pick, inspect,
 
     try {
       const delivered = await send(text, async () => {
-        if (!active(op)) return false;
+        if (!canSend()) return false;
         // Release the queued input slot even if native storage stops answering.
         // A late metadata reply has no authority to resume this operation.
         let timeout;
@@ -134,7 +138,7 @@ export function mountAttachments({ header, body, thread, current, pick, inspect,
           timeout = setTimeout(op.cancelCheck, 1500);
         });
         try {
-          if (!await Promise.race([verifyFiles(rows, inspect), cancelled]) || !active(op)) return false;
+          if (!await Promise.race([verifyFiles(rows, inspect), cancelled]) || !canSend()) return false;
         } finally {
           clearTimeout(timeout);
           op.cancelCheck = null;
@@ -142,7 +146,7 @@ export function mountAttachments({ header, body, thread, current, pick, inspect,
         op.committed = true;
         show(op, 'Sending to terminal…', []);
         return true;
-      }, () => active(op), imagePaste);
+      }, canSend, imagePaste);
       if (stale(op)) return;
       if (delivered) {
         finish();
@@ -157,6 +161,9 @@ export function mountAttachments({ header, body, thread, current, pick, inspect,
     if (op.committed) {
       dismiss();
       notice('Delivery uncertain. Inspect the terminal before continuing.');
+    } else if (!sameContext()) {
+      dismiss();
+      notice('Terminal activity changed. Check the foreground CLI and attach again.');
     } else {
       show(op, imagePaste ? 'File or bracketed paste unavailable' : 'Selection changed or unavailable', [button('Choose again', () => choose(op))]);
     }

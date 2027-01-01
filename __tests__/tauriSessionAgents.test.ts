@@ -154,6 +154,17 @@ describe('looking up what sessions run', () => {
     }
   });
 
+  it('records a return to the shell even when the same CLI starts again', async () => {
+    const thread = { id: 'a', agent: 'copilot', foregroundRevision: 0 };
+    const h = page([thread]);
+    const cli = { id: 'a', agent: 'copilot', atPrompt: false };
+    h.answers.push([cli], [{ id: 'a', agent: null, atPrompt: true }], [cli], [cli]);
+    for (const revision of [0, 1, 2, 2]) {
+      await h.refreshSessionActivity();
+      expect(thread.foregroundRevision).toBe(revision);
+    }
+  });
+
   it('notes which shells wait at their prompt, and where', async () => {
     const threads = [{ id: 'a' }, { id: 'b' }] as Array<Record<string, unknown>>;
     const { refreshSessionActivity, answers, scheduleShellSuggestion } = page(threads);
