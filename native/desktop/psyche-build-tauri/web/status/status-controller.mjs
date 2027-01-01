@@ -305,7 +305,8 @@ function resolveNativeHealthStatus(health, sampledAt) {
   if (disconnectedCount >= FAILURE_DISCONNECTED_COUNT) return 'disconnected';
   if (ageMs != null && ageMs >= FAILURE_DEGRADED_WINDOW_MS) return 'degraded';
   if (degradedCount >= FAILURE_DEGRADED_COUNT) return 'degraded';
-  if (health.resumedAt != null && health.error) return 'degraded';
+  // While refreshing, any error predates the pause; the first retry is still pending.
+  if (health.resumedAt != null && health.error && health.samplingPhase !== 'refreshing') return 'degraded';
   if (health.samplingPhase === 'refreshing' && staleAgeMs(health, sampledAt) >= FAILURE_DEGRADED_WINDOW_MS) {
     return 'refreshing';
   }
@@ -1956,13 +1957,17 @@ export function createStatusController(options = {}) {
     scheduleNativeHealthTransition(sampledAt);
   }
 
-  function updateNativeHealthFromFailure(error, latencyMs, sampledAt) {
+  function updateNativeHealthFromFailure(error, latencyMs, sampledAt, requestedWhilePaused) {
     const recent = [...nativeHealth.failureAt, sampledAt]
       .filter((at) => sampledAt - at <= FAILURE_DISCONNECTED_WINDOW_MS);
+    // One late failure from before the pause does not end it. Repeated failures,
+    // or a request made during the pause, are evidence of an outage.
+    const stillPaused = nativeHealth.samplingPhase === 'paused' && !requestedWhilePaused &&
+      nativeFailureWindows({ failureAt: recent }, sampledAt).degradedCount < FAILURE_DEGRADED_COUNT;
 
     nativeHealth = {
       ...nativeHealth,
-      samplingPhase: null,
+      samplingPhase: stillPaused ? 'paused' : null,
       latencyMs,
       error: formatError(error),
       failureAt: recent,
@@ -2194,6 +2199,7 @@ export function createStatusController(options = {}) {
     const generation = scopeGeneration;
     const requestScope = nativeRequestScope(scopeState);
     const startedAt = performanceApi.now();
+    const requestedWhilePaused = nativeHealth.samplingPhase === 'paused';
 
     try {
       const result = await poller.request(requestScope.scope);
@@ -2215,7 +2221,7 @@ export function createStatusController(options = {}) {
         updateNativeHealthFromSuccess(result.snapshot, latencyMs, sampledAt);
         if (!superseded) lastSuccessfulSnapshot = scopedSnapshot(result.snapshot, currentScopeState);
       } else {
-        updateNativeHealthFromFailure(result.error, latencyMs, sampledAt);
+        updateNativeHealthFromFailure(result.error, latencyMs, sampledAt, requestedWhilePaused);
       }
       if (superseded) {
         // Snapshot applicability is scope-bound, but native bridge health is global.
@@ -2229,7 +2235,7 @@ export function createStatusController(options = {}) {
       if (token !== lifecycleToken) {
         return lastView;
       }
-      updateNativeHealthFromFailure(error, latencyMs, now());
+      updateNativeHealthFromFailure(error, latencyMs, now(), requestedWhilePaused);
     }
 
     if (token !== lifecycleToken) {
@@ -2294,7 +2300,7 @@ export function createStatusController(options = {}) {
       // while hidden can still queue, and returning always requests fresh data.
       refreshQueued = false;
       const status = resolveNativeHealthStatus(nativeHealth, now());
-      if (!nativeHealth.error && ['ready', 'refreshing', 'paused'].includes(status)) {
+      if (['ready', 'refreshing', 'paused'].includes(status)) {
         nativeHealth.samplingPhase = 'paused';
         nativeHealth.resumedAt = null;
       }

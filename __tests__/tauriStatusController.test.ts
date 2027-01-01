@@ -2350,6 +2350,98 @@ it.each([500, 12_000, 35_000])('excludes a %i ms pause from failure thresholds a
   controller.stop();
 });
 
+// One failed poll is not an outage, so it must not turn a deliberate pause into one.
+it.each(['before', 'after'])('keeps a pause distinct from an outage when one poll fails just %s hiding', async when => {
+  const pending = createDeferred<unknown>();
+  const restored = createDeferred<unknown>();
+  let calls = 0;
+  const { controller, doc, clock } = createHarness({
+    fetchMetrics: async () => {
+      calls += 1;
+      if (calls === 1) return buildNativeSnapshot();
+      return calls === 2 ? pending.promise : restored.promise;
+    },
+    nativePollTimeoutMs: 60_000,
+  });
+  const setHidden = (hidden: boolean) => {
+    doc.hidden = hidden;
+    doc.visibilityState = hidden ? 'hidden' : 'visible';
+    doc.dispatch('visibilitychange');
+  };
+  controller.start();
+  await flushMicrotasks();
+  await clock.advance(0);
+  void controller.refresh();
+  await flushMicrotasks();
+  expect(calls).toBe(2);
+  if (when === 'after') setHidden(true);
+  pending.reject(new Error('bridge closed'));
+  await flushMicrotasks();
+  if (when === 'before') setHidden(true);
+  await clock.advance(35_000);
+  expect(calls).toBe(2);
+  expect(controller.render()?.labels.connection).toBe('Paused');
+  expect(controller.render()?.labels.performance).toBe('Stale');
+  setHidden(false);
+  await flushMicrotasks();
+  expect(calls).toBe(3);
+  expect(controller.render()?.labels.connection).toBe('Refreshing');
+  restored.reject(new Error('bridge closed'));
+  await clock.advance(0);
+  await flushMicrotasks();
+  expect(controller.render()?.labels.connection).toBe('Degraded');
+  controller.stop();
+});
+
+it('still reports an outage when polls keep failing while hidden', async () => {
+  let calls = 0;
+  const { controller, doc, clock } = createHarness({
+    fetchMetrics: async () => {
+      calls += 1;
+      if (calls === 1) return buildNativeSnapshot();
+      throw new Error('bridge closed');
+    },
+  });
+  controller.start();
+  await flushMicrotasks();
+  await clock.advance(0);
+  doc.hidden = true;
+  doc.visibilityState = 'hidden';
+  doc.dispatch('visibilitychange');
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    await controller.refresh();
+    await flushMicrotasks();
+  }
+  expect(calls).toBe(3);
+  expect(controller.render()?.labels.connection).toBe('Degraded');
+  await clock.advance(35_000);
+  expect(controller.render()?.labels.connection).toBe('Disconnected');
+  controller.stop();
+});
+
+it('does not hide an outage that started before the window was hidden', async () => {
+  let calls = 0;
+  const { controller, doc, clock } = createHarness({
+    fetchMetrics: async () => {
+      calls += 1;
+      if (calls === 1) return buildNativeSnapshot();
+      throw new Error('bridge closed');
+    },
+  });
+  controller.start();
+  await flushMicrotasks();
+  await clock.advance(0);
+  await controller.refresh();
+  await controller.refresh();
+  expect(controller.render()?.labels.connection).toBe('Degraded');
+  doc.hidden = true;
+  doc.visibilityState = 'hidden';
+  doc.dispatch('visibilitychange');
+  await clock.advance(35_000);
+  expect(controller.render()?.labels.connection).toBe('Disconnected');
+  controller.stop();
+});
+
 it('times a hung request from restore without resetting the reading timestamp', async () => {
   let calls = 0;
   const { controller, doc, clock } = createHarness({
