@@ -364,8 +364,11 @@ fn describe(
                 .unwrap_or_default();
             let confirmed = found.filter(|candidate| agent_of(later) == Some(*candidate));
             let agent = confirmed.map(|(agent, _)| agent);
-            let process = confirmed.map(|(_, process)| process);
-            let title = own_title(seen, &terminal.id, process, terminal.title);
+            // Keep the original shell title suppressed across an incomplete
+            // second sample, even though this poll cannot publish a title.
+            let process = found.map(|(_, process)| process);
+            let title = own_title(seen, &terminal.id, process, terminal.title)
+                .filter(|_| confirmed.is_some());
             NativeSessionActivity {
                 id: terminal.id,
                 agent,
@@ -669,6 +672,28 @@ mod tests {
             assert_eq!(result[0].agent, expected, "{after}");
             assert!(!result[0].at_prompt);
         }
+    }
+
+    #[test]
+    fn an_incomplete_second_sample_cannot_expose_the_original_shell_title() {
+        let agent = parse_processes("10 10 10 ttys001 copilot");
+        let mut seen = HashMap::new();
+        let mut poll = |title: &str, after: &[Process]| {
+            let terminal = titled(&named("a"), "11", "0", "/dev/ttys001", "0", title, "/work");
+            describe(
+                parse_terminals(terminal.as_bytes()),
+                &agent,
+                after,
+                &mut seen,
+            )
+            .remove(0)
+            .title
+        };
+        assert_eq!(poll("shell command", &agent), None);
+        assert_eq!(poll("topic", &[]), None);
+        let resumed = poll("topic", &agent);
+        assert_eq!(poll("shell command", &agent), None);
+        assert_eq!(resumed.as_deref(), Some("topic"));
     }
 
     #[test]
