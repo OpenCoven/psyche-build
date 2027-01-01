@@ -781,7 +781,7 @@ describe('hover to focus', () => {
   it('focuses the pane the pointer rests on, after a dwell', () => {
     expect(mainJs).toMatch(/terminalHost\.addEventListener\("pointerover"/);
     expect(mainJs).toMatch(/HOVER_FOCUS_DWELL_MS\s*=\s*\d+/);
-    expect(mainJs).toMatch(/hoverFocusTimer = setTimeout\([\s\S]{0,400}focusThread\(threadId\)/);
+    expect(mainJs).toMatch(/hoverFocusTimer = setTimeout\([\s\S]{0,400}focusThread\(threadId, \{/);
   });
 
   it('will not steal a gesture or a keystroke the user meant for something else', () => {
@@ -802,8 +802,8 @@ describe('hover to focus', () => {
   });
 });
 
-describe('native Paste menu dismissal', () => {
-  it('cancels pending dwell and ignores a stationary pointer until deliberate travel', () => {
+describe('terminal hover arbitration', () => {
+  function setup() {
     const start = mainJs.indexOf('var HOVER_FOCUS_DWELL_MS');
     const listeners = new Map<string, Array<(event: object) => void>>();
     const host = {
@@ -811,21 +811,72 @@ describe('native Paste menu dismissal', () => {
         listeners.set(name, [...(listeners.get(name) ?? []), callback]);
       },
     };
-    const emit = (type: string, x = 10) => listeners.get(type)?.forEach(listener => listener({
-      target: { closest: () => ({ dataset: { threadId: 'other' } }) },
+    const input = {};
+    const emit = (type: string, x = 10, button = false) => listeners.get(type)?.forEach(listener => listener({
+      target: type.startsWith('pointer') ? {
+        closest: (selector: string) => selector === '.terminal-pane'
+          ? { dataset: { threadId: 'other' } } : button ? {} : null,
+      } : input,
       pointerType: 'mouse', clientX: x, clientY: 20,
     }));
     const focused: string[] = [];
-    let reviewing = true;
+    let reviewing = false;
+    const transfers: Array<() => boolean> = [];
     const timers = new Set<() => void>();
     Function('terminalHost', 'document', 'editingContext', 'state', 'findThread', 'focusThread',
       'setTimeout', 'clearTimeout', mainJs.slice(start, mainJs.indexOf('// 5b.', start)))(
       host, { body: { classList: { contains: () => false } }, querySelector: (selector: string) => reviewing && selector.includes('attachment-strip') },
-      null, { activeThreadId: 'original' }, () => true, (id: string) => focused.push(id),
+      null, { activeThreadId: 'original' }, () => true, (id: string, options?: { isCurrent: () => boolean }) => {
+        focused.push(id);
+        transfers.push(options?.isCurrent ?? (() => true));
+      },
       (fn: () => void) => { timers.add(fn); return fn; }, (fn: () => void) => timers.delete(fn),
     );
+    return { emit, timers, focused, transfers, review: (visible: boolean) => { reviewing = visible; } };
+  }
+
+  it.each(['keydown', 'beforeinput', 'compositionstart'])('keeps %s in the typing pane during dwell', type => {
+    const { emit, timers, focused } = setup();
     emit('pointerover');
-    reviewing = false;
+    emit(type);
+    timers.forEach(run => run());
+    expect(focused).toEqual([]);
+  });
+
+  it('revokes hover that is still awaiting the terminal view when typing resumes', () => {
+    const { emit, timers, transfers } = setup();
+    emit('pointerover');
+    timers.forEach(run => run());
+    expect(transfers[0]()).toBe(true);
+    emit('keydown');
+    expect(transfers[0]()).toBe(false);
+  });
+
+  it('does not transfer input on arrival over another terminal action', () => {
+    const { emit, timers, focused } = setup();
+    emit('pointerover');
+    emit('pointerover', 20, true);
+    timers.forEach(run => run());
+    expect(focused).toEqual([]);
+  });
+
+  it('blocks a new dwell while composing and permits fresh hover after composition', () => {
+    const { emit, timers, focused } = setup();
+    emit('compositionstart');
+    emit('pointerover');
+    timers.forEach(run => run());
+    expect(focused).toEqual([]);
+    emit('compositionend');
+    emit('pointerover');
+    timers.forEach(run => run());
+    expect(focused).toEqual(['other']);
+  });
+
+  it('cancels pending dwell and ignores a stationary pointer until deliberate travel', () => {
+    const { emit, timers, focused, review } = setup();
+    review(true);
+    emit('pointerover');
+    review(false);
     timers.forEach(run => run());
     expect(focused).toEqual([]);
     emit('pointerover');
