@@ -174,15 +174,19 @@ pub(crate) fn ensure_trusted_caller(label: &str) -> Result<(), String> {
     ))
 }
 
-pub(crate) fn tmux_output(args: Vec<String>) -> Result<Output, String> {
+pub(crate) fn tmux_command(args: Vec<String>) -> Result<Command, String> {
     let tmux = crate::which_on_path("tmux")
         .ok_or_else(|| "tmux is unavailable; install tmux and restart Psyche".to_string())?;
     let mut command = Command::new(tmux);
     if crate::acceptance::active() {
         command.args(["-f", "/dev/null"]);
     }
-    command
-        .args(args)
+    command.args(args);
+    Ok(command)
+}
+
+fn tmux_output(args: Vec<String>) -> Result<Output, String> {
+    tmux_command(args)?
         .output()
         .map_err(|error| format!("failed to run tmux: {error}"))
 }
