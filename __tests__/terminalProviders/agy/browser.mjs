@@ -77,6 +77,12 @@ function installBridge() {
           }
           case 'pty_write':
             fixture.writes.push(args);
+            if (fixture.holdWrite) {
+              fixture.holdWrite = false;
+              return new Promise((_, reject) => {
+                fixture.rejectWrite = () => reject(new Error('synthetic write failure'));
+              });
+            }
             return true;
           case 'pty_ack': fixture.acks.push(args); return true;
           case 'pty_resize': fixture.resizes.push(args); return true;

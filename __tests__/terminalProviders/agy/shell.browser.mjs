@@ -60,6 +60,18 @@ scenario('keeps completion and interrupt keys in the agy pane', async page => {
   }
 });
 
+scenario('serializes input behind a slow write and recovers from its rejection without replay', async page => {
+  await enterAgy(page);
+  await page.evaluate(() => { fixture.holdWrite = true; });
+  await page.keyboard.type('ab');
+  await page.waitForFunction(() => !!fixture.rejectWrite);
+  await expectInput(page, 'a');
+  await page.evaluate(() => fixture.rejectWrite());
+  await expectInput(page, 'b');
+  await page.keyboard.type('c');
+  await expectInput(page, 'c');
+});
+
 scenario('delivers one multiline text paste with CLI-controlled framing', async page => {
   await enterAgy(page);
   const text = 'first\n雪😀\nlast';
