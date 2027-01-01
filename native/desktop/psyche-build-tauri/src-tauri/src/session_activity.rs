@@ -299,6 +299,14 @@ struct SeenTitles {
     last_token: u64,
 }
 
+impl SeenTitles {
+    fn retire_foreground(&mut self) {
+        for entry in self.entries.values_mut() {
+            entry.foreground = None;
+        }
+    }
+}
+
 struct SeenTitle {
     pid: i32,
     initial_title: Option<String>,
@@ -381,6 +389,13 @@ fn describe(
     after: &[Process],
     seen: &mut SeenTitles,
 ) -> Vec<NativeSessionActivity> {
+    // A transiently empty listing cannot confirm a foreground process,
+    // but must not make a returning shell title eligible for disclosure.
+    // The next nonempty snapshot prunes absent sessions as usual.
+    if terminals.is_empty() {
+        seen.retire_foreground();
+        return Vec::new();
+    }
     let foreground_after = foreground(after);
     let foreground = foreground(processes);
     seen.entries
@@ -461,9 +476,7 @@ fn read_session_activity() -> Result<Vec<NativeSessionActivity>, String> {
     let mut seen = SEEN_TITLES.lock();
     let result = sample_session_activity(&mut seen);
     if result.is_err() {
-        for entry in seen.entries.values_mut() {
-            entry.foreground = None;
-        }
+        seen.retire_foreground();
     }
     result
 }
@@ -481,8 +494,7 @@ fn sample_session_activity(seen: &mut SeenTitles) -> Result<Vec<NativeSessionAct
         Vec::new()
     };
     if terminals.is_empty() {
-        seen.entries.clear();
-        return Ok(Vec::new());
+        return Ok(describe(terminals, &[], &[], seen));
     }
     let processes = processes_on(&listing?, &terminals);
     // Both agent titles and shell completion depend on the foreground
@@ -714,6 +726,24 @@ mod tests {
         assert_eq!(token(&changed, &shell), None);
         assert_eq!(token(&shell, &shell), None);
         assert_ne!(resumed, token(&changed, &changed).unwrap());
+    }
+
+    #[test]
+    fn empty_terminal_sample_retires_the_token_without_forgetting_the_shell_title() {
+        let mut seen = SeenTitles::default();
+        let agent = parse_processes("10 10 10 ttys001 copilot");
+        let terminal = |title| {
+            let row = titled(&named("a"), "11", "0", "/dev/ttys001", "0", title, "/work");
+            parse_terminals(row.as_bytes())
+        };
+        let first = describe(terminal("shell command"), &agent, &agent, &mut seen);
+        assert!(first[0].foreground_token.is_some());
+        assert!(describe(vec![], &[], &[], &mut seen).is_empty());
+        let resumed = describe(terminal("topic"), &agent, &agent, &mut seen);
+        assert!(resumed[0].foreground_token.is_some());
+        assert_ne!(first[0].foreground_token, resumed[0].foreground_token);
+        let restored = describe(terminal("shell command"), &agent, &agent, &mut seen);
+        assert_eq!(restored[0].title, None);
     }
 
     #[test]
