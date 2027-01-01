@@ -311,29 +311,35 @@ fn match_agent(command: &str, usage: AgentUse) -> Option<&'static str> {
         .rsplit_once("/node_modules/")
         .map(|(_, path)| path)
         .or_else(|| script.strip_prefix("node_modules/"));
-    if node_script
-        && package_path.is_some_and(|path| {
-            path == "@anthropic-ai/claude-code/cli.js"
-                || (usage == AgentUse::FilterTitle
-                    && path.split('/').any(|part| part == "claude-code"))
-        })
-    {
-        return Some("claude");
+    if node_script {
+        match package_path {
+            Some("@anthropic-ai/claude-code/cli.js") => return Some("claude"),
+            Some("@github/copilot/npm-loader.js") => return Some("copilot"),
+            Some(path) if usage == AgentUse::FilterTitle => {
+                for part in path.split('/') {
+                    match part {
+                        "claude-code" => return Some("claude"),
+                        "copilot" => return Some("copilot"),
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
     }
     let agent =
         known_agent(&program_name(script)).or_else(|| known_agent(&package_name(script)?))?;
-    if usage == AgentUse::Session && agent == "claude" && node_script {
-        // The legacy package launcher and extensionless bin shims are distinct
-        // from arbitrary local scripts or another scope's similarly named package.
-        let launcher = match package_path {
-            Some(path) => matches!(path, ".bin/claude" | ".bin/claude-code"),
-            None => {
-                matches!(script, "bin/claude" | "bin/claude-code")
-                    || script.ends_with("/bin/claude")
-                    || script.ends_with("/bin/claude-code")
-            }
+    if usage == AgentUse::Session && node_script && matches!(agent, "claude" | "copilot") {
+        // Only extensionless bin shims remain eligible outside the package
+        // entrypoints above. A lookalike script can belong to any project.
+        let bin = match package_path {
+            Some(path) => path.strip_prefix(".bin/")?,
+            None => script
+                .rsplit_once("/bin/")
+                .map(|(_, bin)| bin)
+                .or_else(|| script.strip_prefix("bin/"))?,
         };
-        if !launcher {
+        if known_agent(bin) != Some(agent) {
             return None;
         }
     }
@@ -593,6 +599,32 @@ mod tests {
             assert!(is_agent_command(command), "{command}");
         }
         assert!(!is_agent_command("Claude Code"));
+    }
+
+    #[test]
+    fn copilot_script_badges_require_a_known_launcher_but_titles_stay_filtered() {
+        for command in [
+            "node ./tools/copilot.js",
+            "bun ./tools/copilot",
+            "node /opt/node_modules/@other/copilot/npm-loader.js",
+            "node node_modules/@other/copilot/task.js",
+            "node /opt/node_modules/@github/copilot/test.js",
+            "node /opt/node_modules/@other/copilot/bin/copilot",
+        ] {
+            assert_eq!(agent_in(command), None, "{command}");
+            assert!(is_agent_command(command), "{command}");
+        }
+        for command in [
+            "copilot",
+            "/opt/homebrew/bin/copilot",
+            "node /opt/bin/copilot",
+            "node node_modules/.bin/copilot",
+            "node node_modules/@github/copilot/npm-loader.js",
+            "node --require ./hook.js /opt/node_modules/@github/copilot/npm-loader.js",
+        ] {
+            assert_eq!(agent_in(command), Some("copilot"), "{command}");
+            assert!(is_agent_command(command), "{command}");
+        }
     }
 
     #[test]
