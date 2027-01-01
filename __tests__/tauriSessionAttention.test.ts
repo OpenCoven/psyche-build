@@ -812,10 +812,14 @@ describe('terminal hover arbitration', () => {
       },
     };
     const input = {};
-    const emit = (type: string, x = 10, button = false) => listeners.get(type)?.forEach(listener => listener({
+    const doc = {
+      activeElement: input, body: { classList: { contains: () => false } },
+      querySelector: (selector: string) => reviewing && selector.includes('attachment-strip'),
+    };
+    const emit = (type: string, x = 10, control = '') => listeners.get(type)?.forEach(listener => listener({
       target: type.startsWith('pointer') ? {
         closest: (selector: string) => selector === '.terminal-pane'
-          ? { dataset: { threadId: 'other' } } : button ? {} : null,
+          ? { dataset: { threadId: 'other' } } : control && selector.includes(control) ? {} : null,
       } : input,
       pointerType: 'mouse', clientX: x, clientY: 20,
     }));
@@ -825,14 +829,14 @@ describe('terminal hover arbitration', () => {
     const timers = new Set<() => void>();
     Function('terminalHost', 'document', 'editingContext', 'state', 'findThread', 'focusThread',
       'setTimeout', 'clearTimeout', mainJs.slice(start, mainJs.indexOf('// 5b.', start)))(
-      host, { body: { classList: { contains: () => false } }, querySelector: (selector: string) => reviewing && selector.includes('attachment-strip') },
+      host, doc,
       null, { activeThreadId: 'original' }, () => true, (id: string, options?: { isCurrent: () => boolean }) => {
         focused.push(id);
         transfers.push(options?.isCurrent ?? (() => true));
       },
       (fn: () => void) => { timers.add(fn); return fn; }, (fn: () => void) => timers.delete(fn),
     );
-    return { emit, timers, focused, transfers, review: (visible: boolean) => { reviewing = visible; } };
+    return { doc, emit, timers, focused, transfers, review: (visible: boolean) => { reviewing = visible; } };
   }
 
   it.each(['keydown', 'beforeinput', 'compositionstart'])('keeps %s in the typing pane during dwell', type => {
@@ -852,12 +856,35 @@ describe('terminal hover arbitration', () => {
     expect(transfers[0]()).toBe(false);
   });
 
-  it('does not transfer input on arrival over another terminal action', () => {
+  it.each(['button', '.terminal-pane-header'])('ignores hover on a neighboring %s', control => {
     const { emit, timers, focused } = setup();
     emit('pointerover');
-    emit('pointerover', 20, true);
+    emit('pointerover', 20, control);
     timers.forEach(run => run());
     expect(focused).toEqual([]);
+  });
+
+  it('releases hover after the composing input is detached without a final event', () => {
+    const { doc, emit, timers, focused } = setup();
+    emit('compositionstart');
+    doc.activeElement = doc.body;
+    emit('pointerover');
+    emit('pointermove', 32);
+    timers.forEach(run => run());
+    expect(focused).toEqual(['other']);
+  });
+
+  it('ignores stationary retiling after a key until actual pointer travel', () => {
+    const { emit, timers, focused } = setup();
+    emit('pointermove');
+    emit('keydown');
+    emit('pointerover');
+    emit('pointermove', 11);
+    timers.forEach(run => run());
+    expect(focused).toEqual([]);
+    emit('pointermove', 24);
+    timers.forEach(run => run());
+    expect(focused).toEqual(['other']);
   });
 
   it('blocks a new dwell while composing and permits fresh hover after composition', () => {

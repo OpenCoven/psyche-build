@@ -4163,63 +4163,64 @@
     // stationary pointer. Keep the paste target until the mouse moves.
     var mouseX = null;
     var mouseY = null;
-    var pasteOrigin = null;
+    var inputOrigin = null;
     // A dwell can start between keystrokes. Revoke both the timer and a
     // transfer still awaiting showTerminalView before it can blur the writer.
     var hoverInputGeneration = 0;
-    var composingTarget = null;
+    var composingInputs = new WeakSet();
     function keepTerminalInput() {
       hoverInputGeneration++;
       cancelHoverFocus();
     }
-    terminalHost.addEventListener("keydown", keepTerminalInput, true);
-    terminalHost.addEventListener("beforeinput", keepTerminalInput, true);
+    function waitForMouseTravel() {
+      keepTerminalInput();
+      inputOrigin = { x: mouseX, y: mouseY };
+    }
+    terminalHost.addEventListener("keydown", waitForMouseTravel, true);
+    terminalHost.addEventListener("beforeinput", waitForMouseTravel, true);
     terminalHost.addEventListener("compositionstart", function (event) {
-      composingTarget = event.target;
+      composingInputs.add(event.target);
       keepTerminalInput();
     }, true);
     function endTerminalComposition(event) {
-      if (event.target === composingTarget) composingTarget = null;
+      composingInputs.delete(event.target);
     }
     terminalHost.addEventListener("compositionend", endTerminalComposition, true);
     terminalHost.addEventListener("focusout", endTerminalComposition, true);
-    terminalHost.addEventListener("paste", function () {
-      keepTerminalInput();
-      pasteOrigin = { x: mouseX, y: mouseY };
-    }, true);
+    terminalHost.addEventListener("paste", waitForMouseTravel, true);
     terminalHost.addEventListener("pointerleave", function (event) {
       if (event.pointerType === "mouse") mouseX = mouseY = null;
     });
     terminalHost.addEventListener("pointerdown", function (event) {
       if (event.pointerType !== "mouse") return;
       keepTerminalInput();
-      pasteOrigin = null;
+      inputOrigin = null;
       mouseX = event.clientX;
       mouseY = event.clientY;
     });
     terminalHost.addEventListener("pointerover", function (event) {
       if (event.pointerType && event.pointerType !== "mouse") return;
       trackMouse(event);
-      if (!pasteOrigin) scheduleHoverFocus(event);
+      if (!inputOrigin) scheduleHoverFocus(event);
     });
     terminalHost.addEventListener("pointermove", function (event) {
       if (event.pointerType !== "mouse") return;
       trackMouse(event);
-      if (!pasteOrigin || event.buttons) return;
+      if (!inputOrigin || event.buttons) return;
       // Allow minor jitter as the menu closes, without discarding movement
       // accumulated across descendants or a leave and reentry.
-      if (Math.hypot(mouseX - pasteOrigin.x, mouseY - pasteOrigin.y) < 4) return;
-      pasteOrigin = null;
+      if (Math.hypot(mouseX - inputOrigin.x, mouseY - inputOrigin.y) < 4) return;
+      inputOrigin = null;
       scheduleHoverFocus(event);
     });
 
     function trackMouse(event) {
       mouseX = event.clientX;
       mouseY = event.clientY;
-      // A paste made outside the host starts at the first point back inside.
-      if (pasteOrigin && pasteOrigin.x === null) {
-        pasteOrigin.x = mouseX;
-        pasteOrigin.y = mouseY;
+      // Keyboard input outside the host starts at the first point back inside.
+      if (inputOrigin && inputOrigin.x === null) {
+        inputOrigin.x = mouseX;
+        inputOrigin.y = mouseY;
       }
     }
 
@@ -4233,7 +4234,7 @@
       if (!paneEl || !paneEl.dataset.threadId || hoverFocusBlocked()) return;
       // Header actions have their own click and keyboard handlers. Moving
       // towards Attach must never select its terminal as a typing target.
-      if (event.target.closest("button") || composingTarget) return;
+      if (event.target.closest("button, .terminal-pane-header") || composingInputs.has(document.activeElement)) return;
       var generation = hoverInputGeneration;
       var threadId = paneEl.dataset.threadId;
       if (threadId === state.activeThreadId) return;
