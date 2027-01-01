@@ -4164,8 +4164,27 @@
     var mouseX = null;
     var mouseY = null;
     var pasteOrigin = null;
-    terminalHost.addEventListener("paste", function () {
+    // A dwell can start between keystrokes. Revoke both the timer and a
+    // transfer still awaiting showTerminalView before it can blur the writer.
+    var hoverInputGeneration = 0;
+    var composingTarget = null;
+    function keepTerminalInput() {
+      hoverInputGeneration++;
       cancelHoverFocus();
+    }
+    terminalHost.addEventListener("keydown", keepTerminalInput, true);
+    terminalHost.addEventListener("beforeinput", keepTerminalInput, true);
+    terminalHost.addEventListener("compositionstart", function (event) {
+      composingTarget = event.target;
+      keepTerminalInput();
+    }, true);
+    function endTerminalComposition(event) {
+      if (event.target === composingTarget) composingTarget = null;
+    }
+    terminalHost.addEventListener("compositionend", endTerminalComposition, true);
+    terminalHost.addEventListener("focusout", endTerminalComposition, true);
+    terminalHost.addEventListener("paste", function () {
+      keepTerminalInput();
       pasteOrigin = { x: mouseX, y: mouseY };
     }, true);
     terminalHost.addEventListener("pointerleave", function (event) {
@@ -4173,6 +4192,7 @@
     });
     terminalHost.addEventListener("pointerdown", function (event) {
       if (event.pointerType !== "mouse") return;
+      keepTerminalInput();
       pasteOrigin = null;
       mouseX = event.clientX;
       mouseY = event.clientY;
@@ -4211,6 +4231,10 @@
         : null;
       cancelHoverFocus();
       if (!paneEl || !paneEl.dataset.threadId || hoverFocusBlocked()) return;
+      // Header actions have their own click and keyboard handlers. Moving
+      // towards Attach must never select its terminal as a typing target.
+      if (event.target.closest("button") || composingTarget) return;
+      var generation = hoverInputGeneration;
       var threadId = paneEl.dataset.threadId;
       if (threadId === state.activeThreadId) return;
       hoverFocusTimer = setTimeout(function () {
@@ -4220,7 +4244,9 @@
         if (hoverFocusBlocked()) return;
         if (threadId === state.activeThreadId) return;
         if (!findThread(threadId)) return;
-        focusThread(threadId);
+        focusThread(threadId, {
+          isCurrent: function () { return generation === hoverInputGeneration; },
+        });
       }, HOVER_FOCUS_DWELL_MS);
     }
     terminalHost.addEventListener("pointerleave", cancelHoverFocus);
