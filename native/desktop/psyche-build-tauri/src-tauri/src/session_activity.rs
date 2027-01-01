@@ -7,8 +7,11 @@ use once_cell::sync::Lazy;
 use parking_lot::Mutex;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
+use std::io::Read;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 /// Program and package names, by the agent they belong to.
 const AGENTS: &[(&str, &[&str])] = &[
@@ -37,6 +40,9 @@ const SHELLS: &[&str] = &[
 const VALUE_OPTIONS: &[&str] = &["-r", "--require", "--import", "--loader", "-W", "-X", "-o"];
 
 const MAX_TITLE_CHARS: usize = 256;
+/// For one lookup, with everything it runs. It is there for a program that
+/// hangs: on a very busy computer `ps` alone can take more than ten seconds.
+const LOOKUP_LIMIT: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -530,15 +536,61 @@ fn describe(
         .collect()
 }
 
+/// Programs that were stopped and have not ended yet.
+static ENDING: AtomicUsize = AtomicUsize::new(0);
+
+/// What a program prints, unless it has not ended by the deadline: then it is
+/// stopped. Waiting for that is left to a thread, because the system cannot
+/// always stop one, and the caller must not wait for it. Starting the program
+/// is not covered by the deadline.
+fn output_before(mut command: Command, name: &str, deadline: Instant) -> Result<Output, String> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|error| format!("failed to run {name}: {error}"))?;
+    let (sender, receiver) = std::sync::mpsc::channel();
+    if let Some(mut output) = child.stdout.take() {
+        std::thread::spawn(move || {
+            let mut stdout = Vec::new();
+            let _ = sender.send(output.read_to_end(&mut stdout).map(|_| stdout));
+        });
+    }
+    let answer = receiver.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+    while answer.is_ok() && Instant::now() < deadline {
+        match child.try_wait() {
+            Ok(None) => std::thread::sleep(Duration::from_millis(5)),
+            Ok(Some(status)) => {
+                let stdout = answer
+                    .unwrap_or_else(|_| Ok(Vec::new()))
+                    .map_err(|error| format!("failed to read from {name}: {error}"))?;
+                return Ok(Output {
+                    status,
+                    stdout,
+                    stderr: Vec::new(),
+                });
+            }
+            Err(_) => break,
+        }
+    }
+    let _ = child.kill();
+    ENDING.fetch_add(1, Ordering::SeqCst);
+    std::thread::spawn(move || {
+        let _ = child.wait();
+        ENDING.fetch_sub(1, Ordering::SeqCst);
+    });
+    Err(format!("{name} took too long"))
+}
+
 /// Every process, kept only when it runs on one of these terminals. Asking `ps`
 /// for the terminals by name fails as a whole when one of them has just
 /// closed, which would hide all the others.
 #[cfg(unix)]
-fn list_processes() -> Result<String, String> {
-    let output = Command::new("/bin/ps")
-        .args(["-A", "-ww", "-o", "pid=,pgid=,tpgid=,tty=,command="])
-        .output()
-        .map_err(|error| format!("failed to list session processes: {error}"))?;
+fn list_processes(deadline: Instant) -> Result<String, String> {
+    let mut command = Command::new("/bin/ps");
+    command.args(["-A", "-ww", "-o", "pid=,pgid=,tpgid=,tty=,command="]);
+    let output = output_before(command, "ps", deadline)?;
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
@@ -554,7 +606,7 @@ fn processes_on(output: &str, terminals: &[Terminal]) -> Vec<Process> {
 }
 
 #[cfg(not(unix))]
-fn list_processes() -> Result<String, String> {
+fn list_processes(_deadline: Instant) -> Result<String, String> {
     Ok(String::new())
 }
 
@@ -569,11 +621,17 @@ fn read_session_activity() -> Result<Vec<NativeSessionActivity>, String> {
 }
 
 fn sample_session_activity(seen: &mut SeenTitles) -> Result<Vec<NativeSessionActivity>, String> {
+    // One that cannot be stopped must not gain another with every lookup.
+    if ENDING.load(Ordering::SeqCst) > 0 {
+        return Err("an earlier lookup has not ended".into());
+    }
+    let deadline = Instant::now() + LOOKUP_LIMIT;
     // The processes come first. A title read before them could still be the
     // prompt's, and the command's would then look like one the agent set.
-    let listing = list_processes();
+    let listing = list_processes(deadline)?;
     let socket = crate::native_sessions::native_socket_path()?;
-    let output = crate::native_sessions::tmux_output(build_terminals_args(&socket))?;
+    let tmux = crate::native_sessions::tmux_command(build_terminals_args(&socket))?;
+    let output = output_before(tmux, "tmux", deadline)?;
     // No server means no sessions, which is an answer too.
     let terminals = if output.status.success() {
         parse_terminals(&output.stdout)
@@ -583,14 +641,14 @@ fn sample_session_activity(seen: &mut SeenTitles) -> Result<Vec<NativeSessionAct
     if terminals.is_empty() {
         return Ok(describe(terminals, &[], &[], seen));
     }
-    let processes = processes_on(&listing?, &terminals);
+    let processes = processes_on(&listing, &terminals);
     // Both agent titles and shell completion depend on the foreground
     // process remaining in place while tmux is queried.
     let after = if processes.iter().any(|process| {
         process.group == process.foreground
             && (agent_in(&process.command).is_some() || is_prompt(&process.command))
     }) {
-        processes_on(&list_processes().unwrap_or_default(), &terminals)
+        processes_on(&list_processes(deadline).unwrap_or_default(), &terminals)
     } else {
         Vec::new()
     };
@@ -1220,6 +1278,63 @@ mod tests {
     }
 
     #[cfg(unix)]
+    fn shell(script: &str) -> Command {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", script]);
+        command
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_that_hangs_is_ended_at_the_deadline() {
+        let folder = tempfile::tempdir().unwrap();
+        let pid = folder.path().join("pid");
+        for (index, script) in [
+            format!("echo $$ > '{}'; exec sleep 30", pid.display()),
+            // It has answered, but does not end.
+            format!("echo $$ > '{}'; exec sleep 30 >&-", pid.display()),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let started = Instant::now();
+            let deadline = started + Duration::from_secs(3);
+            let error = output_before(shell(script), "tmux", deadline).unwrap_err();
+            assert_eq!(error, "tmux took too long");
+            assert!(started.elapsed() < Duration::from_secs(20), "{index}");
+            let pid: i32 = std::fs::read_to_string(&pid)
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            assert!((0..100).any(|_| {
+                std::thread::sleep(Duration::from_millis(20));
+                unsafe { libc::kill(pid, 0) == -1 }
+            }));
+            // Once it has ended, lookups go on.
+            assert!((0..100).any(|_| {
+                std::thread::sleep(Duration::from_millis(20));
+                ENDING.load(Ordering::SeqCst) == 0
+            }));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_long_answer_and_a_failed_one_both_come_back_whole() {
+        let soon = || Instant::now() + Duration::from_secs(20);
+        // More than a pipe holds.
+        let long = output_before(shell("yes ab | head -c 300000"), "ps", soon()).unwrap();
+        assert!(long.status.success());
+        assert_eq!(long.stdout.len(), 300_000);
+        let failed = output_before(shell("echo some; exit 3"), "ps", soon()).unwrap();
+        assert_eq!(failed.status.code(), Some(3));
+        assert_eq!(failed.stdout, b"some\n");
+        let missing = Command::new("/nonexistent/ps");
+        assert!(output_before(missing, "ps", soon()).is_err());
+    }
+
+    #[cfg(unix)]
     #[test]
     fn a_terminal_that_is_gone_has_no_processes() {
         let gone = [Terminal {
@@ -1229,6 +1344,12 @@ mod tests {
             title: None,
             browsing: false,
         }];
-        assert_eq!(processes_on(&list_processes().unwrap(), &gone), Vec::new());
+        assert_eq!(
+            processes_on(
+                &list_processes(Instant::now() + LOOKUP_LIMIT).unwrap(),
+                &gone
+            ),
+            Vec::new()
+        );
     }
 }
