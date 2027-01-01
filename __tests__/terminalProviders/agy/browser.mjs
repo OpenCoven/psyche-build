@@ -87,7 +87,21 @@ function installBridge() {
           case 'native_session_list':
           case 'git_worktrees':
           case 'agent_skills': return [];
-          default: return null;
+          case 'update_status':
+          case 'runtime_diagnostics':
+          case 'workspace_load':
+          case 'workspace_metrics':
+          case 'workspace_save':
+          case 'native_project_reconcile':
+          case 'native_project_close':
+          case 'native_session_stop':
+          case 'browser_hide_all_except':
+          case 'control_state':
+          case 'pty_set_visibility':
+          case 'pty_stop': return null;
+          default:
+            fixture.violations.push('unexpected IPC: ' + name);
+            return null;
         }
       },
     },
@@ -129,10 +143,19 @@ export function scenario(name, run, { deviceScaleFactor = 1 } = {}) {
     const page = await browser.newPage({
       offline: true, deviceScaleFactor, viewport: { width: 1100, height: 720 }, reducedMotion: 'reduce',
     });
-    t.after(() => page.close());
+
     page.setDefaultTimeout(10000);
     const errors = [];
-    page.on('pageerror', error => errors.push(error.name));
+    page.on('pageerror', error => {
+      // Report the source location even on a locator timeout. Avoid absolute
+      // file URLs, arbitrary thrown values and terminal content in diagnostics.
+      const frames = error.stack?.match(/[\w.-]+\.m?js:\d+:\d+/g) ?? [];
+      errors.push([error.name, ...frames.slice(0, 4)].join(' '));
+    });
+    t.after(async () => {
+      await page.close();
+      assert.deepEqual(errors, [], 'uncaught frontend errors: ' + errors.join(', '));
+    });
     await page.addInitScript(installBridge);
     await page.goto(entry.href);
     await page.locator('#add-project-folder').click();
@@ -151,7 +174,6 @@ export function scenario(name, run, { deviceScaleFactor = 1 } = {}) {
     assert.deepEqual(violations, []);
     assert.deepEqual(clients, sessions.map(id => [id, id, 1]));
     assert.equal(pending, 0, 'unexpected extra input');
-    assert.deepEqual(errors, []);
   });
 }
 
