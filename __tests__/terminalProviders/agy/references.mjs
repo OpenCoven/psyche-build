@@ -133,20 +133,23 @@ export function registerReferenceScenarios() {
     assert.equal(await page.evaluate(() => fixture.inspections.length), 0);
   });
 
-  scenario('discards a late picker result after closing the project from the menu', async (page, t) => {
+  scenario('discards a late picker result after closing the project from the menu', async page => {
     await enterAgy(page);
     await pendingPicker(page);
     await page.locator('#project-select').click();
-    await page.locator('.project-menu-row').first().waitFor();
     const close = page.locator('.project-menu-close').first();
-    if (!await close.count()) {
-      t.skip('Candidate predates the project menu close control');
-      return;
+    if (await close.count()) {
+      await close.focus();
+      await page.keyboard.down('Space');
+      await page.locator('.xterm-screen').waitFor({ state: 'detached' });
+      await page.keyboard.up('Space');
+    } else {
+      // Before the project selector supported closing, the sidebar offered the same action.
+      await page.keyboard.press('Escape');
+      await page.locator('.session-project-head').first().click({ button: 'right' });
+      await page.getByRole('menuitem', { name: 'Close project' }).click();
+      await page.locator('.xterm-screen').waitFor({ state: 'detached' });
     }
-    await close.focus();
-    await page.keyboard.down('Space');
-    await page.locator('.xterm-screen').waitFor({ state: 'detached' });
-    await page.keyboard.up('Space');
     await page.evaluate(() => fixture.releasePicker());
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     assert.equal(await review(page).count(), 0);

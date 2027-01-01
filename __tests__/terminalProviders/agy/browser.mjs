@@ -161,7 +161,7 @@ export function scenario(name, run, { deviceScaleFactor = 1 } = {}) {
     await page.locator('#add-project-folder').click();
     await page.locator('.xterm-screen').first().click();
     await page.waitForFunction(() => fixture.starts.length);
-    await run(page, t);
+    await run(page);
     // Observe delayed IPC after the final assertion, including negative cases.
     // Use the host clock so a frozen page clock cannot stall teardown.
     await new Promise(resolve => setTimeout(resolve, 150));
