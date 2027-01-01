@@ -6801,6 +6801,7 @@
     requestAnimationFrame(function () {
       if (
         editingContext ||
+        document.activeElement?.closest?.(".attachment-strip, .terminal-attach") ||
         !isLiveThread(thread) ||
         state.activeThreadId !== thread.id ||
         !thread.terminalController ||
@@ -7178,7 +7179,8 @@
       ) {
         scheduleTerminalPaneFits();
         // Taking the keyboard from a name being typed would close its field.
-        if (!editingContext && (!options || options.focusTerminal !== false)) {
+        if (!editingContext && (!options || options.focusTerminal !== false) &&
+            !document.activeElement?.closest?.(".attachment-strip, .terminal-attach")) {
           withTerminalFocusReportToken(focusedThread, "\x1b[I", "allow", function () {
             focusedThread.terminalController.focus();
           });
