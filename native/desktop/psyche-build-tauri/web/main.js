@@ -3433,6 +3433,13 @@
       // Missing activity withdraws completion eligibility, but says nothing
       // about whether the session exited or its foreground agent changed.
       var session = received.get(thread.id);
+      // Missing evidence retires the visible suggestion, not the dependency
+      // of Enter on an already accepted write. A confirmed CLI takes its keys.
+      var completion = thread.shellSuggestion?.pendingCompletion;
+      if (completion && !completion.submitted && completion.sameClient()) {
+        if (!session && completion.prompt === thread.shellPrompt) completion.unconfirmed = true;
+        if (session && !session.atPrompt) completion.unconfirmed = false;
+      }
       if (!session && !thread.atPrompt && !thread.shellPrompt) return;
       var wasAtPrompt = thread.atPrompt === true;
       thread.atPrompt = session?.atPrompt === true;
@@ -3679,15 +3686,14 @@
     if (pending && data === "\x03") {
       suggestion.pendingCompletion = null;
     } else if (pending && /[\r\n]/.test(data) &&
-        (pending.submitted ? pending.sameClient() : pending.prompt === currentShellPrompt(thread))) {
+        (pending.submitted || pending.unconfirmed ? pending.sameClient() : pending.prompt === currentShellPrompt(thread))) {
       pending.submitted = true;
       suggestion.submission = pending;
     }
     // Ctrl+Z puts an agent aside. Look at once: titles are the shell's now.
-    if (data === "\x1a") scheduleSessionActivity(true);
     // Ctrl+B is tmux's prefix: the keys after it, copy mode's say, go to tmux,
     // not the shell, until the next look at the pane says otherwise.
-    if (/[\r\x03\x04\x02]/.test(data)) {
+    if (/[\r\n\x03\x04\x02\x1a]/.test(data)) {
       // Only a lone Enter: keys sent with it, as in a paste, aren't on screen yet.
       var typed = data === "\r" && currentShellPrompt(thread) && settings.shellSuggestions !== false
         ? shellTypedNow(thread)
