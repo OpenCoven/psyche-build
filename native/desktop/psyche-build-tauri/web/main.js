@@ -4126,7 +4126,51 @@
   }
 
   if (terminalHost) {
+    // Closing a native Paste menu can uncover a different pane under a
+    // stationary pointer. Keep the paste target until the mouse moves.
+    var mouseX = null;
+    var mouseY = null;
+    var pasteOrigin = null;
+    terminalHost.addEventListener("paste", function () {
+      cancelHoverFocus();
+      pasteOrigin = { x: mouseX, y: mouseY };
+    }, true);
+    terminalHost.addEventListener("pointerleave", function (event) {
+      if (event.pointerType === "mouse") mouseX = mouseY = null;
+    });
+    terminalHost.addEventListener("pointerdown", function (event) {
+      if (event.pointerType !== "mouse") return;
+      pasteOrigin = null;
+      mouseX = event.clientX;
+      mouseY = event.clientY;
+    });
     terminalHost.addEventListener("pointerover", function (event) {
+      if (event.pointerType && event.pointerType !== "mouse") return;
+      trackMouse(event);
+      if (!pasteOrigin) scheduleHoverFocus(event);
+    });
+    terminalHost.addEventListener("pointermove", function (event) {
+      if (event.pointerType !== "mouse") return;
+      trackMouse(event);
+      if (!pasteOrigin || event.buttons) return;
+      // Allow minor jitter as the menu closes, without discarding movement
+      // accumulated across descendants or a leave and reentry.
+      if (Math.hypot(mouseX - pasteOrigin.x, mouseY - pasteOrigin.y) < 4) return;
+      pasteOrigin = null;
+      scheduleHoverFocus(event);
+    });
+
+    function trackMouse(event) {
+      mouseX = event.clientX;
+      mouseY = event.clientY;
+      // A paste made outside the host starts at the first point back inside.
+      if (pasteOrigin && pasteOrigin.x === null) {
+        pasteOrigin.x = mouseX;
+        pasteOrigin.y = mouseY;
+      }
+    }
+
+    function scheduleHoverFocus(event) {
       // Touch and pen have no hover: for them a tap already means "focus this".
       if (event.pointerType && event.pointerType !== "mouse") return;
       var paneEl = event.target && event.target.closest
@@ -4145,7 +4189,7 @@
         if (!findThread(threadId)) return;
         focusThread(threadId);
       }, HOVER_FOCUS_DWELL_MS);
-    });
+    }
     terminalHost.addEventListener("pointerleave", cancelHoverFocus);
   }
 

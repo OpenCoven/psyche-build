@@ -801,3 +801,37 @@ describe('hover to focus', () => {
     expect(mainJs).toMatch(/terminalHost\.addEventListener\("pointerleave", cancelHoverFocus\)/);
   });
 });
+
+describe('native Paste menu dismissal', () => {
+  it('cancels pending dwell and ignores a stationary pointer until deliberate travel', () => {
+    const start = mainJs.indexOf('var HOVER_FOCUS_DWELL_MS');
+    const listeners = new Map<string, Array<(event: object) => void>>();
+    const host = {
+      addEventListener(name: string, callback: (event: object) => void) {
+        listeners.set(name, [...(listeners.get(name) ?? []), callback]);
+      },
+    };
+    const emit = (type: string, x = 10) => listeners.get(type)?.forEach(listener => listener({
+      target: { closest: () => ({ dataset: { threadId: 'other' } }) },
+      pointerType: 'mouse', clientX: x, clientY: 20,
+    }));
+    const focused: string[] = [];
+    const timers = new Set<() => void>();
+    Function('terminalHost', 'document', 'editingContext', 'state', 'findThread', 'focusThread',
+      'setTimeout', 'clearTimeout', mainJs.slice(start, mainJs.indexOf('// 5b.', start)))(
+      host, { body: { classList: { contains: () => false } }, querySelector: () => null },
+      null, { activeThreadId: 'original' }, () => true, (id: string) => focused.push(id),
+      (fn: () => void) => { timers.add(fn); return fn; }, (fn: () => void) => timers.delete(fn),
+    );
+    emit('pointerover');
+    expect(timers.size).toBe(1);
+    emit('paste');
+    emit('pointerover');
+    emit('pointermove', 11);
+    timers.forEach(run => run());
+    expect(focused).toEqual([]);
+    emit('pointermove', 22);
+    timers.forEach(run => run());
+    expect(focused).toEqual(['other']);
+  });
+});
