@@ -23,6 +23,7 @@
 - Two sessions started at the same moment both keep their pane.
 - When a project cannot be closed, the window says why. Before, nothing happened.
 - If `tmux` or `ps` hangs while the app looks up what each session runs, the app gives up after a minute and looks up once at a time. Before, more and more lookups waited behind it.
+- iOS: a terminal no longer stays blank when its first output reaches the phone just before the answer that opens it.
 
 ## [0.0.6] - 2026-12-25
 

@@ -263,6 +263,186 @@ final class TerminalSessionRegistryTests: XCTestCase {
         XCTAssertNil(registry.outputByPaneID["%1"])
     }
 
+    // MARK: - Output that overtakes the attach answer
+
+    func testOutputArrivingBeforeTheAttachAnswerIsShown() async {
+        let client = FakeTerminalClient()
+        let registry = TerminalSessionRegistry(client: client)
+        registry.start()
+        let attach = await beginHeldAttach(of: "%2", client: client, registry: registry)
+
+        await client.emit(streamID: "stream-%2", sequence: 1, text: "early ")
+        await client.emit(streamID: "stream-%2", sequence: 2, text: "output")
+        await waitUntilEmittedFramesAreRead(client: client, registry: registry)
+        await client.completeAttach(of: "%2")
+        await attach.value
+
+        XCTAssertEqual(registry.outputByPaneID["%2"], Data("early output".utf8))
+        XCTAssertEqual(registry.resumeSequence(forPane: "%2"), 2)
+        XCTAssertTrue(registry.earlyFrames.isEmpty)
+    }
+
+    func testAnEarlyReplacementReplaySurvivesTheReset() async {
+        let client = FakeTerminalClient()
+        await client.setReplayMode(.replace)
+        let registry = TerminalSessionRegistry(client: client)
+        registry.start()
+        let attach = await beginHeldAttach(of: "%2", client: client, registry: registry)
+
+        await client.emit(streamID: "stream-%2", sequence: 5, text: "replay")
+        await waitUntilEmittedFramesAreRead(client: client, registry: registry)
+        await client.completeAttach(of: "%2")
+        await attach.value
+
+        XCTAssertEqual(registry.outputByPaneID["%2"], Data("replay".utf8))
+        XCTAssertEqual(registry.resumeSequence(forPane: "%2"), 5)
+    }
+
+    func testEarlyOutputOfAnotherStreamIsNotKeptForALaterAttach() async {
+        let client = FakeTerminalClient()
+        let registry = TerminalSessionRegistry(client: client)
+        registry.start()
+        let attach = await beginHeldAttach(of: "%2", client: client, registry: registry)
+
+        await client.emit(streamID: "stream-%9", sequence: 1, text: "not ours")
+        await waitUntilEmittedFramesAreRead(client: client, registry: registry)
+        await client.completeAttach(of: "%2")
+        await attach.value
+        XCTAssertNil(registry.outputByPaneID["%2"])
+
+        await registry.show(primary: "%9")
+
+        XCTAssertEqual(registry.attachedPaneIDs, ["%9"])
+        XCTAssertNil(registry.outputByPaneID["%9"])
+    }
+
+    func testEarlyOutputIsBoundedAndKeepsTheNewest() async {
+        let client = FakeTerminalClient()
+        let registry = TerminalSessionRegistry(client: client, outputLimit: 4)
+        registry.start()
+        let attach = await beginHeldAttach(of: "%2", client: client, registry: registry)
+
+        for sequence in UInt64(1)...20 {
+            await client.emit(
+                streamID: "stream-%2",
+                sequence: sequence,
+                text: sequence == 20 ? "last" : "past"
+            )
+        }
+        await waitUntilEmittedFramesAreRead(client: client, registry: registry)
+        XCTAssertEqual(registry.earlyFrames.map(\.sequence), [20])
+        await client.completeAttach(of: "%2")
+        await attach.value
+
+        XCTAssertEqual(registry.outputByPaneID["%2"], Data("last".utf8))
+    }
+
+    /// The host sends a pane's whole scrollback as one frame, which can be
+    /// larger than all the output we keep.
+    func testALargeEarlyReplaySurvivesASmallLiveFrame() async {
+        let client = FakeTerminalClient()
+        await client.setReplayMode(.replace)
+        let registry = TerminalSessionRegistry(client: client, outputLimit: 8)
+        registry.start()
+        let attach = await beginHeldAttach(of: "%2", client: client, registry: registry)
+
+        await client.emit(streamID: "stream-%2", sequence: 50, text: "0123456789abcdefghij")
+        await client.emit(streamID: "stream-%2", sequence: 51, text: "$ ")
+        await waitUntilEmittedFramesAreRead(client: client, registry: registry)
+        await client.completeAttach(of: "%2")
+        await attach.value
+
+        XCTAssertEqual(registry.outputByPaneID["%2"], Data("efghij$ ".utf8))
+        XCTAssertEqual(registry.resumeSequence(forPane: "%2"), 51)
+    }
+
+    func testALargeEarlyReplayContinuesWhatWeAlreadyHold() async {
+        let client = FakeTerminalClient()
+        let registry = TerminalSessionRegistry(client: client, outputLimit: 8)
+        registry.start()
+        await registry.show(primary: "%2")
+        await client.emit(streamID: "stream-%2", sequence: 3, text: "OLD")
+        await drain(registry) { $0.outputByPaneID["%2"] == Data("OLD".utf8) }
+        let attach = await beginHeldAttach(of: "%2", client: client, registry: registry)
+
+        await client.emit(streamID: "stream-%2", sequence: 3, text: "OLD")
+        await client.emit(streamID: "stream-%2", sequence: 50, text: "0123456789abcdefghij")
+        await client.emit(streamID: "stream-%2", sequence: 51, text: "$ ")
+        await waitUntilEmittedFramesAreRead(client: client, registry: registry)
+        await client.completeAttach(of: "%2")
+        await attach.value
+
+        XCTAssertEqual(registry.outputByPaneID["%2"], Data("efghij$ ".utf8))
+        XCTAssertEqual(registry.resumeSequence(forPane: "%2"), 51)
+    }
+
+    func testABusyStreamDoesNotPushOutAnothersEarlyOutput() async {
+        let client = FakeTerminalClient()
+        let registry = TerminalSessionRegistry(client: client, outputLimit: 8)
+        registry.start()
+        let attach = await beginHeldAttach(of: "%2", client: client, registry: registry)
+
+        await client.emit(streamID: "stream-%2", sequence: 1, text: "ours")
+        for sequence in UInt64(1)...20 {
+            await client.emit(streamID: "abandoned", sequence: sequence, text: "12345678")
+        }
+        await waitUntilEmittedFramesAreRead(client: client, registry: registry)
+        await client.completeAttach(of: "%2")
+        await attach.value
+
+        XCTAssertEqual(registry.outputByPaneID["%2"], Data("ours".utf8))
+    }
+
+    func testEarlyOutputIsHeldForALimitedNumberOfStreams() async {
+        let client = FakeTerminalClient()
+        let registry = TerminalSessionRegistry(client: client)
+        registry.start()
+        let attach = await beginHeldAttach(of: "%2", client: client, registry: registry)
+
+        for number in 1...20 {
+            await client.emit(streamID: "other-\(number)", sequence: 1, text: "x")
+        }
+        await waitUntilEmittedFramesAreRead(client: client, registry: registry)
+        XCTAssertEqual(registry.earlyFrames.map(\.streamID), (13...20).map { "other-\($0)" })
+        await client.completeAttach(of: "%2")
+        await attach.value
+    }
+
+    func testAFailedAttachDiscardsItsEarlyOutput() async {
+        let client = FakeTerminalClient()
+        let registry = TerminalSessionRegistry(client: client)
+        registry.start()
+        let attach = await beginHeldAttach(of: "%2", client: client, registry: registry)
+
+        await client.emit(streamID: "stream-%2", sequence: 1, text: "orphan")
+        await waitUntilEmittedFramesAreRead(client: client, registry: registry)
+        XCTAssertEqual(registry.earlyFrames.count, 1)
+        await client.setAttachFailure(TerminalControlError.unexpectedResponse)
+        await client.completeAttach(of: "%2")
+        await attach.value
+
+        XCTAssertNil(registry.outputByPaneID["%2"])
+        XCTAssertTrue(registry.earlyFrames.isEmpty)
+    }
+
+    func testARetiredConnectionDiscardsEarlyOutput() async {
+        let client = FakeTerminalClient()
+        let registry = TerminalSessionRegistry(client: client)
+        registry.start()
+        let attach = await beginHeldAttach(of: "%2", client: client, registry: registry)
+
+        await client.emit(streamID: "stream-%2", sequence: 1, text: "orphan")
+        await waitUntilEmittedFramesAreRead(client: client, registry: registry)
+        XCTAssertEqual(registry.earlyFrames.count, 1)
+        registry.retireConnection()
+
+        XCTAssertTrue(registry.earlyFrames.isEmpty)
+        await client.completeAttach(of: "%2")
+        await attach.value
+        XCTAssertNil(registry.outputByPaneID["%2"])
+        XCTAssertEqual(registry.attachedSessionCount, 0)
+    }
+
     // MARK: - Focus and input
 
     func testFirstAttachedPaneTakesFocus() async {
@@ -507,6 +687,30 @@ final class TerminalSessionRegistryTests: XCTestCase {
 
     // MARK: - Helpers
 
+    /// Shows `%1`, then starts attaching `paneID` beside it and returns while
+    /// the host's answer is still outstanding.
+    private func beginHeldAttach(
+        of paneID: String,
+        client: FakeTerminalClient,
+        registry: TerminalSessionRegistry
+    ) async -> Task<Void, Never> {
+        await registry.show(primary: "%1")
+        await client.holdAttach(of: paneID)
+        let attach = Task { await registry.show(primary: "%1", secondary: paneID) }
+        await client.waitUntilAttachStarts(of: paneID)
+        return attach
+    }
+
+    /// Frames are read in order, so once `%1` shows this marker the registry
+    /// has read everything emitted before it.
+    private func waitUntilEmittedFramesAreRead(
+        client: FakeTerminalClient,
+        registry: TerminalSessionRegistry
+    ) async {
+        await client.emit(streamID: "stream-%1", sequence: 1, text: "mark")
+        await drain(registry) { $0.outputByPaneID["%1"] == Data("mark".utf8) }
+    }
+
     /// The frame reader is its own task, so poll rather than sleep.
     private func drain(
         _ registry: TerminalSessionRegistry,
@@ -534,6 +738,9 @@ private actor FakeTerminalClient: TerminalControlling {
     private var latestSequence: UInt64 = 0
     private var attachFailure: (any Error)?
     private var sendFailure: (any Error)?
+    private var heldAttachPaneID: String?
+    private var heldAttach: CheckedContinuation<Void, Never>?
+    private var heldAttachWaiter: CheckedContinuation<Void, Never>?
     private var controlsSends = false
     private var startedSendInputs: Set<String> = []
     private var sendStartWaiters: [String: [CheckedContinuation<Void, Never>]] = [:]
@@ -556,6 +763,13 @@ private actor FakeTerminalClient: TerminalControlling {
 
     func attach(paneID: String, sinceSequence: UInt64?) async throws -> TerminalSession {
         resumePoints.append(sinceSequence)
+        if heldAttachPaneID == paneID {
+            await withCheckedContinuation { continuation in
+                heldAttach = continuation
+                heldAttachWaiter?.resume()
+                heldAttachWaiter = nil
+            }
+        }
         if let attachFailure { throw attachFailure }
         attachedPaneIDs.append(paneID)
         return TerminalSession(
@@ -565,6 +779,20 @@ private actor FakeTerminalClient: TerminalControlling {
             hasReplay: latestSequence > 0,
             replayMode: replayMode
         )
+    }
+
+    func holdAttach(of paneID: String) { heldAttachPaneID = paneID }
+
+    func waitUntilAttachStarts(of paneID: String) async {
+        guard heldAttachPaneID == paneID, heldAttach == nil else { return }
+        await withCheckedContinuation { heldAttachWaiter = $0 }
+    }
+
+    func completeAttach(of paneID: String) {
+        guard heldAttachPaneID == paneID else { return }
+        heldAttachPaneID = nil
+        heldAttach?.resume()
+        heldAttach = nil
     }
 
     func detach(streamID: String) async throws {
