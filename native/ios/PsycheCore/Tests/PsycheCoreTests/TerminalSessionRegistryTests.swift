@@ -443,6 +443,210 @@ final class TerminalSessionRegistryTests: XCTestCase {
         XCTAssertEqual(registry.attachedSessionCount, 0)
     }
 
+    // MARK: - Switching while the host is still answering
+
+    func testACancelledAttachIsClosedOnTheHost() async {
+        let client = CancellableTerminalClient()
+        let registry = TerminalSessionRegistry(client: client)
+        await client.hold("attach %1")
+        let first = Task { await registry.show(primary: "%1") }
+        await client.waitForRequest("attach %1")
+
+        // What SwiftUI does when the shown pane changes.
+        first.cancel()
+        let second = Task { await registry.show(primary: "%2") }
+        await client.release("attach %1")
+        await first.value
+        await second.value
+
+        let open = await client.openPaneIDs
+        XCTAssertEqual(open, ["%2"])
+        XCTAssertEqual(registry.attachedPaneIDs, ["%2"])
+        XCTAssertEqual(registry.focusedPaneID, "%2")
+        XCTAssertNil(registry.lastErrorMessage, "Switching panes is not an error")
+    }
+
+    /// The same switch through the request client the app uses.
+    func testACancelledAttachIsDetachedOverTheWire() async throws {
+        let transport = FakeTransport()
+        try await transport.connect(to: HostEndpoint(
+            host: "127.0.0.1",
+            port: 4_242,
+            certificateFingerprint: String(repeating: "a", count: 64)
+        ))
+        let requests = ControlRequestClient(transport: transport)
+        await requests.beginGeneration(ConnectionGeneration(id: 1))
+        let registry = TerminalSessionRegistry(
+            client: TerminalControlClient(requests: requests, transport: transport)
+        )
+
+        let first = Task { await registry.show(primary: "%1") }
+        try await answerAttach(of: "%1", stream: "one", on: transport, requests: requests) {
+            first.cancel()
+        }
+        let second = Task { await registry.show(primary: "%2") }
+        guard case .detachPane(let detach) = try await sentRequest(1, on: transport) else {
+            return XCTFail("The abandoned stream was not detached")
+        }
+        XCTAssertEqual(detach.streamID, "one")
+        await requests.handle(.ack(ControlAckResponse(requestID: detach.requestID)))
+        try await answerAttach(of: "%2", stream: "two", at: 2, on: transport, requests: requests)
+        await first.value
+        await second.value
+
+        XCTAssertEqual(registry.attachedPaneIDs, ["%2"])
+        XCTAssertEqual(registry.session(forPane: "%2")?.streamID, "two")
+        XCTAssertNil(registry.lastErrorMessage)
+    }
+
+    func testACancelledSwitchStillClosesEveryReplacedPane() async {
+        let client = CancellableTerminalClient()
+        let registry = TerminalSessionRegistry(client: client)
+        await registry.show(primary: "%1", secondary: "%2")
+        await client.hold("detach %1")
+        await client.hold("detach %2")
+        let first = Task { await registry.show(primary: "%3") }
+        await client.waitForRequest("detach")
+
+        first.cancel()
+        await client.release("detach %1")
+        await client.release("detach %2")
+        await first.value
+        await registry.show(primary: "%4")
+
+        let open = await client.openPaneIDs
+        XCTAssertEqual(open, ["%4"])
+        XCTAssertEqual(registry.attachedPaneIDs, ["%4"])
+        XCTAssertNil(registry.lastErrorMessage)
+    }
+
+    func testOverlappingCallsLeaveOnlyTheLastPanesAttached() async {
+        let client = CancellableTerminalClient()
+        let registry = TerminalSessionRegistry(client: client)
+        await client.hold("attach %1")
+        let first = Task { await registry.show(primary: "%1") }
+        await client.waitForRequest("attach %1")
+
+        let second = Task { await registry.show(primary: "%2", secondary: "%3") }
+        for _ in 0..<50 { await Task.yield() }
+        await client.release("attach %1")
+        await first.value
+        await second.value
+
+        let open = await client.openPaneIDs
+        let peak = await client.peakOpenStreams
+        XCTAssertEqual(open, ["%2", "%3"])
+        XCTAssertLessThanOrEqual(peak, TerminalSessionRegistry.maximumAttachedSessions)
+        XCTAssertEqual(registry.attachedPaneIDs, ["%2", "%3"])
+        XCTAssertEqual(registry.attachedSessionCount, 2)
+    }
+
+    func testReplacedPanesLoseFocusBeforeTheHostAnswers() async {
+        let client = CancellableTerminalClient()
+        let registry = TerminalSessionRegistry(client: client)
+        await registry.show(primary: "%1")
+        await client.hold("attach %2")
+        let first = Task { await registry.show(primary: "%1", secondary: "%2") }
+        await client.waitForRequest("attach %2")
+        XCTAssertEqual(registry.focusedPaneID, "%1")
+
+        let second = Task { await registry.show(primary: "%3") }
+        for _ in 0..<50 { await Task.yield() }
+
+        XCTAssertNil(registry.focusedPaneID, "Input must not go to a pane that left the screen")
+        XCTAssertEqual(registry.attachedPaneIDs, [])
+        await client.release("attach %2")
+        await first.value
+        await second.value
+        XCTAssertEqual(registry.focusedPaneID, "%3")
+    }
+
+    func testAFailedAttachIsTriedAgainOnlyWhenAskedAgain() async {
+        let client = FakeTerminalClient()
+        await client.setAttachFailure(TerminalControlError.unexpectedResponse)
+        let registry = TerminalSessionRegistry(client: client)
+        await registry.show(primary: "%1")
+        var attempts = await client.resumePoints.count
+        XCTAssertEqual(attempts, 1)
+
+        await client.setAttachFailure(nil)
+        await registry.show(primary: "%1")
+
+        attempts = await client.resumePoints.count
+        XCTAssertEqual(attempts, 2)
+        XCTAssertEqual(registry.attachedPaneIDs, ["%1"])
+    }
+
+    func testAPaneAskedForAgainMeanwhileIsRetriedWhenTheFirstAttachFails() async {
+        let client = CancellableTerminalClient()
+        let registry = TerminalSessionRegistry(client: client)
+        await client.hold("attach %1")
+        let first = Task { await registry.show(primary: "%1") }
+        await client.waitForRequest("attach %1")
+
+        // Away and back again, as people do when a pane does not open.
+        let away = Task { await registry.show(primary: "%2") }
+        for _ in 0..<50 { await Task.yield() }
+        let back = Task { await registry.show(primary: "%1") }
+        for _ in 0..<50 { await Task.yield() }
+        await client.failNext("attach %1")
+        await client.release("attach %1")
+        await first.value
+        await away.value
+        await back.value
+
+        let requests = await client.requests
+        XCTAssertEqual(requests, ["attach %1", "attach %1"])
+        XCTAssertEqual(registry.attachedPaneIDs, ["%1"])
+        XCTAssertEqual(registry.focusedPaneID, "%1")
+    }
+
+    func testAFailedAttachOfAPaneThatLeftTheScreenIsNotReported() async {
+        let client = CancellableTerminalClient()
+        let registry = TerminalSessionRegistry(client: client)
+        await client.hold("attach %1")
+        let first = Task { await registry.show(primary: "%1") }
+        await client.waitForRequest("attach %1")
+
+        let second = Task { await registry.show(primary: "%2") }
+        for _ in 0..<50 { await Task.yield() }
+        await client.failNext("attach %1")
+        await client.release("attach %1")
+        await first.value
+        await second.value
+
+        XCTAssertEqual(registry.attachedPaneIDs, ["%2"])
+        XCTAssertNil(registry.lastErrorMessage)
+    }
+
+    func testANewConnectionDoesNotWaitForTheOldOnesAnswer() async {
+        let client = CancellableTerminalClient()
+        let registry = TerminalSessionRegistry(client: client)
+        await client.hold("attach %1")
+        let old = Task { await registry.show(primary: "%1") }
+        await client.waitForRequest("attach %1")
+
+        registry.retireConnection()
+        registry.bindConnection(to: PairedHost(
+            serverID: "server-1",
+            serverName: "Mac",
+            endpoint: HostEndpoint(
+                host: "127.0.0.1",
+                port: 4_242,
+                certificateFingerprint: String(repeating: "a", count: 64)
+            ),
+            clientID: "client-1",
+            token: nil
+        ))
+        await registry.show(primary: "%2")
+        XCTAssertEqual(registry.attachedPaneIDs, ["%2"])
+
+        await client.release("attach %1")
+        await old.value
+        XCTAssertEqual(registry.attachedPaneIDs, ["%2"])
+        XCTAssertEqual(registry.attachedSessionCount, 1)
+    }
+
     // MARK: - Focus and input
 
     func testFirstAttachedPaneTakesFocus() async {
@@ -701,6 +905,43 @@ final class TerminalSessionRegistryTests: XCTestCase {
         return attach
     }
 
+    private func sentRequest(
+        _ index: Int,
+        on transport: FakeTransport
+    ) async throws -> MobileControlRequest {
+        for _ in 0..<5_000 {
+            let sent = await transport.sentMessages
+            if sent.count > index, case .control(let request) = sent[index] { return request }
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        throw TerminalControlError.unexpectedResponse
+    }
+
+    private func answerAttach(
+        of paneID: String,
+        stream: String,
+        at index: Int = 0,
+        on transport: FakeTransport,
+        requests: ControlRequestClient,
+        afterSending: () -> Void = {}
+    ) async throws {
+        guard case .attachPane(let attach) = try await sentRequest(index, on: transport) else {
+            return XCTFail("Expected an attach of \(paneID)")
+        }
+        XCTAssertEqual(attach.id, paneID)
+        afterSending()
+        // Long enough for a cancellation to reach the request client.
+        try await Task.sleep(for: .milliseconds(20))
+        await requests.handle(.attachPane(MobilePaneAttachResult(
+            requestID: attach.requestID,
+            streamID: stream,
+            id: paneID,
+            latestSequence: 0,
+            hasReplay: false,
+            replayMode: .replace
+        )))
+    }
+
     /// Frames are read in order, so once `%1` shows this marker the registry
     /// has read everything emitted before it.
     private func waitUntilEmittedFramesAreRead(
@@ -723,6 +964,73 @@ final class TerminalSessionRegistryTests: XCTestCase {
             await Task.yield()
         }
         XCTFail("Timed out waiting for the registry to catch up", file: file, line: line)
+    }
+}
+
+/// Cancels the way `ControlRequestClient` does: a cancelled caller gives up on
+/// the answer, or never sends at all, while a stream the host already opened
+/// stays open until it is detached.
+private actor CancellableTerminalClient: TerminalControlling {
+    private(set) var peakOpenStreams = 0
+    private var openStreams: [String: String] = [:]
+    private(set) var requests: [String] = []
+    private var failing: Set<String> = []
+    private var held: Set<String> = []
+    private var nextStream = 0
+
+    var openPaneIDs: [String] { openStreams.values.sorted() }
+
+    func hold(_ request: String) { held.insert(request) }
+    func release(_ request: String) { held.remove(request) }
+    func failNext(_ request: String) { failing.insert(request) }
+
+    func waitForRequest(
+        _ prefix: String,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) async {
+        for _ in 0..<5_000 {
+            if requests.contains(where: { $0.hasPrefix(prefix) }) { return }
+            try? await Task.sleep(for: .milliseconds(1))
+        }
+        XCTFail("The registry never sent \(prefix)", file: file, line: line)
+    }
+
+    func attach(paneID: String, sinceSequence: UInt64?) async throws -> TerminalSession {
+        try Task.checkCancellation()
+        nextStream += 1
+        let streamID = "stream-\(nextStream)"
+        openStreams[streamID] = paneID
+        peakOpenStreams = max(peakOpenStreams, openStreams.count)
+        try await answer("attach \(paneID)")
+        if failing.remove("attach \(paneID)") != nil {
+            openStreams[streamID] = nil
+            throw TerminalControlError.unexpectedResponse
+        }
+        return TerminalSession(
+            paneID: paneID,
+            streamID: streamID,
+            latestSequence: 0,
+            hasReplay: false,
+            replayMode: .replace
+        )
+    }
+
+    func detach(streamID: String) async throws {
+        try Task.checkCancellation()
+        let paneID = openStreams.removeValue(forKey: streamID) ?? "unknown"
+        try await answer("detach \(paneID)")
+    }
+
+    func send(_ data: Data, toStream streamID: String) async throws {}
+    func resize(streamID: String, columns: Int, rows: Int) async throws {}
+    func incomingFrames() async -> AsyncStream<TerminalBinaryFrame> {
+        AsyncStream { $0.finish() }
+    }
+
+    private func answer(_ request: String) async throws {
+        requests.append(request)
+        while held.contains(request) { try await Task.sleep(for: .milliseconds(1)) }
     }
 }
 
