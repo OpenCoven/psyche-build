@@ -197,6 +197,7 @@ describe('pull request CI workflow contract', () => {
       'typescript-rust',
       'ios-core',
       'ios-app',
+      'ios-ipad',
       'ios',
     ]) {
       expect(workflow).toContain(`  ${job}:`);
@@ -210,11 +211,12 @@ describe('pull request CI workflow contract', () => {
     const typescriptRust = workflowJobSource(workflow, 'typescript-rust');
     const iosCore = workflowJobSource(workflow, 'ios-core');
     const iosApp = workflowJobSource(workflow, 'ios-app');
+    const iosIpad = workflowJobSource(workflow, 'ios-ipad');
     const ios = workflowJobSource(workflow, 'ios');
 
     expect(changes).toContain('classifier');
     expect(quality).not.toContain('needs: changes');
-    for (const job of [desktopWeb, rustTest, desktopCheck, iosCore, iosApp]) {
+    for (const job of [desktopWeb, rustTest, desktopCheck, iosCore, iosApp, iosIpad]) {
       expect(job).toContain('needs: changes');
     }
     for (const job of [desktopWeb, rustTest, desktopCheck]) {
@@ -222,7 +224,7 @@ describe('pull request CI workflow contract', () => {
         "if: needs.changes.result == 'success' && needs.changes.outputs.desktop == 'true'",
       );
     }
-    for (const job of [iosCore, iosApp]) {
+    for (const job of [iosCore, iosApp, iosIpad]) {
       expect(job).toContain(
         "if: needs.changes.result == 'success' && needs.changes.outputs.ios == 'true'",
       );
@@ -241,9 +243,11 @@ describe('pull request CI workflow contract', () => {
       /if: failure\(\) && needs\.changes\.outputs\.ios == 'true'\n\s+uses: actions\/upload-artifact@[0-9a-f]{40} # v[\d.]+\n\s+with:\n\s+name: ios-app-test-results-\$\{\{ github\.run_id \}\}-\$\{\{ github\.run_attempt \}\}\n\s+path: \$\{\{ runner\.temp \}\}\/psyche-app-tests\.xcresult/,
     );
     expect(iosApp).toContain('retention-days: 7');
-    expect(ios).toContain('needs: [changes, ios-core, ios-app]');
-    expect(ios).toContain('IOS_CORE_RESULT');
-    expect(ios).toContain('IOS_APP_RESULT');
+    expect(ios).toContain('needs: [changes, ios-core, ios-app, ios-ipad]');
+    expect(ios).toContain('IOS_IPAD_RESULT: ${{ needs.ios-ipad.result }}');
+    expect(ios).toContain(
+      'for result in "$IOS_CORE_RESULT" "$IOS_APP_RESULT" "$IOS_IPAD_RESULT"; do',
+    );
     expect(ios).toContain('success|skipped');
     expect(ios).toContain('runs-on: ubuntu-24.04');
     expect(workflow).not.toContain('  desktop-runtime:');
@@ -368,6 +372,7 @@ describe('iOS test time limits (#510)', () => {
   it.each([
     ['ios-core', 300],
     ['ios-app', 600],
+    ['ios-ipad', 600],
   ])('fails a stuck %s test after %i seconds', (job, allowance) => {
     const source = workflowJobSource(workflow, job);
     const testCommands = (source.match(/xcodebuild test \\\n(?:.*\\\n)*.*/g) ?? [])
@@ -381,6 +386,53 @@ describe('iOS test time limits (#510)', () => {
     expect(testCommands[0]).toContain(`-maximum-test-execution-time-allowance ${allowance} `);
     // A retry would hide the stuck test that the limit is there to show.
     expect(testCommands[0]).not.toContain('-retry-tests-on-failure');
+  });
+});
+
+describe('iPad-only UI tests (#510)', () => {
+  const ipadJob = () => workflowJobSource(readFileSync(workflowPath, 'utf8'), 'ios-ipad');
+  const uiTestsDir = path.resolve('native/ios/PsycheApp/Tests/PsycheAppUITests');
+  const uiTestSources = readdirSync(uiTestsDir)
+    .filter((name) => name.endsWith('.swift'))
+    .map((name) => readFileSync(path.join(uiTestsDir, name), 'utf8'));
+
+  it('runs exactly the UI tests that skip themselves on an iPhone', () => {
+    const job = ipadJob();
+    const ipadOnly = uiTestSources.flatMap((source) => {
+      const suite = /class (\w+): XCTestCase/.exec(source)?.[1];
+      return source
+        .split(/^(?= {4}(?:private )?func )/m)
+        .filter((method) => method.includes('try requireRegularWidth(in:'))
+        .map((method) => `PsycheAppUITests/${suite}/${/func (test\w+)\(/.exec(method)?.[1]}`);
+    });
+    const selected = [...job.matchAll(/^ +-only-testing:(\S+)$/gm)].map(([, name]) => name);
+
+    expect(ipadOnly.length).toBeGreaterThan(0);
+    expect(selected.sort()).toEqual(ipadOnly.sort());
+    // The width guards are the only reasons a UI test skips. Another kind of
+    // skip would need its own place to run.
+    expect(uiTestSources.join('\n').match(/XCTSkip/g)).toHaveLength(2);
+  });
+
+  it('runs them on the pinned iPad and fails when one is skipped or missing', () => {
+    const job = ipadJob();
+    expect(job.match(/-destination .*/g)).toEqual([
+      "-destination 'platform=iOS Simulator,OS=26.2,name=iPad Pro 13-inch (M5)' \\",
+    ]);
+    expect(job).toContain('any(.name == "iPad Pro 13-inch (M5)" and .isAvailable == true)');
+    // xcodebuild reports success for a run in which every test was skipped.
+    expect(job).toContain('xcrun xcresulttool get test-results summary');
+    expect(job).toContain('--argjson expected "${#ipad_tests[@]}"');
+    expect(job).toContain("'.passedTests == $expected and .skippedTests == 0'");
+  });
+
+  it('keeps the result bundle of a failed run, for that attempt only', () => {
+    const job = ipadJob();
+    expect(job).toContain('-resultBundlePath "$RUNNER_TEMP/psyche-ipad-tests.xcresult"');
+    expect(job).toMatch(
+      /if: failure\(\)\n\s+uses: actions\/upload-artifact@[0-9a-f]{40} # v[\d.]+\n\s+with:\n\s+name: ios-ipad-test-results-\$\{\{ github\.run_id \}\}-\$\{\{ github\.run_attempt \}\}\n\s+path: \$\{\{ runner\.temp \}\}\/psyche-ipad-tests\.xcresult/,
+    );
+    expect(job).toContain('retention-days: 7');
   });
 });
 
