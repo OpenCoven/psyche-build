@@ -389,6 +389,13 @@ describe('iOS test time limits (#510)', () => {
   });
 });
 
+describe('required iOS jobs', () => {
+  // GitHub reports a job that may fail as a success, so the iOS check would pass.
+  it.each(['ios-core', 'ios-app', 'ios-ipad', 'ios'])('does not let %s fail quietly', (job) => {
+    expect(workflowJobSource(readFileSync(workflowPath, 'utf8'), job)).not.toContain('continue-on-error');
+  });
+});
+
 describe('iPad-only UI tests (#510)', () => {
   const ipadJob = () => workflowJobSource(readFileSync(workflowPath, 'utf8'), 'ios-ipad');
   const uiTestsDir = path.resolve('native/ios/PsycheApp/Tests/PsycheAppUITests');
@@ -401,14 +408,17 @@ describe('iPad-only UI tests (#510)', () => {
     const ipadOnly = uiTestSources.flatMap((source) => {
       const suite = /class (\w+): XCTestCase/.exec(source)?.[1];
       return source
-        .split(/^(?= {4}(?:private )?func )/m)
-        .filter((method) => method.includes('try requireRegularWidth(in:'))
+        .split(/^(?= {4}\S.*\bfunc | {4}func )/m)
+        .filter((method) => /^.*\bfunc test\w+\(/.test(method) && method.includes('requireRegularWidth('))
         .map((method) => `PsycheAppUITests/${suite}/${/func (test\w+)\(/.exec(method)?.[1]}`);
     });
     const selected = [...job.matchAll(/^ +-only-testing:(\S+)$/gm)].map(([, name]) => name);
 
     expect(ipadOnly.length).toBeGreaterThan(0);
     expect(selected.sort()).toEqual(ipadOnly.sort());
+    // One declaration and one call per test: a call from a helper would hide
+    // the tests behind it from the list above.
+    expect(uiTestSources.join('\n').match(/requireRegularWidth\(/g)).toHaveLength(ipadOnly.length + 1);
     // The width guards are the only reasons a UI test skips. Another kind of
     // skip would need its own place to run.
     expect(uiTestSources.join('\n').match(/XCTSkip/g)).toHaveLength(2);
@@ -424,6 +434,8 @@ describe('iPad-only UI tests (#510)', () => {
     expect(job).toContain('xcrun xcresulttool get test-results summary');
     expect(job).toContain('--argjson expected "${#ipad_tests[@]}"');
     expect(job).toContain("'.passedTests == $expected and .skippedTests == 0'");
+    expect(job).toMatch(/::error::Not every iPad-only UI test ran and passed"\n.*\n +exit 1\n +fi\n/);
+    expect(workflowStepSource(job, 'Run the iPad-only UI tests')).not.toMatch(/^ +if: /m);
   });
 
   it('keeps the result bundle of a failed run, for that attempt only', () => {
