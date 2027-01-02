@@ -41,7 +41,50 @@ export interface TerminalContainer {
   clientHeight: number;
 }
 
+interface BoxProbe {
+  getBoundingClientRect(): { width: number; height?: number };
+}
+
+interface TerminalElement extends BoxProbe {
+  parentElement?: BoxProbe | null;
+  querySelector(selector: string): BoxProbe | null;
+  ownerDocument: {
+    defaultView: {
+      devicePixelRatio?: number;
+      getComputedStyle(root: TerminalElement): { paddingLeft: string; paddingRight: string; paddingTop?: string; paddingBottom?: string };
+    } | null;
+    fonts?: {
+      status: string;
+      ready: Promise<unknown>;
+      addEventListener(name: string, listener: () => void): void;
+      removeEventListener(name: string, listener: () => void): void;
+    };
+  };
+}
+
 export interface TerminalAdapter {
+  parser?: {
+    registerCsiHandler(
+      id: { prefix?: string; intermediates?: string; final: string },
+      handler: (params: (number | number[])[]) => boolean,
+    ): TerminalDisposable;
+    registerDcsHandler(
+      id: { intermediates: string; final: string },
+      handler: (data: string, params: (number | number[])[]) => boolean,
+    ): TerminalDisposable;
+    registerOscHandler(id: number, handler: (data: string) => boolean): TerminalDisposable;
+  };
+  element?: TerminalElement;
+  // Optional dimensions from the same renderer used by the vendored FitAddon.
+  _core?: {
+    _renderService?: { dimensions?: { device?: { cell?: { width?: number; height?: number } } } };
+    _bufferService?: { buffers?: { alt?: {
+      lines: { length: number; maxLength: number };
+      ybase: number;
+      resize(cols: number, rows: number): void;
+    } } };
+  };
+  resize?(cols: number, rows: number): void;
   cols: number;
   rows: number;
   options?: Record<string, unknown>;
@@ -63,6 +106,7 @@ export interface TerminalAdapter {
 }
 
 export interface FitAddonAdapter extends TerminalDisposable {
+  proposeDimensions?(): { cols: number; rows: number } | undefined;
   fit(): void;
 }
 
@@ -80,6 +124,7 @@ export type WebglAddonFactory = () => WebglAddonAdapter | null;
 export type TerminalPanePtyFactory = (options: PtyClientOptions) => TerminalPanePtyClient;
 
 export interface TerminalPaneController extends PtyClientController {
+  markPtyStarted(attempt?: number, generation?: number, transport?: 'tmux'): Promise<boolean>;
   receive(batch: PtyDataBatch): boolean;
   setVisibility(state: VisibilityState): Promise<boolean>;
   scheduleFit(): void;
@@ -142,6 +187,7 @@ export interface TerminalPaneControllerOptions {
 
 type QueuedWrite = {
   source: 'pty' | 'synthetic';
+  generation?: number;
   data: Uint8Array;
   complete: () => void;
 };
@@ -226,6 +272,76 @@ function defaultTerminalFactory(options: Record<string, unknown>): TerminalAdapt
   return new Terminal(options);
 }
 
+export function measuredColumns(width: number, cell: number, reserved: number): number | null {
+  if (![width, cell, reserved].every(Number.isFinite) || cell <= 0 || reserved < 0 ||
+      width - reserved < 2 * cell) return null;
+  return Math.floor((width - reserved) / cell + 1e-9);
+}
+
+// Both vendored renderers round the complete canvas to whole CSS pixels.
+// Dividing the previous rounded canvas by its column count compounds that
+// rounding error when a narrow pane becomes wide.
+export function canvasColumns(width: number, cell: number, reserved: number): number | null {
+  if (measuredColumns(width, cell, reserved) === null) return null;
+  const available = width - reserved;
+  const lower = Math.floor(available / cell);
+  if (Math.round(lower * cell) > available) return lower > 2 ? lower - 1 : null;
+  return Math.round((lower + 1) * cell) <= available ? lower + 1 : lower;
+}
+
+// FitAddon divides by the previous rounded canvas per row. At 833px,
+// 833 / (833 / 45) floors to 44, then the next fit returns 45.
+function canvasRows(terminal: TerminalAdapter, fallback: number): number {
+  const root = terminal.element;
+  const view = root?.ownerDocument.defaultView;
+  const scale = view?.devicePixelRatio;
+  const device = terminal._core?._renderService?.dimensions?.device?.cell?.height;
+  if (!root || !view || !scale || !device) return fallback;
+  const screen = root.querySelector('.xterm-screen')?.getBoundingClientRect().height;
+  // The xterm root can shrink-wrap its current grid. Fit its host instead.
+  const height = root.parentElement?.getBoundingClientRect().height;
+  if (!height || !screen || Math.abs(device / scale * terminal.rows - screen) > 0.51) return fallback;
+  const style = view.getComputedStyle(root);
+  const available = height - parseFloat(style.paddingTop ?? '0') - parseFloat(style.paddingBottom ?? '0');
+  return canvasColumns(available, device / scale, 0) ?? fallback;
+}
+
+export function fitTerminal(terminal: TerminalAdapter, addon: FitAddonAdapter): void {
+  // xterm 6 leaves the empty alternate buffer's capacity at its previous
+  // height on shrink. Once filled it can acquire a scroll offset even though
+  // alternate screens have no history. A subsequent grow can then leave
+  // fewer lines than rows, stalling the parser and its write callback.
+  // Reconcile only that stale capacity at the current grid, before fitting.
+  // Never touch a no-op refit. An internal resize resets scrolling margins.
+  const proposed = addon.proposeDimensions?.();
+  const rows = proposed && canvasRows(terminal, proposed.rows);
+  const alt = terminal._core?._bufferService?.buffers?.alt;
+  if (rows && rows > terminal.rows && alt?.lines && alt.ybase > 0 && alt.lines.maxLength > terminal.rows &&
+      alt.lines.length === terminal.rows + alt.ybase && typeof alt.resize === 'function') {
+    alt.resize(terminal.cols, terminal.rows);
+  }
+  const root = terminal.element;
+  const screen = root?.querySelector('.xterm-screen');
+  const scrollbar = root?.querySelector('.scrollbar.vertical');
+  if (!root || !screen || !scrollbar || !terminal.resize || !rows) return addon.fit();
+  const style = root.ownerDocument.defaultView?.getComputedStyle(root);
+  if (!style) return addon.fit();
+  const width = root.getBoundingClientRect().width - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+  const track = scrollbar.getBoundingClientRect().width;
+  const ruler = root.querySelector('.xterm-decoration-overview-ruler')?.getBoundingClientRect().width ?? 0;
+  // A faded scroll track still needs space when scrollback becomes active.
+  if (!(track > 0)) return addon.fit();
+  const cell = screen.getBoundingClientRect().width / terminal.cols;
+  const deviceCell = terminal._core?._renderService?.dimensions?.device?.cell?.width;
+  const scale = root.ownerDocument.defaultView?.devicePixelRatio;
+  const reserved = Math.max(track, ruler);
+  const cols = deviceCell && scale && Math.abs(deviceCell / scale * terminal.cols - screen.getBoundingClientRect().width) <= 0.51
+    ? canvasColumns(width, deviceCell / scale, reserved)
+    : measuredColumns(width, cell, reserved);
+  if (cols === null) return addon.fit();
+  if (cols !== terminal.cols || rows !== terminal.rows) terminal.resize(cols, rows);
+}
+
 function defaultFitAddonFactory(): FitAddonAdapter | null {
   const namespace = globalConstructor<{ FitAddon?: new () => FitAddonAdapter }>('FitAddon');
   return namespace?.FitAddon ? new namespace.FitAddon() : null;
@@ -292,6 +408,53 @@ function disposeTracked<T extends TerminalDisposable>(
   if (disposeOnce(disposable)) resources.delete(disposable);
 }
 
+// tmux 3.8 treats DA1, DA2 and DECRPM replies arriving after its five-second
+// startup timer as keystrokes. A hidden pane or a busy input lane can outlast
+// that timer. Consume the probes at the parser, never filter onData (which
+// also carries the user's typing and paste). The theme prelude and ordered
+// queries below follow tty_start_tty and tty_send_requests in tmux 3.6–3.8.
+function watchTmuxStartup(parser: NonNullable<TerminalAdapter['parser']>, current: () => boolean) {
+  let stage = 0;
+  let remaining = 4096;
+  const probe = (index: number, param: number, consume = false) =>
+    (params: (number | number[])[]) => {
+      if (!current() || stage < 0) return false;
+      if (index === 0 && params[0] !== 2031) return false; // unrelated private modes
+      if (stage !== index || params.length !== 1 || params[0] !== param) {
+        stage = -1;
+        return false;
+      }
+      stage = index === 5 ? -1 : stage + 1;
+      return consume;
+    };
+  const finish = () => {
+    if (current()) stage = -1;
+    return false;
+  };
+  const hooks = [
+    parser.registerCsiHandler({ prefix: '?', final: 'h' }, probe(0, 2031)),
+    parser.registerCsiHandler({ prefix: '?', final: 'n' }, probe(1, 996)),
+    parser.registerCsiHandler({ final: 'c' }, probe(2, 0, true)),
+    parser.registerCsiHandler({ prefix: '>', final: 'c' }, probe(3, 0, true)),
+    parser.registerCsiHandler({ prefix: '>', final: 'q' }, probe(4, 0)),
+    parser.registerCsiHandler({ prefix: '?', intermediates: '$', final: 'p' }, probe(5, 2026, true)),
+    // 3.6 and 3.7 proceed straight to colour queries without probing sync.
+    parser.registerOscHandler(10, finish),
+    parser.registerOscHandler(11, finish),
+  ];
+  return {
+    get remaining() { return remaining; },
+    finish,
+    finished(bytes: number) {
+      remaining -= bytes;
+      return stage < 0 || remaining <= 0;
+    },
+    dispose() {
+      for (const hook of hooks) disposeOnce(hook);
+    },
+  };
+}
+
 export function createTerminalPaneController(
   options: TerminalPaneControllerOptions,
 ): TerminalPaneController {
@@ -312,12 +475,16 @@ export function createTerminalPaneController(
   let lastHiddenDrainAt = isEffectivelyVisible(visibility)
     ? Number.NEGATIVE_INFINITY
     : (options.now ?? Date.now)();
-  let lastSentDimensions: { cols: number; rows: number } | null = null;
-  let pendingDimensions: { cols: number; rows: number } | null = null;
+  type Grid = { cols: number; rows: number; generation: number | null };
+  let lastSentDimensions: Grid | null = null;
+  let pendingDimensions: Grid | null = null;
+  let retriedGrid: Grid | null = null;
   let resizeFlight: Promise<void> | null = null;
   const ptyWrites: QueuedWrite[] = [];
   let syntheticWrite: QueuedWrite | null = null;
   let activeWrite: QueuedWrite | null = null;
+  let parserGeneration: number | undefined;
+  let startup: ReturnType<typeof watchTmuxStartup> | undefined;
   const registrations: TerminalDisposable[] = [];
   const framePrefix = `terminal-pane:${options.paneId}:`;
   const renderKey = `${framePrefix}render`;
@@ -390,6 +557,10 @@ export function createTerminalPaneController(
     if (disposed) return;
     rendererState = 'fallback';
     rendererFallbackReason = reason;
+    if (reason === 'webgl_recovery_failed' || reason === 'webgl_recovery_cooldown') {
+      fitPending = true;
+      if (canFit()) scheduleVisibleDelivery();
+    }
   }
 
   function disposeWebglRecoveryAttempt(
@@ -517,13 +688,19 @@ export function createTerminalPaneController(
     if (disposed || resizeFlight || !pendingDimensions) return;
     const dimensions = pendingDimensions;
     pendingDimensions = null;
+    const nativeGeneration = ptyClient.currentPtyGeneration?.() ?? null;
+    if (nativeGeneration !== dimensions.generation || !canFit()) {
+      fitPending = true;
+      if (canFit()) scheduleVisibleDelivery();
+      return;
+    }
     if (
-      lastSentDimensions?.cols === dimensions.cols &&
+      lastSentDimensions?.generation === nativeGeneration &&
+      lastSentDimensions.cols === dimensions.cols &&
       lastSentDimensions.rows === dimensions.rows
     ) {
       return;
     }
-    const nativeGeneration = ptyClient.currentPtyGeneration?.() ?? null;
     const resizeArgs: Record<string, unknown> = {
       threadId: options.threadId,
       thread_id: options.threadId,
@@ -537,9 +714,21 @@ export function createTerminalPaneController(
       if (
         !disposed &&
         (ptyClient.currentPtyGeneration?.() ?? null) === nativeGeneration
-      ) lastSentDimensions = dimensions;
+      ) {
+        lastSentDimensions = dimensions;
+        retriedGrid = null;
+      }
     }).catch((error) => {
       reportError(error, 'PTY resize');
+      // Retry only a bound resize, once, by measuring the latest visible grid.
+      // A queued replacement takes priority. Never replay terminal input.
+      if (disposed || pendingDimensions || nativeGeneration === null ||
+          ptyClient.currentPtyGeneration?.() !== nativeGeneration || !canFit()) return;
+      if (retriedGrid?.generation === nativeGeneration &&
+          retriedGrid.cols === dimensions.cols && retriedGrid.rows === dimensions.rows) return;
+      retriedGrid = dimensions;
+      fitPending = true;
+      scheduleVisibleDelivery();
     }).then(() => undefined).finally(() => {
       if (resizeFlight === flight) resizeFlight = null;
       if (!disposed && pendingDimensions) sendPendingResize();
@@ -550,25 +739,34 @@ export function createTerminalPaneController(
   function fitIfPossible(): void {
     if (!fitPending || !fitAddon || !canFit()) return;
     try {
-      fitAddon.fit();
+      fitTerminal(terminal, fitAddon);
       // Cleared only once a fit has actually landed: a throw here used to leave
       // the pane permanently unfitted at whatever size it happened to hold.
       fitPending = false;
-      const dimensions = { cols: terminal.cols, rows: terminal.rows };
-      if (
-        lastSentDimensions?.cols !== dimensions.cols ||
-        lastSentDimensions.rows !== dimensions.rows
-      ) {
-        pendingDimensions = dimensions;
-        sendPendingResize();
-      }
+      // An in-flight resize may supersede the last acknowledgment. Always
+      // replace the queued grid, even when the user returned to that old size.
+      pendingDimensions = {
+        cols: terminal.cols,
+        rows: terminal.rows,
+        generation: ptyClient.currentPtyGeneration?.() ?? null,
+      };
+      sendPendingResize();
     } catch (error) {
       reportError(error, 'fit');
     }
   }
 
+  function endStartup(): void {
+    startup?.dispose();
+    startup = undefined;
+  }
+
   function completeWrite(write: QueuedWrite): void {
     if (!writeInProgress || activeWrite !== write) return;
+    if (write.generation !== undefined && write.generation === ptyClient.currentPtyGeneration?.() &&
+        startup?.finished(write.data.byteLength)) {
+      endStartup();
+    }
     activeWrite = null;
     writeInProgress = false;
     write.complete();
@@ -585,7 +783,29 @@ export function createTerminalPaneController(
     writeInProgress = true;
     if (hidden) lastHiddenDrainAt = now();
     try {
-      terminal.write(write.data, () => completeWrite(write));
+      // Old output can remain queued across reattachment. Fence the parser
+      // in delivery order, not when the replacement starts. A renderer-only
+      // CAN cancels unfinished control strings, and its byte form also clears
+      // an incomplete UTF-8 character. Keep the existing screen and history.
+      const generation = write.generation ?? ptyClient.currentPtyGeneration?.();
+      if (generation != null) {
+        if (parserGeneration !== undefined && parserGeneration !== generation && terminal.parser) {
+          terminal.write(Uint8Array.of(0x18));
+        }
+        parserGeneration = generation;
+      }
+      // xterm parses a whole write before its callback. End the probe window
+      // at the byte boundary even when a native batch straddles it. Both
+      // views go to the same parser in order, with one completion and ack.
+      const guard = write.generation !== undefined && write.generation === ptyClient.currentPtyGeneration?.()
+        ? startup : undefined;
+      const limit = guard?.remaining ?? write.data.length;
+      if (guard && write.data.length > limit) {
+        terminal.write(write.data.subarray(0, limit), guard.finish);
+        terminal.write(write.data.subarray(limit), () => completeWrite(write));
+      } else {
+        terminal.write(write.data, () => completeWrite(write));
+      }
     } catch (error) {
       const shouldComplete = writeInProgress && activeWrite === write;
       activeWrite = null;
@@ -593,6 +813,7 @@ export function createTerminalPaneController(
       ptyWrites.length = 0;
       syntheticWrite = null;
       ptyClient.stopPtyDelivery();
+      endStartup();
       if (shouldComplete) {
         try {
           write.complete();
@@ -649,7 +870,7 @@ export function createTerminalPaneController(
 
   function queuePtyWrite(data: Uint8Array, complete: () => void): void {
     if (disposed) return;
-    ptyWrites.push({ source: 'pty', data, complete });
+    ptyWrites.push({ source: 'pty', data, complete, generation: ptyClient.currentPtyGeneration?.() ?? undefined });
     scheduleDelivery();
   }
 
@@ -683,6 +904,33 @@ export function createTerminalPaneController(
     visible: isEffectivelyVisible(visibility),
     write: queuePtyWrite,
   });
+
+  // A retired PTY's output may finish parsing after its replacement starts.
+  // Its terminal reports would otherwise enter the new shell via onData.
+  // Guard the requests, including colour queries outside the startup batch,
+  // without inspecting the user's input or changing live query responses.
+  if (terminal.parser) {
+    const parser = terminal.parser;
+    const stale = () => activeWrite?.generation !== undefined &&
+      activeWrite.generation !== ptyClient.currentPtyGeneration?.();
+    registrations.push(
+      parser.registerCsiHandler({ final: 'c' }, stale),
+      parser.registerCsiHandler({ prefix: '>', final: 'c' }, stale),
+      parser.registerCsiHandler({ final: 'n' }, stale),
+      parser.registerCsiHandler({ prefix: '?', final: 'n' }, stale),
+      parser.registerCsiHandler({ intermediates: '$', final: 'p' }, stale),
+      parser.registerCsiHandler({ prefix: '?', intermediates: '$', final: 'p' }, stale),
+      parser.registerDcsHandler({ intermediates: '$', final: 'q' }, stale),
+      // DECSET 1004 immediately reports focus, including in a mode list.
+      parser.registerCsiHandler({ prefix: '?', final: 'h' }, params => stale() && params.includes(1004)),
+      parser.registerCsiHandler({ final: 't' }, ([op]) =>
+        stale() && (op === 14 || op === 16 || op === 18)),
+    );
+    for (const id of [4, 10, 11, 12]) {
+      // OSC 10 can query multiple colours in one request (10;?;?).
+      registrations.push(parser.registerOscHandler(id, data => stale() && /(^|;)\?(;|$)/.test(data)));
+    }
+  }
 
   function applyVisibility(next: VisibilityState): Promise<boolean> {
     if (disposed) return Promise.resolve(false);
@@ -749,6 +997,17 @@ export function createTerminalPaneController(
   };
   documentTarget?.addEventListener('visibilitychange', handleDocumentVisibility);
 
+  function refitActivatedPty(sync: Promise<boolean>, generation?: number): Promise<boolean> {
+    // The client commits the generation before starting visibility sync. A
+    // fit during launch may have reached no PTY, even if resize resolved.
+    if (generation !== undefined && ptyClient.currentPtyGeneration?.() === generation) {
+      controller.scheduleFit();
+    }
+    return sync;
+  }
+
+  const fonts = terminal.element?.ownerDocument.fonts;
+  const refit = () => controller.scheduleFit();
   const controller: TerminalPaneController = {
     threadId: options.threadId,
     receive(batch) {
@@ -813,13 +1072,35 @@ export function createTerminalPaneController(
     },
     prepareForPtyStart: () => ptyClient.prepareForPtyStart(),
     restoreAfterFailedPtyStart: (attempt) => ptyClient.restoreAfterFailedPtyStart(attempt),
-    adoptRunningPty: (attempt, generation) => ptyClient.adoptRunningPty(attempt, generation),
-    markPtyStarted: (attempt, generation) => ptyClient.markPtyStarted(attempt, generation),
-    markPtyExited: (generation) => ptyClient.markPtyExited(generation),
-    stopPtyDelivery: () => ptyClient.stopPtyDelivery(),
+    adoptRunningPty: (attempt, generation) =>
+      refitActivatedPty(ptyClient.adoptRunningPty(attempt, generation), generation),
+    markPtyStarted(attempt, generation, transport) {
+      const previous = ptyClient.currentPtyGeneration?.();
+      const sync = ptyClient.markPtyStarted(attempt, generation);
+      // The client commits the generation synchronously, before queued output
+      // can be parsed. Stale launch replies must not re-arm a live generation.
+      if (generation !== undefined && previous !== generation && ptyClient.currentPtyGeneration?.() === generation) {
+        endStartup();
+        startup = transport === 'tmux' && terminal.parser
+          ? watchTmuxStartup(terminal.parser, () => activeWrite?.generation === generation)
+          : undefined;
+      }
+      return refitActivatedPty(sync, generation);
+    },
+    markPtyExited(generation) {
+      const exited = ptyClient.markPtyExited(generation);
+      if (exited) endStartup();
+      return exited;
+    },
+    stopPtyDelivery() {
+      ptyClient.stopPtyDelivery();
+      endStartup();
+    },
     dispose() {
       if (disposed) return;
       disposed = true;
+      endStartup();
+      fonts?.removeEventListener('loadingdone', refit);
       rendererState = 'disposed';
       rendererFallbackReason = null;
       controllers.delete(options.paneId);
@@ -844,6 +1125,8 @@ export function createTerminalPaneController(
     },
   };
 
+  fonts?.addEventListener('loadingdone', refit);
+  if (fonts?.status === 'loading') void fonts.ready.then(refit);
   controllers.set(options.paneId, controller);
   controller.scheduleFit();
   return controller;

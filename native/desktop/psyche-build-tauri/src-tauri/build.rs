@@ -12,6 +12,7 @@ const APP_COMMANDS: &[&str] = &[
     "native_project_reconcile",
     "native_project_close",
     "pty_write",
+    "terminal_file_stamps",
     "pty_resize",
     "pty_ack",
     "pty_set_visibility",

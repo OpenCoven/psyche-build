@@ -1417,6 +1417,7 @@
   var paneTogglesInFlight = new Set();
   var imageDropScaleFactor = 1;
   var imageDropTarget = null;
+  var guardFileDrag = PsycheTerminalInput.createDragGuard();
   var covenEnsureFlights = new Map();
   var covenAttachInFlight = new Map();
   var covenDiscovery = PsycheSessions.createCovenDiscoveryState();
@@ -1680,7 +1681,11 @@
 
   function assignActiveProjectId(id, options) {
     if (state.activeProjectId === id) return false;
+    if (typeof cancelTerminalDrag === "function") cancelTerminalDrag();
     state.activeProjectId = id;
+    if (state.threads) state.threads.forEach(function (item) {
+      if (item.attachments) item.attachments.cancelIfStale();
+    });
     if (!options || options.resetAgentControl !== false) {
       resetAgentControlProject(findProject(id));
     }
@@ -1691,7 +1696,10 @@
   function assignSelectedWorktreePath(project, worktreePath) {
     if (!project || project.selectedWorktreePath === worktreePath) return false;
     project.selectedWorktreePath = worktreePath;
-    if (project.id === state.activeProjectId) syncFilesPanelScope();
+    if (project.id === state.activeProjectId) {
+      if (typeof cancelTerminalDrag === "function") cancelTerminalDrag();
+      syncFilesPanelScope();
+    }
     return true;
   }
 
@@ -3410,23 +3418,82 @@
   }
   async function refreshSessionActivity() {
     sessionActivityAt = Date.now();
-    // Enter or the tmux prefix after this poll began makes its answer stale.
+    // Polls can overlap. Keep making progress while a later request is pending,
+    // but never let an older answer overwrite an already received sample.
+    var poll = (state.sessionActivityPoll || 0) + 1;
+    state.sessionActivityPoll = poll;
     var asked = new Map(state.threads.map(function (thread) {
-      return [thread.id, thread.promptTurn || 0];
+      return [thread.id, {
+        thread: thread,
+        turn: thread.promptTurn || 0,
+        generation: thread.ptyGeneration,
+        lifecycle: thread.ptyLifecycleToken,
+      }];
     }));
-    var sessions = await invoke("native_session_activity");
-    if (!Array.isArray(sessions)) return false;
+    var sessions;
+    try {
+      sessions = await invoke("native_session_activity");
+    } catch {
+      sessions = [];
+    }
+    if (poll < (state.sessionActivityReceived || 0)) return false;
+    if (!Array.isArray(sessions)) sessions = [];
+    state.sessionActivityReceived = poll;
     var changed = false;
+    var received = new Map();
     sessions.forEach(function (session) {
-      var thread = session && findThread(session.id);
-      if (!thread) return;
-      var current = asked.get(thread.id) === (thread.promptTurn || 0);
-      thread.atPrompt = current && session.atPrompt === true;
-      thread.promptCwd = typeof session.cwd === "string" ? session.cwd : "";
+      if (session) received.set(session.id, session);
+    });
+    state.threads.forEach(function (thread) {
+      var sample = asked.get(thread.id);
+      if (!sample || sample.thread !== thread || sample.turn !== (thread.promptTurn || 0) ||
+          sample.generation !== thread.ptyGeneration || sample.lifecycle !== thread.ptyLifecycleToken) return;
+      // Missing activity withdraws completion eligibility, but says nothing
+      // about whether the session exited or its foreground agent changed.
+      var session = received.get(thread.id);
+      // Missing evidence retires the visible suggestion, not the dependency
+      // of Enter on an already accepted write. A confirmed CLI takes its keys.
+      var completion = thread.shellSuggestion?.pendingCompletion;
+      if (completion && !completion.submitted && completion.sameClient()) {
+        // A failed process sample also reports atPrompt=false. Only a
+        // confirmed foreground replacement cancels the old shell dependency.
+        if (session?.foregroundToken) completion.unconfirmed = false;
+        else if (!session?.atPrompt && completion.prompt === thread.shellPrompt) completion.unconfirmed = true;
+      }
+      var token = session?.foregroundToken ?? null;
+      var replaced = token !== (thread.foregroundToken ?? null);
+      thread.foregroundToken = token;
+      if (!session) {
+        if (replaced || thread.agent) thread.foregroundRevision = (thread.foregroundRevision || 0) + 1;
+        if (!thread.atPrompt && !thread.shellPrompt) return;
+      }
+      var wasAtPrompt = thread.atPrompt === true;
+      thread.atPrompt = session?.atPrompt === true;
+      thread.promptCwd = typeof session?.cwd === "string" ? session.cwd : "";
+      // Keep the same prompt across repeated samples, but retire it on loss
+      // even if the same client later returns to the same directory.
+      var prompt = thread.shellPrompt;
+      if (!thread.atPrompt || !prompt || prompt.generation !== sample.generation ||
+          prompt.lifecycle !== sample.lifecycle || prompt.turn !== sample.turn || prompt.cwd !== thread.promptCwd) {
+        thread.shellPrompt = thread.atPrompt ? {
+          generation: sample.generation, lifecycle: sample.lifecycle, turn: sample.turn, cwd: thread.promptCwd,
+        } : null;
+        if (prompt && thread.shellSuggestion) {
+          thread.shellSuggestion.awaiting = true;
+          thread.shellSuggestion.anchor = null;
+          hideShellSuggestion(thread);
+        }
+      }
+      if (!session) return;
       if (thread.atPrompt) scheduleShellSuggestion(thread);
       var mark = PsycheSessions.agentMark(session.agent);
       var agent = mark ? mark.id : null;
       if (nameSessionOnDevice(thread, mark, session.title)) changed = true;
+      // A transition can invalidate pending CLI text, never authorize it.
+      // Remember it even if the same badge reappears before inspection ends.
+      if (replaced || (thread.agent || null) !== agent || (!wasAtPrompt && thread.atPrompt)) {
+        thread.foregroundRevision = (thread.foregroundRevision || 0) + 1;
+      }
       if ((thread.agent || null) === agent) return;
       thread.agent = agent;
       changed = true;
@@ -3534,6 +3601,14 @@
       await shellListing(root, directory), request
     ));
   }
+  function currentShellPrompt(thread) {
+    var prompt = thread.shellPrompt;
+    return prompt && thread.atPrompt && thread.ptyStarted && thread.status === "running" &&
+      isLiveThread(thread) && !thread.closeStarted && Number.isSafeInteger(thread.ptyGeneration) &&
+      thread.ptyGeneration > 0 && prompt.generation === thread.ptyGeneration &&
+      prompt.lifecycle === thread.ptyLifecycleToken && prompt.turn === (thread.promptTurn || 0) &&
+      prompt.cwd === thread.promptCwd ? prompt : null;
+  }
   function scheduleShellSuggestion(thread) {
     var suggestion = thread && thread.shellSuggestion;
     if (!suggestion || suggestion.frame) return;
@@ -3545,6 +3620,7 @@
   function hideShellSuggestion(thread) {
     var suggestion = thread && thread.shellSuggestion;
     if (!suggestion) return;
+    suggestion.request++;
     suggestion.remainder = "";
     suggestion.count = 0;
     if (suggestion.ghost) suggestion.ghost.hidden = true;
@@ -3555,7 +3631,8 @@
     var cursor = shellCursor(term);
     var request = ++suggestion.request;
     var focused = thread.host && thread.host.contains(document.activeElement);
-    if (settings.shellSuggestions === false || !focused || thread.atPrompt !== true ||
+    var prompt = currentShellPrompt(thread);
+    if (settings.shellSuggestions === false || !focused || !prompt ||
         suggestion.awaiting || !cursor || isDormantThread(thread)) {
       return hideShellSuggestion(thread);
     }
@@ -3569,7 +3646,9 @@
       ? { text: history, count: 1, source: "history" }
       : await shellCompletion(thread, typed);
     if (request !== suggestion.request) return false;
-    if (!found || !found.text || !PsycheTerminalInput.isPlainText(found.text)) {
+    if (currentShellPrompt(thread) !== prompt || thread.term !== term ||
+        !thread.host.contains(document.activeElement) || settings.shellSuggestions === false ||
+        !found || !found.text || !PsycheTerminalInput.isPlainText(found.text)) {
       return hideShellSuggestion(thread);
     }
     var room = PsycheTerminalInput.roomAfterCursor(line, cursor.x, term.cols);
@@ -3627,13 +3706,22 @@
   function noteShellInput(thread, data) {
     if (!isShellThread(thread) || !thread.term || PsycheTerminalInput.isTerminalReport(data)) return;
     var suggestion = shellSuggestionState(thread);
+    // Enter retires the prompt locally, but until the completion settles
+    // even a repeated Enter could submit the same unfinished command.
+    var pending = suggestion.pendingCompletion;
+    if (pending && data === "\x03") {
+      suggestion.pendingCompletion = null;
+    } else if (pending && /[\r\n]/.test(data) &&
+        (pending.submitted || pending.unconfirmed ? pending.sameClient() : pending.prompt === currentShellPrompt(thread))) {
+      pending.submitted = true;
+      suggestion.submission = pending;
+    }
     // Ctrl+Z puts an agent aside. Look at once: titles are the shell's now.
-    if (data === "\x1a") scheduleSessionActivity(true);
     // Ctrl+B is tmux's prefix: the keys after it, copy mode's say, go to tmux,
     // not the shell, until the next look at the pane says otherwise.
-    if (/[\r\x03\x04\x02]/.test(data)) {
+    if (/[\r\n\x03\x04\x02\x1a]/.test(data)) {
       // Only a lone Enter: keys sent with it, as in a paste, aren't on screen yet.
-      var typed = data === "\r" && thread.atPrompt === true && settings.shellSuggestions !== false
+      var typed = data === "\r" && currentShellPrompt(thread) && settings.shellSuggestions !== false
         ? shellTypedNow(thread)
         : null;
       if (typed) shellHistoryFor(thread.projectId).add(typed, thread.promptCwd || "");
@@ -3641,6 +3729,7 @@
       suggestion.awaiting = true;
       suggestion.anchor = null;
       thread.atPrompt = false;
+      thread.shellPrompt = null;
       hideShellSuggestion(thread);
       scheduleSessionActivity(true);
       return;
@@ -3649,8 +3738,9 @@
       var cursor = shellCursor(thread.term);
       suggestion.awaiting = false;
       // Typed ahead while a command still ran: where the prompt ends is unknown.
-      suggestion.anchor = cursor && thread.atPrompt === true ? { x: cursor.x, y: cursor.y } : null;
+      suggestion.anchor = cursor && currentShellPrompt(thread) ? { x: cursor.x, y: cursor.y } : null;
     }
+    hideShellSuggestion(thread);
     suggestion.unechoed = true;
     scheduleShellSuggestion(thread);
   }
@@ -3658,6 +3748,12 @@
     var suggestion = thread.shellSuggestion;
     if (event.type !== "keydown" || !suggestion || !suggestion.remainder ||
         !suggestion.ghost || suggestion.ghost.hidden || event.metaKey || event.shiftKey) return false;
+    var prompt = currentShellPrompt(thread);
+    if (!prompt || settings.shellSuggestions === false || event.isComposing ||
+        !thread.host.contains(document.activeElement)) {
+      hideShellSuggestion(thread);
+      return false;
+    }
     var text = "";
     if ((event.key === "ArrowRight" || event.key === "End") && !event.ctrlKey && !event.altKey) {
       text = suggestion.remainder;
@@ -3670,9 +3766,39 @@
       text = suggestion.remainder;
     }
     if (!text || !PsycheTerminalInput.isPlainText(text)) return false;
+    // Leave the key to xterm while input is backed up. Otherwise Enter could
+    // retire this prompt before the queued completion reaches the shell.
+    var queue = thread.ptyIoQueue;
+    if (queue && (queue.closed || queue.pendingInputWrites > 0)) {
+      hideShellSuggestion(thread);
+      return false;
+    }
     event.preventDefault();
-    hideShellSuggestion(thread);
-    routeTerminalData(thread, text);
+    if (consumeTerminalDataSuppression(thread, text)) {
+      hideShellSuggestion(thread);
+      return true;
+    }
+    noteShellInput(thread, text);
+    noteThreadInput(thread, text);
+    var pending = {
+      prompt: prompt,
+      submitted: false,
+      sameClient: function () {
+        return isLiveThread(thread) && thread.ptyStarted && !thread.closeStarted && thread.status === "running" &&
+          thread.ptyGeneration === prompt.generation && thread.ptyLifecycleToken === prompt.lifecycle;
+      },
+      result: sendToThread(thread, text, {
+        current: function () { return currentShellPrompt(thread) === prompt; },
+        validate: function () { return settings.shellSuggestions !== false; },
+      }),
+    };
+    suggestion.pendingCompletion = pending;
+    pending.result.then(function (sent) {
+      if (suggestion.pendingCompletion === pending) suggestion.pendingCompletion = null;
+      if (!sent && pending.sameClient() && thread.terminalController) {
+        thread.terminalController.write("\r\n\x1b[31m[pty_write]\x1b[0m Check the command before continuing.\r\n");
+      }
+    });
     return true;
   }
   function attachShellSuggestions(thread, term) {
@@ -3875,7 +4001,13 @@
   }
 
   function resolveImageDropTarget(position, scaleFactor) {
-    var cssPosition = PsycheTerminalInput.physicalToCssPosition(position, scaleFactor);
+    // Wry 0.55 on macOS reports AppKit points despite the PhysicalPosition
+    // type. Only page zoom remains to be applied there. Never retry another
+    // coordinate system on a miss, since that could target another pane.
+    if (!Number.isFinite(scaleFactor) || scaleFactor <= 0) return null;
+    var appKit = typeof window !== "undefined" && /^Mac/.test(window.navigator?.platform || "");
+    var unitsPerCssPixel = appKit ? window.devicePixelRatio / scaleFactor : scaleFactor;
+    var cssPosition = PsycheTerminalInput.physicalToCssPosition(position, unitsPerCssPixel);
     if (!cssPosition) return null;
     var element = document.elementFromPoint(cssPosition.x, cssPosition.y);
     var pane = element && typeof element.closest === "function"
@@ -3886,6 +4018,11 @@
     return acceptsImageDrop(thread) ? thread : null;
   }
 
+  function cancelTerminalDrag() {
+    guardFileDrag("leave", null, imageDropScaleFactor);
+    clearImageDropTarget();
+  }
+
   function clearImageDropTarget() {
     if (imageDropTarget && imageDropTarget.pane) {
       imageDropTarget.pane.classList.remove("image-drop-target");
@@ -3894,6 +4031,7 @@
   }
 
   function setImageDropTarget(thread) {
+    if (thread?.attachments?.canReview && !thread.attachments.canReview()) thread = null;
     if (thread === imageDropTarget) return;
     clearImageDropTarget();
     if (!acceptsImageDrop(thread) || !thread.pane) return;
@@ -3902,52 +4040,15 @@
   }
 
   async function insertDroppedImages(thread, paths) {
-    var insertion = PsycheTerminalInput.buildImageDropInsertion(paths);
-    if (!insertion.accepted.length) {
-      toast("No supported images in this drop");
-      return false;
-    }
-
-    try {
-      if (!(await focusThread(thread.id))) {
-        setStatus("image drop focus failed", "warn");
-        return false;
-      }
-    } catch (_error) {
-      setStatus("image drop focus failed", "warn");
-      return false;
-    }
-
-    thread = findThread(thread.id);
-    if (!acceptsImageDrop(thread)) {
-      setStatus("image drop target is no longer available", "warn");
-      return false;
-    }
-
-    try {
-      if (!(await sendToThread(thread, insertion.text))) {
-        setStatus("image drop write failed", "error");
-        return false;
-      }
-    } catch (_error) {
-      setStatus("image drop write failed", "error");
-      return false;
-    }
-
-    if (insertion.skipped.length) {
-      toast(
-        "Inserted " + insertion.accepted.length + " image" +
-        (insertion.accepted.length === 1 ? "" : "s") +
-        "; skipped " + insertion.skipped.length + " unsupported file" +
-        (insertion.skipped.length === 1 ? "" : "s")
-      );
-    }
-    return true;
+    // Selection only. Entering a pane, focusing it or dropping a file is
+    // never consent to send bytes to its current foreground process.
+    return thread.attachments ? thread.attachments.drop(paths) : false;
   }
 
   async function handleTerminalImageDropEvent(event) {
     var payload = event && event.payload ? event.payload : {};
     if (payload.type === "leave") {
+      guardFileDrag("leave", null, imageDropScaleFactor);
       clearImageDropTarget();
       return false;
     }
@@ -3956,15 +4057,24 @@
     }
 
     var thread = resolveImageDropTarget(payload.position, imageDropScaleFactor);
+    if (!guardFileDrag(payload.type, thread, imageDropScaleFactor)) {
+      clearImageDropTarget();
+      if (payload.type === "drop") toast("Terminal changed. Drop the files again.");
+      return false;
+    }
     setImageDropTarget(thread);
     if (payload.type !== "drop") return !!thread;
 
     clearImageDropTarget();
     if (!thread) {
-      toast("Drop images onto a running terminal pane");
+      toast("Drop files onto a running terminal pane");
       return false;
     }
-    return insertDroppedImages(thread, Array.isArray(payload.paths) ? payload.paths : []);
+    if (!Array.isArray(payload.paths) || payload.paths.length === 0) {
+      toast("No file paths received. Use Attach to choose files.");
+      return false;
+    }
+    return insertDroppedImages(thread, payload.paths);
   }
 
   async function installTerminalImageDrop() {
@@ -3986,12 +4096,17 @@
           var nextScaleFactor = event && event.payload && event.payload.scaleFactor;
           if (Number.isFinite(nextScaleFactor) && nextScaleFactor > 0) {
             imageDropScaleFactor = nextScaleFactor;
+            scheduleTerminalPaneFits();
           }
-          clearImageDropTarget();
+          cancelTerminalDrag();
         });
       }
-      await currentWindow.onDragDropEvent(handleTerminalImageDropEvent);
-      window.addEventListener("blur", clearImageDropTarget);
+      // In a multi-webview window Finder targets the WKWebView itself.
+      // Subscribe once. Registering both targets can duplicate a labeled drop.
+      var webview = window.__TAURI__?.webview?.getCurrentWebview?.();
+      var dropTarget = typeof webview?.onDragDropEvent === "function" ? webview : currentWindow;
+      await dropTarget.onDragDropEvent(handleTerminalImageDropEvent);
+      window.addEventListener("blur", cancelTerminalDrag);
       return true;
     } catch (error) {
       clearImageDropTarget();
@@ -4049,30 +4164,120 @@
         if (!terminalInput) return true;
       }
     }
-    return false;
+    // The native picker and delivery can leave focus on body. Protect the
+    // whole review until dismissal, even while it has no focusable controls.
+    if (document.querySelector(".attachment-strip:not([hidden])")) return true;
+    return !!focused?.closest?.(".terminal-attach");
   }
 
   if (terminalHost) {
+    // Closing a native Paste menu can uncover a different pane under a
+    // stationary pointer. Keep the paste target until the mouse moves.
+    var mouseX = null;
+    var mouseY = null;
+    var inputOrigin = null;
+    // A dwell can start between keystrokes. Revoke both the timer and a
+    // transfer still awaiting showTerminalView before it can blur the writer.
+    var hoverInputGeneration = 0;
+    var composingInputs = new WeakSet();
+    function keepTerminalInput() {
+      hoverInputGeneration++;
+      cancelHoverFocus();
+    }
+    function waitForMouseTravel() {
+      keepTerminalInput();
+      inputOrigin = { x: mouseX, y: mouseY };
+    }
+    terminalHost.addEventListener("keydown", waitForMouseTravel, true);
+    terminalHost.addEventListener("beforeinput", waitForMouseTravel, true);
+    terminalHost.addEventListener("compositionstart", function (event) {
+      composingInputs.add(event.target);
+      keepTerminalInput();
+    }, true);
+    function endTerminalComposition(event) {
+      composingInputs.delete(event.target);
+    }
+    terminalHost.addEventListener("compositionend", endTerminalComposition, true);
+    terminalHost.addEventListener("focusout", endTerminalComposition, true);
+    terminalHost.addEventListener("paste", waitForMouseTravel, true);
+    terminalHost.addEventListener("pointerleave", function (event) {
+      if (event.pointerType === "mouse") mouseX = mouseY = null;
+    });
+    terminalHost.addEventListener("pointerdown", function (event) {
+      if (event.pointerType !== "mouse") return;
+      keepTerminalInput();
+      inputOrigin = null;
+      mouseX = event.clientX;
+      mouseY = event.clientY;
+    });
     terminalHost.addEventListener("pointerover", function (event) {
+      if (event.pointerType && event.pointerType !== "mouse") return;
+      trackMouse(event);
+      if (!inputOrigin) scheduleHoverFocus(event);
+    });
+    terminalHost.addEventListener("pointermove", function (event) {
+      if (event.pointerType !== "mouse") return;
+      trackMouse(event);
+      if (!inputOrigin || event.buttons) return;
+      // Allow minor jitter as the menu closes, without discarding movement
+      // accumulated across descendants or a leave and reentry.
+      if (Math.hypot(mouseX - inputOrigin.x, mouseY - inputOrigin.y) < 4) return;
+      inputOrigin = null;
+      scheduleHoverFocus(event);
+    });
+
+    function trackMouse(event) {
+      mouseX = event.clientX;
+      mouseY = event.clientY;
+      // Keyboard input outside the host starts at the first point back inside.
+      if (inputOrigin && inputOrigin.x === null) {
+        inputOrigin.x = mouseX;
+        inputOrigin.y = mouseY;
+      }
+    }
+
+    function scheduleHoverFocus(event) {
       // Touch and pen have no hover: for them a tap already means "focus this".
       if (event.pointerType && event.pointerType !== "mouse") return;
       var paneEl = event.target && event.target.closest
         ? event.target.closest(".terminal-pane")
         : null;
       cancelHoverFocus();
-      if (!paneEl || !paneEl.dataset.threadId) return;
+      if (!paneEl || !paneEl.dataset.threadId || hoverFocusBlocked()) return;
+      // Header actions have their own click and keyboard handlers. Moving
+      // towards Attach must never select its terminal as a typing target.
+      if (event.target.closest("button, .terminal-pane-header") || composingInputs.has(document.activeElement)) return;
+      var generation = hoverInputGeneration;
       var threadId = paneEl.dataset.threadId;
       if (threadId === state.activeThreadId) return;
+      // A background thread can survive removal of its pane. A dwell belongs
+      // to the view that received the pointer, never to a later mount.
+      var sourceId = state.activeThreadId;
+      var projectId = state.activeProjectId;
+      var project = findProject(projectId);
+      var workspace = activeWorkspaceRoot(project);
+      var target = findThread(threadId);
+      function currentView() {
+        return generation === hoverInputGeneration &&
+          project && !project.closing && state.activeProjectId === projectId &&
+          findProject(projectId) === project && activeWorkspaceRoot(project) === workspace &&
+          target && target.projectId === projectId && target.worktreePath === workspace &&
+          findThread(threadId) === target && target.pane === paneEl &&
+          !terminalHost.hidden && terminalHost.contains(paneEl);
+      }
       hoverFocusTimer = setTimeout(function () {
         hoverFocusTimer = null;
         // Re-checked on fire, not just on entry: the dwell is long enough for a
         // drag to start or a dialog to open after the pointer arrived.
         if (hoverFocusBlocked()) return;
-        if (threadId === state.activeThreadId) return;
-        if (!findThread(threadId)) return;
-        focusThread(threadId);
+        if (state.activeThreadId !== sourceId || !currentView()) return;
+        focusThread(threadId, {
+          isCurrent: function () {
+            return (state.activeThreadId === sourceId || state.activeThreadId === threadId) && currentView();
+          },
+        });
       }, HOVER_FOCUS_DWELL_MS);
-    });
+    }
     terminalHost.addEventListener("pointerleave", cancelHoverFocus);
   }
 
@@ -5116,10 +5321,8 @@
       if (terminalController && typeof terminalController.markPtyStarted === "function") {
         terminalController.markPtyStarted(
           ptyStartAttempt,
-          ptyStartResult && Number.isSafeInteger(ptyStartResult.generation) &&
-            ptyStartResult.generation > 0
-            ? ptyStartResult.generation
-            : undefined
+          generation ?? undefined,
+          "tmux"
         ).catch(function () {});
       }
       syncThreadPaneMetadata(thread);
@@ -5886,9 +6089,30 @@
   }
 
   function consumeTerminalDataSuppression(thread, data) {
+    if (thread && thread.attachmentPaste) {
+      thread.attachmentPaste.push(data);
+      return true;
+    }
     if (!thread || !isTerminalFocusReport(data)) return false;
     var token = consumeTerminalFocusReportToken(thread, data);
     return !!token && token.policy === "suppress";
+  }
+
+  // Use xterm's synchronous paste event, never a simulated key. Capture it
+  // before the usual input route so it can go through the guarded queue once.
+  function encodeImagePathPaste(thread, text) {
+    var term = thread.term;
+    if (!term?.modes?.bracketedPasteMode || !term.textarea || term.textarea.value ||
+        thread.attachmentPaste || /[\x00-\x1f\x7f-\x9f]/.test(text)) return null;
+    var chunks = [];
+    thread.attachmentPaste = chunks;
+    try {
+      term.paste(text);
+    } finally {
+      thread.attachmentPaste = null;
+    }
+    return chunks.length === 1 && chunks[0] === "\x1b[200~" + text + "\x1b[201~"
+      ? chunks[0] : null;
   }
 
   function routeTerminalData(thread, data) {
@@ -5956,6 +6180,42 @@
     header.appendChild(glyph);
     header.appendChild(label);
     header.appendChild(attention);
+    var body = document.createElement("div");
+    body.className = "terminal-pane-body";
+    thread.attachments = PsycheTerminalInput.mountAttachments({
+      header: header, body: body, thread: thread,
+      current: function () {
+        var project = findProject(thread.projectId);
+        if (!project || project.closing || state.activeProjectId !== project.id ||
+            state.activeThreadId !== thread.id || activeWorkspaceRoot(project) !== thread.worktreePath ||
+            !thread.pane || !thread.pane.isConnected || document.hidden) return null;
+        return findThread(thread.id);
+      },
+      pick: function (root) {
+        return invoke("plugin:dialog|open", {
+          options: { multiple: true, directory: false, defaultPath: root, title: "Choose project files" },
+        });
+      },
+      inspect: function (paths) {
+        return invoke("terminal_file_stamps", {
+          document: state.env.main_document, threadId: thread.id, generation: thread.ptyGeneration,
+          root: thread.worktreePath, paths: paths,
+        });
+      },
+      send: function (text, validate, current, imagePaste) {
+        if (imagePaste) {
+          text = encodeImagePathPaste(thread, text);
+          if (!text) return Promise.resolve(false);
+        }
+        return sendToThread(thread, text, {
+          validate: validate,
+          current: function () {
+            return current() && (!imagePaste || thread.term?.modes?.bracketedPasteMode === true);
+          },
+        });
+      },
+      notice: toast,
+    });
     header.appendChild(hide);
     header.appendChild(maximize);
     header.appendChild(close);
@@ -5983,8 +6243,6 @@
         { label: "Stop and close", danger: true, run: function () { closeThread(thread.id); } },
       ]);
     });
-    var body = document.createElement("div");
-    body.className = "terminal-pane-body";
     var container = document.createElement("div");
     container.className = "term-instance";
     container.dataset.threadId = thread.id;
@@ -6624,6 +6882,7 @@
     requestAnimationFrame(function () {
       if (
         editingContext ||
+        document.activeElement?.closest?.(".attachment-strip, .terminal-attach") ||
         !isLiveThread(thread) ||
         state.activeThreadId !== thread.id ||
         !thread.terminalController ||
@@ -6685,6 +6944,9 @@
 
   function renderPaneWorkspace(options) {
     if (!terminalHost) return;
+    if (state.threads) state.threads.forEach(function (item) {
+      if (item.attachments) item.attachments.cancelIfStale();
+    });
     var focusTargetThread = options && options.focusTargetThread || null;
     var preserveTerminalFocus = !focusTargetThread &&
       (!options || options.preserveTerminalFocus !== false);
@@ -6898,6 +7160,12 @@
       else Object.assign(state, { activeProjectId: project.id });
     }
     state.activeThreadId = null;
+    if (typeof cancelTerminalDrag === "function") cancelTerminalDrag();
+    // Files can take focus without a project switch or a workspace render.
+    // Invalidate now, before a return to this pane could revive its review.
+    if (state.threads) state.threads.forEach(function (item) {
+      if (item.attachments) item.attachments.cancelIfStale();
+    });
     var layout = paneLayoutFor(surface.projectId, surface.workspaceRoot);
     var leaf = layout && layout.root
       ? PsychePanes.findLeafByThreadId(layout.root, surface.id)
@@ -6951,6 +7219,7 @@
       !project || activeWorkspaceRoot(project) !== thread.worktreePath;
     if (!operationIsCurrent()) return false;
     markActiveSurface(thread.kind === "web" ? "browser" : "terminal");
+    if (state.activeThreadId !== id && typeof cancelTerminalDrag === "function") cancelTerminalDrag();
     state.activeThreadId = id;
     // Make the thread's project the active one so the sidebar/tabs
     // stay in sync if the user clicked into a different project's thread.
@@ -6991,7 +7260,8 @@
       ) {
         scheduleTerminalPaneFits();
         // Taking the keyboard from a name being typed would close its field.
-        if (!editingContext && (!options || options.focusTerminal !== false)) {
+        if (!editingContext && (!options || options.focusTerminal !== false) &&
+            !document.activeElement?.closest?.(".attachment-strip, .terminal-attach")) {
           withTerminalFocusReportToken(focusedThread, "\x1b[I", "allow", function () {
             focusedThread.terminalController.focus();
           });
@@ -12661,31 +12931,42 @@
       commandInput.focus();
     });
   }
-  function sendToThread(thread, text) {
+  function sendToThread(thread, text, attachment) {
     if (!thread || thread.kind === "web") return Promise.resolve(false);
     var queue = thread.ptyIoQueue;
     if (!queue) {
       queue = createThreadPtyIoQueue();
       thread.ptyIoQueue = queue;
     }
+    var completion = !attachment && thread.shellSuggestion?.submission;
+    if (completion) thread.shellSuggestion.submission = null;
     var encoded = new TextEncoder().encode(text);
     var pendingBytes = queue.pendingInputBytes;
     var pendingWrites = queue.pendingInputWrites;
     if (queue.closed ||
         pendingBytes + encoded.length > MAX_PENDING_PTY_INPUT_BYTES ||
         pendingWrites >= MAX_PENDING_PTY_INPUT_WRITES) {
-      if (thread.terminalController) {
+      if (!attachment && thread.terminalController) {
         thread.terminalController.write("\r\n\x1b[31m[pty_write]\x1b[0m input queue is full\r\n");
       }
       return Promise.resolve(false);
     }
     var bytes = Array.from(encoded);
-    noteThreadInput(thread, text);
+    if (!attachment) noteThreadInput(thread, text);
+    var originalGeneration = thread.ptyGeneration;
     queue.pendingInputBytes = pendingBytes + bytes.length;
     queue.pendingInputWrites = pendingWrites + 1;
     var previous = queue.inputTail;
-    var result = previous.then(function () {
+    var result = previous.then(async function () {
+      // A failed completion leaves a different line on screen. Never submit
+      // that line or replay the dependent Enter on a replacement client.
+      if (completion && (!(await completion.result) || !completion.sameClient() ||
+          thread.ptyIoQueue !== queue)) return false;
       if (queue.closed) return false;
+      if (attachment && (!Number.isSafeInteger(originalGeneration) || originalGeneration <= 0 ||
+          !attachment.current() || !(await attachment.validate()) || queue.closed ||
+          thread.ptyIoQueue !== queue || thread.ptyGeneration !== originalGeneration ||
+          !attachment.current())) return false;
       var args = {
         threadId: thread.id,
         thread_id: thread.id,
@@ -12699,7 +12980,7 @@
         return true;
       });
     }).catch(function (err) {
-      if (thread.terminalController) {
+      if (!attachment && thread.terminalController) {
         thread.terminalController.write("\r\n\x1b[31m[pty_write]\x1b[0m " + err + "\r\n");
       }
       return false;
@@ -15386,6 +15667,7 @@
   }
 
   async function routeGlobalShortcut(e) {
+    if (e.target?.closest?.(".attachment-strip") && e.key === "Escape") return;
     if (e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
       if (e.code === "KeyT") {
         e.preventDefault();

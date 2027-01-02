@@ -382,6 +382,7 @@ export function createPaneFocusHarness(
   const restoreRenderedTerminalFocus = compileFunction<(
     thread: PaneFocusThread | null,
   ) => void>(functionSource('restoreRenderedTerminalFocus'), {
+    document: documentRef,
     editingContext,
     requestAnimationFrame,
     isLiveThread,
@@ -413,6 +414,7 @@ export function createPaneFocusHarness(
     id: string,
     options?: { preserveFullscreenLeafId?: string; refreshStatus?: boolean },
   ) => Promise<boolean>>(functionSource('focusThread'), {
+    document: documentRef,
     editingContext,
     findThread: (id: string) => state.threads.find((thread) => thread.id === id) || null,
     browserPaneIsClosing,

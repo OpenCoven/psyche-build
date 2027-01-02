@@ -409,6 +409,67 @@ describe('TerminalPaneController lifecycle', () => {
     expect(harness.terminals[0].writes).toHaveLength(1);
   });
 
+  it.each(['markPtyStarted', 'adoptRunningPty'] as const)(
+    'sends the current grid to the new generation after a resize during %s',
+    async activate => {
+      const { controller, frames, fits, invoke } = createHarness('resize-' + activate);
+      frames.flush();
+      await flushPromises();
+      const attempt = controller.prepareForPtyStart();
+      // Native launch captured the first grid. A fit while awaiting its reply
+      // cannot resize the new PTY yet, even if the invocation resolves.
+      fits[0].nextSize = { cols: 105, rows: 31 };
+      controller.scheduleFit();
+      frames.flush();
+      await flushPromises();
+      await controller[activate](attempt, 5);
+      frames.flush();
+      await flushPromises();
+      const bound = invoke.mock.calls.filter(([cmd, args]) => cmd === 'pty_resize' && args.generation === 5);
+      expect(bound).toHaveLength(1);
+      expect(bound[0][1]).toMatchObject({ cols: 105, rows: 31 });
+    },
+  );
+
+  it('retries a rejected bound resize once and stops after a second rejection', async () => {
+    const { controller, frames, fits, invoke } = createHarness('resize-retry', { reportError: vi.fn() });
+    await controller.markPtyStarted(controller.prepareForPtyStart(), 5);
+    frames.flush();
+    await flushPromises();
+    invoke.mockClear();
+    invoke.mockRejectedValue(new Error('busy'));
+    fits[0].nextSize = { cols: 104, rows: 30 };
+    controller.scheduleFit();
+    for (let i = 0; i < 6; i++) {
+      frames.flush();
+      await flushPromises();
+    }
+    expect(invoke.mock.calls.map(([name, args]) => [name, args.generation, args.cols]))
+      .toEqual([['pty_resize', 5, 104], ['pty_resize', 5, 104]]);
+  });
+
+  it('settles back to the acknowledged grid while a different resize is in flight', async () => {
+    const { controller, frames, fits, invoke } = createHarness('resize-return');
+    function fit(cols: number) {
+      fits[0].nextSize = { cols, rows: 30 };
+      controller.scheduleFit();
+      frames.flush();
+    }
+    fit(90);
+    await flushPromises();
+    let finish!: () => void;
+    invoke.mockImplementationOnce(() => new Promise<undefined>(resolve => {
+      finish = () => resolve(undefined);
+    }));
+    fit(120);
+    fit(105);
+    fit(90);
+    finish();
+    await flushPromises();
+    expect(invoke.mock.calls.filter(([cmd]) => cmd === 'pty_resize').map(([, args]) => args.cols))
+      .toEqual([90, 120, 90]);
+  });
+
   it('fits and resizes only while visible, connected, and measurably sized', async () => {
     const harness = createHarness('fit-guards');
     harness.element.clientWidth = 0;
@@ -661,8 +722,11 @@ describe('TerminalPaneController lifecycle', () => {
     });
     harness.frames.flush();
 
+    harness.fits[0].nextSize = { cols: 104, rows: 31 };
     expect(() => first.loseContext()).not.toThrow();
     expect(() => harness.frames.flush(32)).not.toThrow();
+    harness.frames.flush(48);
+    expect(harness.terminals[0].cols).toBe(104);
 
     const snapshot = harness.controller.rendererSnapshot();
     expect(snapshot.state).toBe('fallback');
@@ -688,6 +752,8 @@ describe('TerminalPaneController lifecycle', () => {
     first.loseContext();
     harness.frames.flush(32);
 
+    harness.frames.flush(40);
+    harness.fits[0].nextSize = { cols: 103, rows: 31 };
     timestamp += 29_999;
     recovered.loseContext();
 
@@ -698,6 +764,7 @@ describe('TerminalPaneController lifecycle', () => {
     expect(recovered.contextLossDisposals).toBe(1);
     expect(recovered.disposeCalls).toBe(1);
     harness.frames.flush(48);
+    expect(harness.terminals[0].cols).toBe(103);
     expect(factory).toHaveBeenCalledTimes(2);
   });
 
@@ -750,6 +817,8 @@ describe('TerminalPaneController lifecycle', () => {
     expect(harness.controller.rendererSnapshot().state).toBe('webgl');
     expect(factory).toHaveBeenCalledTimes(3);
 
+    harness.frames.flush(40);
+    harness.fits[0].nextSize = { cols: 103, rows: 31 };
     timestamp += 29_999;
     const secondRecovery = harness.terminals[0].loadedAddons.at(-1) as FakeWebglAddon;
     secondRecovery.loseContext();
@@ -1037,4 +1106,372 @@ describe('Tauri terminal controller integration', () => {
     expect(runtimeBundle).toContain('webgl_recovery_cooldown');
   });
 
+});
+
+describe('measured terminal columns', () => {
+  it('uses fractional parent widths and only the measured scrollbar reservation', async () => {
+    const { measuredColumns } = await import('../native/desktop/psyche-build-tauri/web/runtime/terminal-pane-controller');
+    expect(measuredColumns(201.5, 7.5, 14)).toBe(25);
+    expect(measuredColumns(201.25, 7.5, 14)).toBe(24);
+    expect(measuredColumns(201.5, 7.5, 0)).toBe(26);
+    expect(measuredColumns(201.5, 0, 14)).toBeNull();
+    for (const cell of [7.25, 7.5, 7.75, 8, 8.4]) {
+      for (let step = 800; step < 5600; step++) {
+        const width = step / 4 - 12;
+        const cols = measuredColumns(width, cell, 14)!;
+        const slack = width - 14 - cols * cell;
+        if (slack < -1e-8 || slack >= cell + 1e-8) throw Error('unexpected slack ' + slack);
+      }
+    }
+  });
+});
+
+describe('whole CSS pixel xterm canvas', () => {
+  it('fits the largest rounded canvas even when the previous grid rounded its cell up', async () => {
+    const { canvasColumns } = await import('../native/desktop/psyche-build-tauri/web/runtime/terminal-pane-controller');
+    expect(canvasColumns(288, 7.827, 14)).toBe(35);
+    expect(canvasColumns(1399.5, 7.827, 14)).toBe(177);
+    expect(canvasColumns(201.5, 7.5, 14)).toBe(24);
+    for (const cell of [7.25, 7.5, 7.827, 8.05, 8.4]) {
+      for (let q = 750; q <= 6000; q++) {
+        const available = q / 4 - 14;
+        const cols = canvasColumns(q / 4, cell, 14)!;
+        if (Math.round(cols * cell) > available || Math.round((cols + 1) * cell) <= available) {
+          throw new Error('non-maximal canvas at ' + available);
+        }
+      }
+    }
+  });
+});
+
+describe('vendored xterm alternate screen resize', () => {
+  it.each([44, 146])('preserves a full alternate grid through grow/shrink/grow at %i columns', async cols => {
+    const { createRequire } = await import('node:module');
+    const { fitTerminal } = await import('../native/desktop/psyche-build-tauri/web/runtime/terminal-pane-controller');
+    const { Terminal } = createRequire(import.meta.url)(resolve('native/desktop/psyche-build-tauri/web/xterm.js'));
+    const term = new Terminal({ allowProposedApi: true, cols: 80, rows: 24 });
+    const write = (text: string) => new Promise<void>(resolve => term.write(text, resolve));
+    const fit = (width: number, height: number) => fitTerminal(term, {
+      proposeDimensions: () => ({ cols: width, rows: height }),
+      fit: () => term.resize(width, height), dispose() {},
+    });
+    try {
+      fit(57, 30);
+      fit(44, 22);
+      await write('normal history\r\n'.repeat(50));
+      await write('\x1b[?1049h' + '\r\n'.repeat(32) + '\x1b[21;1Hvisible');
+      fit(cols, 34);
+      expect(term.buffer.active.type).toBe('alternate');
+      expect(term.buffer.active.getLine(20).translateToString(true)).toBe('visible');
+      await write('\x1b[34;1H');
+      fit(122, 29);
+      fit(157, 37);
+      // Check before writing. A missing line stops xterm's parser and the
+      // callback that authorizes the next PTY acknowledgement never runs.
+      expect(term.buffer.active.length).toBe(term.rows);
+      await write('\x1b[H' + '\n'.repeat(36) + 'last');
+      expect(term.buffer.active.getLine(36).translateToString(true)).toBe('last');
+      await write('\x1b[?1049l');
+      expect(term.buffer.normal.getLine(0).translateToString(true)).toContain('normal history');
+    } finally {
+      term.dispose();
+    }
+  });
+});
+
+it('keeps alternate scrolling margins and offset intact on a no-op fit', async () => {
+  const { createRequire } = await import('node:module');
+  const { fitTerminal } = await import('../native/desktop/psyche-build-tauri/web/runtime/terminal-pane-controller');
+  const { Terminal } = createRequire(import.meta.url)(resolve('native/desktop/psyche-build-tauri/web/xterm.js'));
+  const term = new Terminal({ allowProposedApi: true, cols: 57, rows: 30 });
+  try {
+    term.resize(44, 22);
+    await new Promise<void>(resolve => term.write('\x1b[?1049h' + '\r\n'.repeat(32) + '\x1b[4;15r', resolve));
+    const alt = term._core._bufferService.buffers.alt;
+    const before = [alt.scrollTop, alt.scrollBottom, alt.ybase];
+    expect(before).toEqual([3, 14, 8]);
+    fitTerminal(term, {
+      proposeDimensions: () => ({ cols: 44, rows: 22 }),
+      fit: () => term.resize(44, 22), dispose() {},
+    });
+    expect([alt.scrollTop, alt.scrollBottom, alt.ybase]).toEqual(before);
+  } finally {
+    term.dispose();
+  }
+});
+
+it('keeps the last row at a rounded canvas boundary across repeated fits', async () => {
+  const { fitTerminal } = await import('../native/desktop/psyche-build-tauri/web/runtime/terminal-pane-controller');
+  const rect = (width: number, height: number) => ({ getBoundingClientRect: () => ({width, height}) });
+  const terminal = {
+    cols: 100, rows: 45,
+    _core: { _renderService: { dimensions: { device: { cell: { width: 16, height: 37 } } } } },
+    element: {
+      ...rect(814, 444), parentElement: rect(814, 833),
+      querySelector: (selector: string) => selector === '.xterm-screen' ? rect(800, Math.round(terminal.rows * 18.5))
+        : selector === '.scrollbar.vertical' ? rect(14, 833) : null,
+      ownerDocument: { defaultView: { devicePixelRatio: 2, getComputedStyle: () => ({
+        paddingLeft: '0', paddingRight: '0', paddingTop: '0', paddingBottom: '0',
+      }) } },
+    },
+    resize(_cols: number, rows: number) { this.rows = rows; },
+  };
+  for (let i = 0; i < 4; i++) {
+    fitTerminal(terminal as unknown as Parameters<typeof fitTerminal>[0], {
+      proposeDimensions: () => ({ cols: 100, rows: 44 }), fit() {}, dispose() {},
+    });
+    expect(terminal.rows).toBe(45);
+  }
+});
+
+describe('tmux attach probes with the vendored xterm parser', () => {
+  const theme = '\x1b[?2031h\x1b[?996n';
+  const attributes = '\x1b[c\x1b[>c\x1b[>q';
+  const sync = '\x1b[?2026$p';
+  const replies = ['\x1b[?1;2c', '\x1b[>0;276;0c', '\x1b[?2026;2$y'];
+
+  const colours = '\x1b]10;?\x1b\\\x1b]11;?\x1b\\';
+
+  async function pane(withWindowReports = false) {
+    const { createRequire } = await import('node:module');
+    const { Terminal } = createRequire(import.meta.url)(resolve('native/desktop/psyche-build-tauri/web/xterm.js'));
+    const term = new Terminal({
+      allowProposedApi: true,
+      windowOptions: withWindowReports ? {
+        getWinSizeChars: true, getWinSizePixels: true, getCellSizePixels: true,
+      } : {},
+    });
+    // No DOM or operating system clipboard. Exercise actual parser, input and paste paths.
+    term.open = () => {
+      term._core._themeService = {
+        colors: { foreground: { rgba: 0xffffffff }, background: { rgba: 255 }, ansi: [{ rgba: 255 }] },
+      };
+      if (withWindowReports) {
+        term._core._renderService = {
+          refreshRows() {},
+          dimensions: { css: { canvas: { height: 400, width: 600 }, cell: { height: 10, width: 5 } } },
+        };
+      }
+    };
+    term._core.textarea = { value: '' };
+    const data: string[] = [];
+    const frames = frameQueue();
+    const id = 'startup-probes';
+    const invoke = vi.fn(async (_command: string) => undefined);
+    const controller = createTerminalPaneController({
+      paneId: id, threadId: id, container: new FakeElement(),
+      frameScheduler: new FrameScheduler(frames.requestFrame),
+      terminalFactory: () => term, fitAddonFactory: () => null, webglAddonFactory: () => null,
+      initialVisibility: visible, ...unavailableObserverFactories,
+      invoke, onData: value => data.push(value),
+    });
+    controllers.push(controller);
+    let generation = 0;
+    let sequence = 0;
+    async function start(transport?: 'tmux') {
+      sequence = 0;
+      await controller.markPtyStarted(controller.prepareForPtyStart(), ++generation, transport);
+    }
+    async function output(text: string | Uint8Array, deferFrame = false) {
+      const parsed = new Promise<void>(resolve => {
+        const sub = term.onWriteParsed(() => {
+          if (controller.rendererSnapshot().writeInProgress) return;
+          sub.dispose();
+          resolve();
+        });
+      });
+      expect(controller.receive({ ...batch(id, ++sequence, [...Buffer.from(text)]), generation })).toBe(true);
+      if (deferFrame) await Promise.resolve();
+      frames.flush();
+      await parsed;
+      await flushPromises();
+    }
+    return { controller, data, term, start, output, invoke };
+  }
+
+  it('avoids unsolicited Bash input from the split tmux 3.8 startup exchange on attach and reattach', async () => {
+    const { controller, data, term, start, output } = await pane();
+    for (const generation of [1, 2]) {
+      await start('tmux');
+      await output(theme + '\x1b[m\x1b[?25h\x1b[');
+      await output('c\x1b[>c\x1b[>q\x1b[?20');
+      await output('26$p');
+      expect(data.splice(0)).toEqual([]);
+      // Later application queries and synchronized output controls still work.
+      await output(attributes + sync + '\x1b[?2026h' + sync + '\x1b[?2026l');
+      expect(data.splice(0)).toEqual([...replies, '\x1b[?2026;1$y']);
+      term.input('codex');
+      expect(data.splice(0)).toEqual(['codex']);
+      expect(controller.markPtyExited(generation)).toBe(true);
+    }
+  });
+
+  it('preserves identical keyboard bytes and bracketed paste even while an attach is negotiating', async () => {
+    const { data, term, start, output } = await pane();
+    await start('tmux');
+    await output('\x1b[?2004h' + theme);
+    for (const value of replies) term.input(value);
+    term.paste(replies.join(''));
+    await output(attributes + sync + '\x1b[5n');
+    expect(data).toEqual([...replies, '\x1b[200~' + replies.join('') + '\x1b[201~', '\x1b[0n']);
+  });
+
+  it('leaves direct sessions and unrelated or reordered queries alone', async () => {
+    const { data, start, output } = await pane();
+    await start();
+    await output(theme + attributes + sync);
+    expect(data.splice(0)).toEqual(replies);
+    await start('tmux');
+    await output(theme + sync + attributes);
+    expect(data).toEqual([replies[2], replies[0], replies[1]]);
+  });
+
+  it('does not carry a partial exchange into another generation or late ordinary output', async () => {
+    const { data, start, output } = await pane();
+    await start('tmux');
+    await output(theme);
+    await start('tmux');
+    await output(attributes + sync);
+    expect(data.splice(0)).toEqual(replies);
+    await start('tmux');
+    await output(theme + 'x'.repeat(4096));
+    await output(attributes + sync);
+    expect(data).toEqual(replies);
+  });
+
+  it.each([4096, 4096 - theme.length - 2])(
+    'ends the probe window inside a single PTY batch after %i filler bytes with one acknowledgement',
+    async count => {
+      const { data, start, output, invoke, controller } = await pane();
+      await start('tmux');
+      await output(theme + 'x'.repeat(count) + attributes + sync + 'tail');
+      expect(data).toEqual(replies);
+      expect(controller.tail(2).replace('\n', '')).toContain('tail');
+      expect(invoke.mock.calls.filter(([cmd]) => cmd === 'pty_ack')).toHaveLength(1);
+    },
+  );
+
+  it('handles a valid handshake before the boundary and renders a split UTF-8 character once', async () => {
+    const { data, start, output, invoke, controller } = await pane();
+    await start('tmux');
+    await output(theme);
+    const padding = ' '.repeat(4095 - theme.length - attributes.length - sync.length);
+    await output(attributes + sync + padding + '雪' + attributes + sync);
+    expect(data).toEqual(replies);
+    expect(controller.tail(1).trim()).toBe('雪');
+    expect(invoke.mock.calls.filter(([cmd]) => cmd === 'pty_ack')).toHaveLength(2);
+  });
+
+  it.each([false, true])(
+    'keeps the old tmux probes isolated during replacement (frame pending: %s)',
+    async deferFrame => {
+      const { data, start, output, invoke, controller, term } = await pane();
+      await start('tmux');
+      const pending = output(theme + attributes + sync + colours + 'x'.repeat(4100), deferFrame);
+      expect(controller.markPtyExited(1)).toBe(true);
+      await start('tmux');
+      term.input('codex');
+      await pending;
+      expect(data.splice(0)).toEqual(['codex']);
+      expect(invoke.mock.calls.filter(([cmd]) => cmd === 'pty_ack')).toHaveLength(0);
+      await output(theme + attributes + sync);
+      expect(data).toEqual([]);
+      expect(invoke.mock.calls.filter(([cmd]) => cmd === 'pty_ack')).toHaveLength(1);
+    },
+  );
+
+  it('keeps later stale queries out of the new client and preserves its own colours and input', async () => {
+    const { data, start, output, controller, term } = await pane();
+    await start('tmux');
+    await output(theme + attributes + sync + 'x'.repeat(4100));
+    const pending = output(colours + '\x1b]10;?;?\x07' + attributes + sync + '\x1b[5n');
+    expect(controller.markPtyExited(1)).toBe(true);
+    await start();
+    term.input(colours);
+    await pending;
+    expect(data.splice(0)).toEqual([colours]);
+    await output(colours + attributes + sync + '\x1b[5n');
+    expect(data).toEqual([
+      expect.stringContaining(']10;rgb:'), expect.stringContaining(']11;rgb:'), ...replies, '\x1b[0n',
+    ]);
+  });
+
+  it('isolates late palette, status string, focus and window responses from a replacement PTY', async () => {
+    const { data, start, output, controller, term } = await pane(true);
+    const queries = '\x1b]4;0;?\x07\x1bP$qm\x1b\\\x1b[?1004h\x1b[14t\x1b[16t\x1b[18t';
+    await start();
+    const pending = output(queries);
+    expect(controller.markPtyExited(1)).toBe(true);
+    await start('tmux');
+    term.input(queries);
+    await pending;
+    expect(data.splice(0)).toEqual([queries]);
+    expect(term.modes.sendFocusMode).toBe(false);
+    await output(queries);
+    expect(data).toEqual([
+      '\x1b]4;0;rgb:0000/0000/0000\x1b\\', '\x1bP1$r0m\x1b\\', '\x1b[O',
+      '\x1b[4;400;600t', '\x1b[6;10;5t', '\x1b[8;24;80t',
+    ]);
+    expect(term.modes.sendFocusMode).toBe(true);
+  });
+
+  it.each(['\x1b[5', '\x1b]10;?', '\x1bP$qm'])(
+    'cancels incomplete control %j before the next generation without a PTY reply',
+    async prefix => {
+      const { data, start, output, controller, invoke } = await pane();
+      await start();
+      await output(prefix);
+      expect(controller.markPtyExited(1)).toBe(true);
+      await start();
+      await output('new shell');
+      expect(data).toEqual([]);
+      expect(controller.tail(1)).toBe('new shell');
+      expect(invoke.mock.calls.filter(([cmd]) => cmd === 'pty_ack')).toHaveLength(2);
+    },
+  );
+
+  it('orders cancellation after queued old output and before the next tmux startup', async () => {
+    const { data, start, output, controller, invoke } = await pane();
+    await start();
+    const pending = output('old\r\n\x1b]10;?', true);
+    expect(controller.markPtyExited(1)).toBe(true);
+    await start('tmux');
+    await pending;
+    await output(theme + attributes + sync + 'new');
+    expect(controller.tail(2)).toBe('old\nnew');
+    expect(data).toEqual([]);
+    expect(invoke.mock.calls.filter(([cmd]) => cmd === 'pty_ack')).toHaveLength(1);
+  });
+
+  it('never completes an old UTF-8 character with the replacement’s bytes', async () => {
+    const { data, start, output, controller } = await pane();
+    await start('tmux');
+    await output('history ');
+    await output(Uint8Array.of(0xe9, 0x9b));
+    expect(controller.markPtyExited(1)).toBe(true);
+    await start('tmux');
+    await output(Uint8Array.of(0xaa, 110, 101, 119));
+    expect(controller.tail(1)).toBe('history new');
+    expect(data).toEqual([]);
+  });
+
+  it('allows live CSI, OSC, DCS and UTF-8 sequences to span batches', async () => {
+    const { data, start, output, controller } = await pane();
+    await start();
+    await output('\x1b[5');
+    await output('n\x1b]10;?');
+    await output('\x07\x1bP$qm');
+    await output('\x1b\\');
+    await output(Uint8Array.of(0xe9, 0x9b));
+    await output(Uint8Array.of(0xaa));
+    expect(controller.tail(1)).toBe('雪');
+    expect(data).toEqual(['\x1b[0n', expect.stringContaining(']10;rgb:'), '\x1bP1$r0m\x1b\\']);
+  });
+
+  it('ends negotiation at the colour requests when tmux 3.6/3.7 omits the sync probe', async () => {
+    const { data, start, output } = await pane();
+    await start('tmux');
+    await output(theme + attributes + '\x1b]10;?\x07\x1b]11;?\x07' + sync);
+    expect(data).toEqual([expect.stringContaining(']10;rgb:'), expect.stringContaining(']11;rgb:'), replies[2]]);
+  });
 });

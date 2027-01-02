@@ -31,9 +31,9 @@ export function buildImageDropInsertion(paths) {
 }
 
 export function physicalToCssPosition(position, scaleFactor) {
-  const factor = Number(scaleFactor);
-  const x = Number(position?.x);
-  const y = Number(position?.y);
+  const factor = scaleFactor;
+  const x = position?.x;
+  const y = position?.y;
 
   if (
     !Number.isFinite(factor) ||

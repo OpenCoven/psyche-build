@@ -283,7 +283,9 @@ fn pty_start_blocking_with_launch(
         }
     }
     let thread_id = options.thread_id.clone();
+    let document = current_main_document();
     let (pending_start, resolved_cwd) = prepare_pty_start(&options)?;
+    let workspace = terminal_files::Workspace::capture(&resolved_cwd, document);
     validate_coven_launch(&options)?;
 
     let pty_system = native_pty_system();
@@ -336,7 +338,15 @@ fn pty_start_blocking_with_launch(
     resolved_cwd.configure_command_cwd(&mut cmd)?;
     let child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
     drop(resolved_cwd);
-    register_pty_client(app, thread_id, pending_start, pair, child, stock_pty_writer)
+    register_pty_client(
+        app,
+        thread_id,
+        pending_start,
+        pair,
+        child,
+        stock_pty_writer,
+        workspace,
+    )
 }
 
 /// Creates the input writer for a PTY client. `register_pty_client` calls it
@@ -399,6 +409,7 @@ fn register_pty_client(
     pair: portable_pty::PtyPair,
     mut child: Box<dyn Child + Send + Sync>,
     take_writer: PtyWriterFactory,
+    attachment_workspace: Option<terminal_files::Workspace>,
 ) -> Result<PtyStartResult, String> {
     let spawn_time_unix_secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -418,6 +429,7 @@ fn register_pty_client(
         .map_err(|e| e.to_string())?;
 
     let (session_token, install_outcome) = pending_start.install(PtySession {
+        attachment_workspace,
         master: Arc::new(Mutex::new(pair.master)),
         writer: Arc::new(Mutex::new(writer)),
         operation_lane: Arc::new(tokio::sync::Mutex::new(())),
@@ -562,6 +574,7 @@ fn pty_attach_blocking(
 ) -> Result<PtyStartResult, String> {
     let attach_args = native_sessions::build_attach_args(socket, &options.session_id)?;
     let pending_start = PendingPtyStart::reserve(&options.thread_id)?;
+    let workspace = terminal_files::take(&options.session_id, &options.thread_id, document);
     let pty_system = native_pty_system();
     let pair = pty_system
         .openpty(PtySize {
@@ -591,6 +604,7 @@ fn pty_attach_blocking(
         pair,
         child,
         attach_client_writer,
+        workspace,
     )?;
     if !ATTACH_CLIENTS
         .lock()

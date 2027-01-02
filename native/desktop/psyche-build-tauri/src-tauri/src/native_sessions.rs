@@ -211,6 +211,7 @@ pub(crate) fn native_session_create(
     request: NativeSessionCreate,
 ) -> Result<(), String> {
     ensure_trusted_caller(webview.label())?;
+    let document = authority.main_document();
     let _submission_lease = claim_native_session_submission(authority.inner(), &request)?;
     let opened_cwd = crate::open_pty_cwd(&request.project_root, &request.cwd)?;
     let mut canonical_request = request;
@@ -224,8 +225,11 @@ pub(crate) fn native_session_create(
         &command,
         &args,
     )?)?;
-    drop(opened_cwd);
     if output.status.success() {
+        crate::terminal_files::remember(
+            &canonical_request.id,
+            crate::terminal_files::Workspace::capture(&opened_cwd, document),
+        );
         Ok(())
     } else {
         Err(tmux_error(&output))

@@ -151,6 +151,28 @@ describe('native terminal image drop targeting', () => {
     expect(acceptsImageDrop({ ...running, closeStarted: true })).toBe(false);
   });
 
+  it.each([
+    ['MacIntel', 2, 2, 620, 180],
+    ['MacIntel', 2, 2.5, 496, 144],
+    ['Win32', 2, 2, 310, 90],
+  ] as const)('maps %s native drops at display scale %s and DPR %s once', (platform, scale, dpr, x, y) => {
+    const hits: number[][] = [];
+    const resolve = compileFunction<(point: {x: number; y: number}, factor: number) => unknown>(
+      functionSource('resolveImageDropTarget'), {
+        window: { navigator: { platform }, devicePixelRatio: dpr },
+        PsycheTerminalInput: inputModule,
+        document: { elementFromPoint(left: number, top: number) {
+          hits.push([left, top]);
+          return { closest: () => ({ dataset: { threadId: left < 400 ? 'left' : 'right' } }) };
+        } },
+        findThread: (id: string) => id,
+        acceptsImageDrop: () => true,
+      },
+    );
+    expect(resolve({ x: 620, y: 180 }, scale)).toBe(x < 400 ? 'left' : 'right');
+    expect(hits).toEqual([[x, y]]);
+  });
+
   it('resolves physical coordinates to the nearest accepted terminal pane', () => {
     const thread = { id: 'thread-a', status: 'running', ptyStarted: true };
     const coordinateCalls: Array<[unknown, number]> = [];
@@ -241,6 +263,8 @@ describe('native terminal image drop targeting', () => {
       target: () => typeof thread | null;
     };
 
+    controls.set(Object.assign({}, thread, { attachments: { canReview: () => false } }));
+    expect(controls.target()).toBeNull();
     controls.set(thread);
     controls.set(thread);
     expect(controls.target()).toBe(thread);
@@ -253,170 +277,21 @@ describe('native terminal image drop targeting', () => {
   });
 });
 
-describe('native terminal image insertion', () => {
-  const thread = {
-    id: 'thread-a',
-    kind: 'shell',
-    status: 'running',
-    ptyStarted: true,
-  };
-
-  it('focuses, revalidates, and writes only the quoted insertion text', async () => {
-    const calls: string[] = [];
-    const currentThread = { ...thread };
-    const insertDroppedImages = compileFunction<
-      (target: typeof thread, paths: string[]) => Promise<boolean>
-    >(functionSource('insertDroppedImages'), {
-      PsycheTerminalInput: {
-        buildImageDropInsertion(paths: string[]) {
-          calls.push(`build:${paths.join('|')}`);
-          return {
-            accepted: ['/images/one.png', '/images/two.jpg'],
-            skipped: [],
-            text: "'/images/one.png' '/images/two.jpg'",
-          };
-        },
-      },
-      focusThread: async (id: string) => {
-        calls.push(`focus:${id}`);
-        return true;
-      },
-      findThread: (id: string) => {
-        calls.push(`find:${id}`);
-        return currentThread;
-      },
-      acceptsImageDrop: (value: unknown) => value === currentThread,
-      sendToThread: async (value: unknown, text: string) => {
-        calls.push(`send:${value === currentThread}:${JSON.stringify(text)}`);
-        return true;
-      },
-      setStatus: () => undefined,
-      toast: () => undefined,
-    });
-
-    await expect(insertDroppedImages(thread, ['/images/one.png', '/images/two.jpg']))
-      .resolves.toBe(true);
-    expect(calls).toEqual([
-      'build:/images/one.png|/images/two.jpg',
-      'focus:thread-a',
-      'find:thread-a',
-      `send:true:${JSON.stringify("'/images/one.png' '/images/two.jpg'")}`,
-    ]);
+describe('native terminal file selection', () => {
+  it('stages the ordered batch on the original pane without a focus or write effect', async () => {
+    const calls: string[][] = [];
+    const drop = compileFunction<(thread: object, paths: string[]) => Promise<boolean>>(
+      functionSource('insertDroppedImages'), {},
+    );
+    const attachments = { drop: (paths: string[]) => { calls.push(paths); return true; } };
+    const paths = ['one.png', 'two.txt'];
+    await expect(drop({ attachments }, paths)).resolves.toBe(true);
+    await expect(drop({}, paths)).resolves.toBe(false);
+    expect(calls).toEqual([paths]);
   });
 
-  it('reports skipped paths with singular and plural grammar after writing', async () => {
-    const messages: string[] = [];
-    const insertionResults = [
-      { accepted: ['/a.png'], skipped: ['/a.txt'], text: "'/a.png'" },
-      {
-        accepted: ['/a.png', '/b.jpg'],
-        skipped: ['/a.txt', '/b.mov'],
-        text: "'/a.png' '/b.jpg'",
-      },
-    ];
-    const insertDroppedImages = compileFunction<
-      (target: typeof thread, paths: string[]) => Promise<boolean>
-    >(functionSource('insertDroppedImages'), {
-      PsycheTerminalInput: { buildImageDropInsertion: () => insertionResults.shift() },
-      focusThread: async () => true,
-      findThread: () => thread,
-      acceptsImageDrop: () => true,
-      sendToThread: async () => true,
-      setStatus: () => undefined,
-      toast: (message: string) => messages.push(message),
-    });
-
-    await insertDroppedImages(thread, []);
-    await insertDroppedImages(thread, []);
-    expect(messages).toEqual([
-      'Inserted 1 image; skipped 1 unsupported file',
-      'Inserted 2 images; skipped 2 unsupported files',
-    ]);
-  });
-
-  it('warns and sends nothing when the drop has no supported images', async () => {
-    const messages: string[] = [];
-    let focusCalls = 0;
-    let sendCalls = 0;
-    const insertDroppedImages = compileFunction<
-      (target: typeof thread, paths: string[]) => Promise<boolean>
-    >(functionSource('insertDroppedImages'), {
-      PsycheTerminalInput: {
-        buildImageDropInsertion: () => ({ accepted: [], skipped: ['/a.txt'], text: '' }),
-      },
-      focusThread: async () => { focusCalls += 1; return true; },
-      findThread: () => thread,
-      acceptsImageDrop: () => true,
-      sendToThread: async () => { sendCalls += 1; return true; },
-      setStatus: () => undefined,
-      toast: (message: string) => messages.push(message),
-    });
-
-    await expect(insertDroppedImages(thread, ['/a.txt'])).resolves.toBe(false);
-    expect(messages).toEqual(['No supported images in this drop']);
-    expect(focusCalls).toBe(0);
-    expect(sendCalls).toBe(0);
-  });
-
-  it.each([
-    {
-      name: 'focus failure',
-      focusResult: false,
-      found: thread,
-      accepted: true,
-      sendResult: true,
-      expectedLevel: 'warn',
-      expectedText: /focus/i,
-    },
-    {
-      name: 'stale target',
-      focusResult: true,
-      found: null,
-      accepted: false,
-      sendResult: true,
-      expectedLevel: 'warn',
-      expectedText: /stale|no longer|unavailable/i,
-    },
-    {
-      name: 'write failure',
-      focusResult: true,
-      found: thread,
-      accepted: true,
-      sendResult: false,
-      expectedLevel: 'error',
-      expectedText: /write/i,
-    },
-  ])('reports $name and returns false', async ({
-    focusResult,
-    found,
-    accepted,
-    sendResult,
-    expectedLevel,
-    expectedText,
-  }) => {
-    const statuses: Array<[string, string]> = [];
-    const insertDroppedImages = compileFunction<
-      (target: typeof thread, paths: string[]) => Promise<boolean>
-    >(functionSource('insertDroppedImages'), {
-      PsycheTerminalInput: {
-        buildImageDropInsertion: () => ({
-          accepted: ['/a.png'],
-          skipped: [],
-          text: "'/a.png'",
-        }),
-      },
-      focusThread: async () => focusResult,
-      findThread: () => found,
-      acceptsImageDrop: () => accepted,
-      sendToThread: async () => sendResult,
-      setStatus: (text: string, level: string) => statuses.push([text, level]),
-      toast: () => undefined,
-    });
-
-    await expect(insertDroppedImages(thread, ['/a.png'])).resolves.toBe(false);
-    expect(statuses).toHaveLength(1);
-    expect(statuses[0][0]).toMatch(expectedText);
-    expect(statuses[0][1]).toBe(expectedLevel);
+  it('does not coerce missing physical coordinates to the first pane', () => {
+    expect(inputModule.physicalToCssPosition({ x: null, y: 10 }, 2)).toBeNull();
   });
 });
 
@@ -427,6 +302,7 @@ describe('native terminal image drop events', () => {
     const handleTerminalImageDropEvent = compileFunction<
       (event: { payload: Record<string, unknown> }) => Promise<boolean>
     >(functionSource('handleTerminalImageDropEvent'), {
+      guardFileDrag: () => true,
       imageDropScaleFactor: 2,
       resolveImageDropTarget: (_position: unknown, scale: number) => {
         actions.push(`resolve:${scale}`);
@@ -460,6 +336,7 @@ describe('native terminal image drop events', () => {
     const handleTerminalImageDropEvent = compileFunction<
       (event: { payload: Record<string, unknown> }) => Promise<boolean>
     >(functionSource('handleTerminalImageDropEvent'), {
+      guardFileDrag: () => true,
       imageDropScaleFactor: 2,
       resolveImageDropTarget: () => thread,
       setImageDropTarget: () => actions.push('set'),
@@ -481,11 +358,27 @@ describe('native terminal image drop events', () => {
     ]);
   });
 
+  it('explains a native drop without file paths and leaves the existing review alone', async () => {
+    const actions: string[] = [];
+    const handle = compileFunction<(event: unknown) => Promise<boolean>>(
+      functionSource('handleTerminalImageDropEvent'), {
+        guardFileDrag: () => true, imageDropScaleFactor: 1,
+        resolveImageDropTarget: () => ({}), setImageDropTarget: () => {},
+        clearImageDropTarget: () => actions.push('clear'),
+        insertDroppedImages: async () => { actions.push('insert'); return true; },
+        toast: (message: string) => actions.push(message),
+      },
+    );
+    expect(await handle({ payload: { type: 'drop', paths: [] } })).toBe(false);
+    expect(actions).toEqual(['clear', 'No file paths received. Use Attach to choose files.']);
+  });
+
   it('warns and does not insert when a drop has no valid target', async () => {
     const actions: string[] = [];
     const handleTerminalImageDropEvent = compileFunction<
       (event: { payload: Record<string, unknown> }) => Promise<boolean>
     >(functionSource('handleTerminalImageDropEvent'), {
+      guardFileDrag: () => true,
       imageDropScaleFactor: 1,
       resolveImageDropTarget: () => null,
       setImageDropTarget: () => actions.push('set'),
@@ -500,12 +393,39 @@ describe('native terminal image drop events', () => {
     expect(actions).toEqual([
       'set',
       'clear',
-      'toast:Drop images onto a running terminal pane',
+      'toast:Drop files onto a running terminal pane',
     ]);
   });
 });
 
 describe('native terminal image drop wiring', () => {
+  it('listens once on the current webview when Finder targets the view instead of the window', async () => {
+    const calls: string[] = [];
+    const drop = () => {};
+    const install = compileFunction<() => Promise<boolean>>(functionSource('installTerminalImageDrop'), {
+      currentWindow: {
+        scaleFactor: async () => 2,
+        onDragDropEvent: async () => calls.push('window'),
+      },
+      window: {
+        __TAURI__: { webview: { getCurrentWebview: () => ({
+          onDragDropEvent: async (handler: unknown) => {
+            expect(handler).toBe(drop);
+            calls.push('webview');
+          },
+        }) } },
+        addEventListener: () => {},
+      },
+      imageDropScaleFactor: 1,
+      handleTerminalImageDropEvent: drop,
+      cancelTerminalDrag: () => {},
+      clearImageDropTarget: () => {},
+      setStatus: () => {},
+    });
+    await expect(install()).resolves.toBe(true);
+    expect(calls).toEqual(['webview']);
+  });
+
   it('awaits scale and listener registration, tracks scale changes, and clears on blur', async () => {
     const actions: string[] = [];
     const listeners: {
@@ -521,6 +441,8 @@ describe('native terminal image drop wiring', () => {
       'handleTerminalImageDropEvent',
       `"use strict";
        var imageDropScaleFactor = 1;
+       var cancelTerminalDrag = () => { setStatus('cancel', 'drag'); clearImageDropTarget(); };
+       var scheduleTerminalPaneFits = () => setStatus('refit', 'scale');
        var installTerminalImageDrop = ${functionSource('installTerminalImageDrop')};
        return {
          install: installTerminalImageDrop,
@@ -559,7 +481,7 @@ describe('native terminal image drop wiring', () => {
 
     listeners.scale?.({ payload: { scaleFactor: 3 } });
     expect(controls.scale()).toBe(3);
-    expect(actions.at(-1)).toBe('clear');
+    expect(actions.slice(-3)).toEqual(['status:scale:refit', 'status:drag:cancel', 'clear']);
 
     listeners.scale?.({ payload: { scaleFactor: Number.NaN } });
     expect(controls.scale()).toBe(3);
@@ -654,7 +576,7 @@ describe('native terminal image drop wiring', () => {
     expect(targetRule).toContain('border-color: rgba(var(--rgb-accent), 0.72);');
     expect(targetRule).toContain('box-shadow:');
     expect(overlayRule).toBeTruthy();
-    expect(overlayRule).toContain('content: "Drop images to insert paths";');
+    expect(overlayRule).toContain('content: "Drop files to review";');
     expect(overlayRule).toContain('left: 50%;');
     expect(overlayRule).toContain('top: 50%;');
     expect(overlayRule).toContain('transform: translate(-50%, -50%);');
@@ -683,4 +605,78 @@ describe('terminal input bundle wiring', () => {
     expect(indexHtml).toContain(inputScript);
     expect(indexHtml.indexOf(inputScript)).toBeLessThan(indexHtml.indexOf(mainScript));
   });
+});
+
+describe('attachment dispatch in the PTY input queue', () => {
+  it.each(['unchanged', 'generation', 'scope', 'closed', 'file'] as const)(
+    'checks %s at the last asynchronous boundary', async (change) => {
+      const calls: unknown[] = [];
+      const queue = { pendingInputBytes: 0, pendingInputWrites: 0, inputTail: Promise.resolve(), closed: false };
+      const thread = { id: 'pane', ptyGeneration: 8, ptyIoQueue: queue };
+      let current = true;
+      const send = compileFunction<(target: object, text: string, guard: object) => Promise<boolean>>(
+        functionSource('sendToThread'), {
+          MAX_PENDING_PTY_INPUT_BYTES: 1024, MAX_PENDING_PTY_INPUT_WRITES: 8,
+          invoke: async (_command: string, args: object) => { calls.push(args); },
+        },
+      );
+      const delivered = await send(thread, 'abc', {
+        current: () => current,
+        validate: async () => {
+          await Promise.resolve();
+          if (change === 'generation') thread.ptyGeneration++;
+          if (change === 'scope') current = false;
+          if (change === 'closed') queue.closed = true;
+          return change !== 'file';
+        },
+      });
+      expect(delivered).toBe(change === 'unchanged');
+      expect(calls).toEqual(change === 'unchanged'
+        ? [{ threadId: 'pane', thread_id: 'pane', bytes: [97, 98, 99], generation: 8 }] : []);
+      expect(queue.pendingInputBytes).toBe(0);
+      expect(queue.pendingInputWrites).toBe(0);
+    },
+  );
+});
+
+describe('explicit Codex image path paste', () => {
+  it('uses xterm paste framing only with bracketed paste enabled and no composition', () => {
+    const encode = compileFunction<(thread: object, text: string) => string | null>(
+      functionSource('encodeImagePathPaste'), {},
+    );
+    const thread = { attachmentPaste: null as string[] | null, term: {
+      modes: { bracketedPasteMode: false }, textarea: { value: '' },
+      paste: (text: string) => thread.attachmentPaste?.push('\x1b[200~' + text + '\x1b[201~'),
+    } };
+    expect(encode(thread, "'/p/a.png'")).toBeNull();
+    thread.term.modes.bracketedPasteMode = true;
+    thread.term.textarea.value = 'draft';
+    expect(encode(thread, "'/p/a.png'")).toBeNull();
+    thread.term.textarea.value = '';
+    expect(encode(thread, "'/p/a.png'")).toBe("\x1b[200~'/p/a.png'\x1b[201~");
+    expect(thread.attachmentPaste).toBeNull();
+    expect(encode(thread, 'a\nb')).toBeNull();
+  });
+});
+
+it('captures a synchronous xterm paste without a second ordinary input write', () => {
+  const consume = compileFunction<(target: object, data: string) => boolean>(
+    functionSource('consumeTerminalDataSuppression'), { isTerminalFocusReport: () => false },
+  );
+  const thread = { attachmentPaste: [] as string[] };
+  expect(consume(thread, 'reference')).toBe(true);
+  expect(thread.attachmentPaste).toEqual(['reference']);
+  expect(consume({}, 'ordinary')).toBe(false);
+});
+
+it('invalidates Finder gestures on a round trip through another project or worktree', () => {
+  const state = { activeProjectId: 'p' };
+  let changes = 0;
+  const deps = { state, cancelTerminalDrag: () => changes++, syncFilesPanelScope() {} };
+  const project = compileFunction<(id: string, options: object) => void>(functionSource('assignActiveProjectId'), deps);
+  const worktree = compileFunction<(project: object, path: string) => void>(functionSource('assignSelectedWorktreePath'), deps);
+  for (const id of ['q', 'p']) project(id, { resetAgentControl: false });
+  const active = { id: 'p', selectedWorktreePath: '/p' };
+  for (const path of ['/q', '/p']) worktree(active, path);
+  expect(changes).toBe(4);
 });
