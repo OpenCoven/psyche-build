@@ -360,6 +360,30 @@ describe('pull request CI workflow contract', () => {
   });
 });
 
+describe('iOS test time limits (#510)', () => {
+  const workflow = readFileSync(workflowPath, 'utf8');
+
+  // The slowest passing test between 2026-11-16 and 2027-01-02 took 93 seconds
+  // in iOS Core and 280 seconds in iOS app, runner stalls included.
+  it.each([
+    ['ios-core', 300],
+    ['ios-app', 600],
+  ])('fails a stuck %s test after %i seconds', (job, allowance) => {
+    const source = workflowJobSource(workflow, job);
+    const testCommands = (source.match(/xcodebuild test \\\n(?:.*\\\n)*.*/g) ?? [])
+      .map((command) => `${command.replace(/\s+\\?\s*/g, ' ')} `);
+
+    expect(testCommands).toHaveLength(1);
+    // Any other form of test command would run without the limit.
+    expect(source.match(/xcodebuild\b.*\btest/g)).toHaveLength(1);
+    expect(testCommands[0]).toContain('-test-timeouts-enabled YES');
+    expect(testCommands[0]).toContain(`-default-test-execution-time-allowance ${allowance} `);
+    expect(testCommands[0]).toContain(`-maximum-test-execution-time-allowance ${allowance} `);
+    // A retry would hide the stuck test that the limit is there to show.
+    expect(testCommands[0]).not.toContain('-retry-tests-on-failure');
+  });
+});
+
 describe('security and supply-chain baseline contract', () => {
   it('relies on GitHub CodeQL default setup without a duplicate disabled workflow file', () => {
     // Under #478 the owner designated GitHub CodeQL default setup as the

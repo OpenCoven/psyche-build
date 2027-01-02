@@ -410,6 +410,9 @@ jobs:
         if: needs.changes.outputs.ios == 'true'
         run: pnpm ios:project:check
 
+      # #510: without a limit, one stuck test holds the job until it is cancelled.
+      # With one, Xcode names and fails that test, then runs the rest. Passing
+      # tests have taken 93 seconds here when the runner stalled.
       - name: Test iOS Core
         if: needs.changes.outputs.ios == 'true'
         shell: bash
@@ -419,7 +422,10 @@ jobs:
             -project native/ios/Psyche.xcodeproj \
             -scheme PsycheCore \
             -destination 'platform=iOS Simulator,OS=26.2,name=iPhone 16 Pro' \
-            -derivedDataPath "$RUNNER_TEMP/psyche-core-derived-data"
+            -derivedDataPath "$RUNNER_TEMP/psyche-core-derived-data" \
+            -test-timeouts-enabled YES \
+            -default-test-execution-time-allowance 300 \
+            -maximum-test-execution-time-allowance 300
 
   ios-app:
     name: iOS app
@@ -506,6 +512,8 @@ jobs:
             -destination 'platform=iOS Simulator,OS=26.2,name=iPhone 16 Pro' \
             -derivedDataPath "$RUNNER_TEMP/psyche-app-build-derived-data"
 
+      # The same limit as iOS Core, but longer: passing UI tests have taken 280
+      # seconds here.
       - name: Run iOS app and UI tests
         if: needs.changes.outputs.ios == 'true'
         shell: bash
@@ -516,6 +524,9 @@ jobs:
             -scheme PsycheApp \
             -destination 'platform=iOS Simulator,OS=26.2,name=iPhone 16 Pro' \
             -derivedDataPath "$RUNNER_TEMP/psyche-app-test-derived-data" \
+            -test-timeouts-enabled YES \
+            -default-test-execution-time-allowance 600 \
+            -maximum-test-execution-time-allowance 600 \
             -resultBundlePath "$RUNNER_TEMP/psyche-app-tests.xcresult"
 
       # #510: a failed UI test leaves only its step log, which cannot show what
