@@ -517,6 +517,13 @@ describe('suggestions in a shell pane', () => {
     expect(pane.ghost()).toBe('tags');
   });
 
+  it('looks at the session again when Ctrl+Z puts an agent aside', async () => {
+    const pane = page();
+    pane.scheduleSessionActivity.mockClear();
+    await pane.type('\x1a');
+    expect(pane.scheduleSessionActivity).toHaveBeenCalledWith(true);
+  });
+
   it('records nothing half typed, when part of a line is not yet on screen', async () => {
     const pane = page();
     await pane.type('git push --ta');
@@ -577,7 +584,7 @@ describe('suggestions in a shell pane', () => {
     expect(mainJs).toContain('shellSuggestions: saved.shellSuggestions !== false,');
     expect(mainJs).toContain('["Take the shell suggestion", "→ · ⌥→ a word"],');
     expect(indexHtml).toMatch(/<input id="shell-suggestions" type="checkbox" checked \/>\s*<span>Suggest as you type<\/span>/);
-    expect(mainJs).toMatch(/controls: \[projectsLocationChooseEl, projectsLocationClearEl, shellSuggestionsEl,/);
+    expect(mainJs).toMatch(/controls: \[projectsLocationChooseEl, projectsLocationClearEl, sessionTitlesEl, shellSuggestionsEl,/);
     // Looked up before the dialog collects its controls, or Tab never reaches it.
     expect(mainJs.indexOf('var shellSuggestionsEl = document.getElementById("shell-suggestions");'))
       .toBeLessThan(mainJs.indexOf('var helpModalController = window.PsycheSupport.createHelpModalController({'));

@@ -17,7 +17,7 @@ Read it before adding a message type to any of these protocols.
 | Code | `src/services/bridge/` | `src/daemon/` | `src/control/server.ts` |
 | Transport | TLS WebSocket on `0.0.0.0`, ephemeral port | Plaintext WebSocket on `127.0.0.1:47123` by default | Unix socket or Windows named pipe |
 | Discovery | Bonjour `_psyche._tcp` | none | canonical project-root endpoint |
-| Auth | device token from bounded pairing, or invite profile only where wired | 256-bit token in `~/.config/psyche/token` | project-scoped control credentials and authenticated task bindings |
+| Auth | device token from bounded pairing, which a build with rule 13 keeps on the host as a verifier only once it has migrated the device file, or invite profile only where wired | 256-bit token in `~/.config/psyche/token`, replaced with `psyche daemon --rotate-token` | project-scoped control credentials and authenticated task bindings |
 | Clients | companion apps | legacy local tooling | `psyche mcp` and control clients |
 | Availability boundary | published workspace and negotiated protocol | each daemon instance enforces its project root | production operator commands and provider registration refuse pending trusted native brokers |
 
@@ -124,16 +124,15 @@ codes, with close reason `exhausted`; the client sees `pairRejected` with reason
 comparison uses `timingSafeEqual` behind a length guard. The legacy loopback
 daemon token also uses a guarded timing-safe comparison.
 
-The LAN `TokenStore` finds a device by comparing SHA-256 digests of the
-presented token and of each stored one with `timingSafeEqual`, in `validate`,
-`touch` and `revoke`. Hashing gives both sides one length, so the length of
+The LAN `TokenStore` finds a device by hashing the presented token to its
+verifier (rule 13) and comparing that with each stored verifier with
+`timingSafeEqual`, in `validate`. `touch` and `revoke` are given a verifier
+and compare it the same way. Both sides are always 32 bytes, so the length of
 what a peer presents changes only the time to hash its own input, never the
 comparison, and every record is compared with no early exit. This says less than "constant-time lookup", which is not claimed:
 
 - the time taken grows with the number of paired devices, and includes reading
   and parsing `devices.json` on each call;
-- the tokens are still stored as they are issued. Storing only a verifier is a
-  change to the stored format and has not been made (#506);
 - after the lookup, the daemon's own handling of a match and of a miss takes
   different paths and different time. That difference is whether a 256-bit
   token is valid, which the answer states anyway.
@@ -389,7 +388,7 @@ What this rule does not cover:
 
 The LAN bridge keeps three files in `~/.psyche/bridge`: `cert.pem` and
 `key.pem`, the self-signed certificate every paired device pins, and
-`devices.json`, the tokens it accepts. Two reads used to fail open:
+`devices.json`, the devices it accepts. Two reads used to fail open:
 
 - `loadOrCreateTLS` created a new certificate after *any* read error, not only
   a missing file. One spell of denied access changed the fingerprint, and every
@@ -410,7 +409,7 @@ or rewritten:
 | Either cannot be read | `Could not read bridge TLS material`, with the errno name; the bridge does not start |
 | Either is not a regular file | `Could not read bridge TLS material (not a regular file)`; the bridge does not start |
 | No `devices.json` | No devices are paired |
-| `devices.json` is not version 1 with a list of complete device records | `Invalid bridge device store` |
+| `devices.json` is not version 1 or 2 with a list of complete device records (rule 13 says what a complete record is) | `Invalid bridge device store` |
 | `devices.json` cannot be read | `Could not read bridge device store`, with the errno name |
 | `devices.json` is not a regular file | `Could not read bridge device store (not a regular file)` |
 | A write of `devices.json` fails | `Could not write bridge device store`, with the errno name; the previous file is kept |
@@ -422,7 +421,9 @@ write. A link is now refused, including one that points at a valid file: an
 install that kept any of the three as a link must replace it with the file.
 
 The daemon reads the device list before it creates or opens anything, so a bad
-list stops the bridge at start instead of surfacing at the first pairing. If
+list stops the bridge at start instead of surfacing at the first pairing. Once
+the list and the certificate have been read, and before it listens, it
+rewrites a list that still holds tokens (rule 13). If
 the list goes bad while the bridge is running, each `hello`, pairing and
 revocation fails and the file is left as it is; when the file is restored the
 running bridge accepts its devices again. `:pair` opens no pairing window
@@ -445,12 +446,14 @@ are not sent to a client: a peer gets the fixed errors of rule 8.
 cockpit starts: after repairing a file that stopped it, restart the cockpit.
 
 - *Device list:* restore `~/.psyche/bridge/devices.json` from a backup, or move
-  it aside. With no file, no device is paired and each must pair again.
+  it aside. With no file, no device is paired and each must pair again. A
+  backup made by a build from before rule 13 holds tokens; they are back on
+  disk from the restore until the bridge next starts and migrates the file.
 - *Certificate:* restore the missing or damaged file. If that is not possible,
   delete both `cert.pem` and `key.pem`. The next start creates a new identity,
   and every paired device must be removed and paired again, because the
   fingerprint it pinned no longer matches. The old entries in the device list
-  stay valid tokens until they are revoked with `:devices`: deleting the
+  stay valid devices until they are revoked with `:devices`: deleting the
   certificate does not clear them.
 
 Other properties of these files:
@@ -534,12 +537,13 @@ above was reachable from a real device. This rule hardens the gateway for when
 spawning is wired; its tests use a test executor.
 
 Keys are now remembered per device. `BridgeDaemon` gives the gateway a
-`deviceScope` with every control request: a SHA-256 digest of the device's
-token under a fixed prefix. It is the same on every connection the device
-makes, which a retry after a reconnect needs; the client cannot choose it, as
-it can its `clientId`; and the gateway never holds the token. Each device has
-its own 128 keys. The gateway remembers keys for 64 devices, up to 8,192 keys in
-all, and drops those of the device that least recently sent a spawn request (a
+`deviceScope` with every control request: a SHA-256 digest, under a fixed
+prefix, of the verifier the device file holds for the device (rule 13). It is
+the same on every connection the device makes, which a retry after a
+reconnect needs; the client cannot choose it, as it can its `clientId`; and
+the gateway holds neither the token nor the verifier. Each device has its own
+128 keys. The gateway remembers keys for 64 devices, up to 8,192 keys in all,
+and drops those of the device that least recently sent a spawn request (a
 replay or a refused conflict counts as a request). Revoking a device through the cockpit
 drops its keys. A spawn request with no device scope is refused: there is no
 shared fallback. A key and its launch are remembered as SHA-256 digests, so they
@@ -554,8 +558,9 @@ What this rule does not cover:
 
 - Keys are held in memory. After the cockpit restarts, a retry of a spawn that
   succeeded before the restart opens a second pane.
-- A device is its token. A device that pairs again is a new device to this
-  rule, and two installations that hold a copy of one token are one device.
+- A device is its token, which the host knows by its verifier. A device that
+  pairs again is a new device to this rule, and two installations that hold a
+  copy of one token are one device.
 - Within one device, a 129th key pushes out the oldest even if that spawn is
   still running.
 - With more than 64 paired devices spawning, the one that least recently sent
@@ -604,11 +609,13 @@ that is not there is the only thing read as "no token yet":
 | Cannot be read | `Could not read the daemon token`, with the errno name; the daemon does not start |
 | Empty, blank or shorter than 32 characters | `Invalid daemon token`; the daemon does not start and the file is left as it is |
 | A symbolic link that points at nothing | `Could not read the daemon token: the token file is a symbolic link that points at nothing`; nothing is written through the link |
+| Not a regular file: a FIFO, a socket, or a link to a device | `Could not read the daemon token: the token file is not a regular file`; the daemon does not start, nothing is read, and it is left as it is. A directory gives the errno message above |
+| Larger than 4,096 bytes | `Invalid daemon token: the token file is larger than a daemon token can be`; the daemon does not start, at most 4,097 bytes are read, and the file is left as it is |
 | Cannot be created | `Could not create the daemon token`, with the errno name |
 
-To recover from an invalid token file, restore it or delete it. Deleting it
-creates a new token at the next start, and every client must read the file
-again. Two daemons that start together with no token end up with the same one.
+To recover from an invalid token file, restore it, delete it, or run
+`psyche daemon --rotate-token` (rule 12). Deleting it creates a new token at
+the next start, and every client must read the file again. Two daemons that start together with no token end up with the same one.
 
 The token is the first thing the daemon reads, and the control socket's
 directory is checked when its server starts. `psyche mcp` starts the daemon
@@ -642,8 +649,8 @@ What this rule does not cover:
 - **Code running as the same user.** It can read the token and the control
   credentials, leave out `Origin`, and connect to the socket. None of this
   rule is a defence against it.
-- The loopback token is still never rotated or revoked, and open connections
-  are not re-validated. That needs an approved design and is tracked in #506.
+- Replacing the loopback token, and what happens to connections opened with
+  the old one, is rule 12.
 - The token file's own mode is not repaired if it was loosened after it was
   created, and the token is read through a symbolic link if one is there.
 - A web page can still tell that something is listening on the port. A plain
@@ -670,6 +677,275 @@ What this rule does not cover:
 - A crash while the token is being created can leave a `*.tmp` file beside it.
 - Creating the token needs a file system with hard links. On one without them
   the daemon reports `Could not create the daemon token` and does not start.
+
+### 12. A replaced token stops working, for open connections too
+
+The loopback daemon read its token once, when it started, and checked a
+connection once, when it authenticated. A token that had leaked stayed valid
+for as long as the file existed, and a connection opened with it stayed valid
+for as long as the daemon ran. The only way to replace the token was to delete
+the file and restart every daemon. The owner approved the design for this rule
+on #506.
+
+**`psyche daemon --rotate-token` replaces the token.** It writes a new 256-bit
+token under a temporary name, flushes it and renames it over
+`~/.config/psyche/token`. From the rename, a daemon of this build authenticates
+nobody with the old token: there is no period in which both work for a new
+connection. This holds on a local file system; a network file system that
+caches file attributes can serve the old file's details, and with them the old
+token, until its cache expires. The file's format does not change, so an older build reads a
+rotated token like any other. `rotateToken` is in `src/daemon/token.ts`.
+
+**The command prints the new token `ROTATE_SETTLE_MS` (6 s) later, not at
+once.** It may be run in a pane that a holder of the old token is watching,
+and what a terminal shows is sent to that pane's watchers. Six seconds is one
+sweep (below) and a margin, by which time a running daemon has closed them.
+While it waits the command says so on its error output, with no token in what
+it says. No flag shortens the wait.
+
+| State of the token file | `--rotate-token` |
+|---|---|
+| Valid | Replaced |
+| Absent | Created, with its directory |
+| Empty, blank, shorter than 32 characters or larger than 4096 bytes | Replaced. Starting the daemon leaves such a file alone until the user acts, and running this command is the user acting |
+| Cannot be read | `Could not rotate the daemon token`, with the errno name; the file is left as it is |
+| Cannot be replaced (the write or the rename fails) | The same message; the old token stays valid, and the temporary file is removed before the command returns |
+| A symbolic link, whatever it points at | `Could not rotate the daemon token: the token file is a symbolic link`; nothing is written through the link and the link is not replaced |
+| A directory, or anything else that is not a file | `Could not rotate the daemon token: what is under the token file's name is not a file`; left as it is |
+
+When a rotation fails, nothing is printed.
+
+**A running daemon holds no copy of the token.** `DaemonTokenFile` reads the
+file whenever its identity (device, inode, size and change times) is not the
+one last seen, and whenever it was last read within two seconds of its last
+change, because some file systems keep times only to the second. Otherwise it
+answers from a digest it kept. A connection is
+authenticated against what the file holds at that moment, in `hello` or in a
+`Bearer` header, and remembers the digest of the token it used.
+`serveLoopbackConnections` (`src/daemon/index.ts`) then compares that digest
+with the file's:
+
+- before every frame the connection sends is handled; and
+- every `TOKEN_SWEEP_MS` (5 s), for every open connection, because pane output
+  is pushed without a request.
+
+A connection whose token is no longer the file's is sent `error` with code
+`token_rotated` and closed with code 4401. From that moment it is sent
+nothing: no pane output, and no reply to a request still being handled. What
+it sends is not handled, a request of its that is still running submits no
+further control command, and an attach that was still being looked up starts
+no stream.
+
+**While it serves, the daemon never creates a token.** If the file is missing,
+unreadable, not a file, larger than 4096 bytes or shorter than a token, no
+connection authenticates, and open ones are closed as above. A token is
+created only when `psyche daemon` is run and there is none, to serve or with
+`--print-token`, or by the rotate command.
+So deleting the file closes every connection within 5 s and keeps clients out
+until the file is restored, a daemon is started, or the token is rotated. When
+the file is usable again the running daemon accepts it without a restart.
+
+Revoking is rotating. There is one shared credential and no per-client
+identity, so there is nothing narrower to revoke.
+
+What this rule costs, and what it does not do:
+
+- **A daemon started by an older build still holds the old token.** It read
+  the token once, when it started, and it accepts the old token and refuses
+  the new one until it is restarted. That includes the detached daemon
+  `psyche mcp` starts. Restart every daemon that predates this rule when the
+  token is rotated; until then the old token is not dead, and a watcher of one
+  of that daemon's panes can still be shown the new token.
+- After a rotation every client of the loopback WebSocket, in every project of
+  this user, is disconnected within 5 s and must read the file again and
+  reconnect. Nothing reconnects for it.
+- Until a connection is closed for this, it is sent what it would have been
+  sent: up to 5 s of pane output, workspace changes, and the reply to a
+  request that finishes in that time. A request it sends in that time is
+  refused at once.
+- A control command that was already submitted when the token was replaced
+  still takes effect. No further one is submitted for that request.
+- A peer that does not answer the close keeps its TCP connection for up to
+  30 s more, which is the WebSocket library's close timeout. Nothing is sent
+  to it or handled from it in that time.
+- The check is against the file as it is when the check runs. A `hello` that
+  is checked just before a rotation lands is accepted, and that connection is
+  closed at its next frame or the next sweep.
+- The wait before the token is printed assumes a daemon that is running and
+  responsive. One that is stalled for longer than the wait has not swept yet.
+- Two rotations at once leave one whole token, the later one. The other
+  command prints a token that no longer works; `--print-token` shows the
+  current one.
+- Rotation is not scheduled and does not happen on its own. A person runs the
+  command.
+- The token is not per project and not per client. That would change where
+  and how the credential is stored.
+- It is no defence against code running as the same user, which reads the new
+  file as easily as the old one. And it does not undo what the old token's
+  holder already did: a client could type into panes, which is a shell as the
+  user, and leave something running there. Treat a leaked loopback token as a
+  compromised account, not only a credential to replace.
+- The canonical control socket's credentials and the LAN bridge's device
+  tokens are not touched by this command.
+- A symbolic link swapped in between the command's check and its rename is
+  replaced by the new file. Nothing is written through it.
+- The directory is flushed after the rename where the platform allows it. If
+  that flush fails, a power loss in the next moments can bring the old token
+  back.
+- A command that is killed while it rotates can leave a `*.tmp` file beside
+  the token, as creating one can.
+- A daemon that cannot use the file says so once on its error output, and
+  again each time the file goes from usable to unusable. A client that tries
+  to authenticate is told only `unauthorized`. An open connection is told
+  `token_rotated`, in the same words, also when the file was deleted or made
+  unreadable and not replaced.
+- The daemon checks the file synchronously, so that frames from one connection
+  stay in order: at least one `stat` per frame and per sweep, and an open and
+  a read when the file has changed or has only just changed. If the home
+  directory is on a file system that stalls, the daemon stalls with it,
+  control socket included.
+- The two-second rule covers a file system that keeps times to the second.
+  One that keeps them more coarsely, or a clock set back between two writes,
+  can still hide a rewrite of the same size made in place. `--rotate-token`
+  replaces the file, which changes its inode, so it does not depend on this.
+- A failed `psyche daemon --rotate-token` or `--print-token` ends with the
+  message and Node's stack trace on the error output of the terminal it was
+  run in. The message names no path; the trace names where the product is
+  installed.
+
+### 13. The device file holds a verifier, never the token
+
+`devices.json` used to hold each paired device's token as it was issued.
+Anything that read the file once (a backup, a copied home directory, a
+file-disclosure bug, a loosened mode) could connect as every paired device
+until each was revoked. Rule 3's comparison did not change that: it hashed the
+stored tokens on the way to comparing them.
+
+**Once migrated, the file holds a verifier for each device and no token.** The verifier
+is `SHA-256("psyche-bridge-device-verifier\0" || token)` in lower-case
+hexadecimal, with the token taken as UTF-16 code units, little-endian. A plain hash is
+enough: a token is 256 random bits, so there is nothing to guess, and a slow
+or salted function would buy nothing. `deviceVerifier` is in
+`src/services/bridge/TokenStore.ts`. The file is
+`{ "version": 2, "devices": [{ "verifier", "clientId", "clientName", "pairedAt", "lastSeenAt" }] }`.
+
+- **A presented token is hashed, then compared.** `validate` computes the
+  verifier of what the peer presented and compares it with every stored one.
+  A verifier read from the file and presented as a token is hashed like
+  anything else and matches nothing.
+- **The verifier is the device's name on the host.** `listDevices` returns
+  it, `:devices` passes it to `revokeDevice`, and a session remembers it so
+  that revoking can find the session. A token given to `revokeDevice` revokes
+  nothing. The verifier is not shown in the cockpit.
+- **The host keeps a token only while it handles the frame that carries it:**
+  a `hello`, or at pairing from issuing the token until `pairAccepted` is
+  sent. No session, log line or file written by this build keeps it after
+  that. This is about what the bridge holds on to, not about what a memory
+  dump shows; and while a file still holds tokens, because its migration
+  could not be written, every read of it loads them.
+- **Nothing changes on the wire.** A device is still sent a token at pairing
+  and presents it in `hello`. The iOS client and `protocol-fixtures` are as
+  they were.
+
+**A file an earlier build wrote is migrated.** `BridgeDaemon.start` calls
+`TokenStore.migrate` once the device list and the TLS identity have been read
+and before it listens. A bridge that those two stop has migrated nothing:
+
+| What the file holds at start | What happens |
+|---|---|
+| Records with `verifier` only | Nothing is written |
+| One or more records with `token` and no `verifier` | Each is replaced by the same record with the token's verifier. The whole list is written once, by a synced temporary file and a rename, as version 2. No copy of the old file is kept |
+| A record with both, or with neither; a `verifier` that is not 64 lower-case hexadecimal digits; a version other than 1 or 2 | `Invalid bridge device store`; the bridge does not start and nothing is migrated in part |
+| The migration cannot be written | The old file is left as it was and the bridge starts. Every device still authenticates, against a verifier computed each time the file is read. The log says `Could not write bridge device store`, with the errno name, and that the list still holds tokens. The next write of any kind migrates |
+
+While a migration is waiting to be written:
+
+- A device that connects is let in, and is sent no error for the
+  `lastSeenAt` write that fails with it. The failure goes to the host log on
+  the schedule of rule 8. When no migration is waiting, a failed `lastSeenAt`
+  write is answered with the fixed `parse_failed` error as before, and the
+  iOS client ends the connection on that.
+- `:pair` tries the migration again and opens no pairing window if it still
+  cannot be written, with the same message in the status line: the code would
+  be spent and the device not stored.
+- `:devices` shows the message in the status line, for about two seconds,
+  after its list is dismissed or when the list is empty. A revocation reports
+  its own outcome instead.
+
+A record is read by its own shape, not by the file's version, because of the
+second case under "Going back" below. Migration happens at start and inside
+every later write of the list: a pairing, a revocation, and the `lastSeenAt`
+update that every authenticated `hello` makes. A plain read (`:devices`, a
+`hello` that is refused) writes nothing. Whatever else a record held is not
+carried into the new file: a record is its five fields.
+
+**Going back to an earlier build is one-way.** A verifier cannot be turned
+back into a token.
+
+- *A build that has rule 9 and not this rule* (`v0.0.4` to `v0.0.6`) reads version 2 as
+  `Invalid bridge device store`. The bridge does not start, and the file is
+  left as it is. Installing the newer build again restores every device.
+  Moving the file aside starts with no devices, and each must pair again.
+- *A build from before rule 9* (`v0.0.3` and earlier) does not check the
+  version. It finds no token in any record and answers every device
+  `invalid_token`, on which the iOS client deletes its credential: that
+  device must pair again even if the newer build is installed again later.
+  A device that pairs on such a build is appended to the file with its token,
+  and the newer build migrates that one record at its next write or start.
+  Its `:devices` lists the migrated devices and cannot revoke them.
+
+**Quit every cockpit of an earlier build before starting this one.** A
+cockpit that is already running does not see the migration the way a freshly
+started one does:
+
+- *With rule 9 and not this rule,* it reads the file on every `hello`, and
+  from the migration on it refuses the file and lets no device in.
+- *From before rule 9,* it keeps the list in memory and writes all of it back
+  whenever a device connects to it. That puts every token back on disk as
+  issued, marks the file version 1 again, and drops any device paired through
+  the newer build since. The newer build reports nothing: it migrates the
+  file again at its next write, and the dropped device must pair again.
+
+These were observed by running the device store of `v0.0.2`, of `main` before
+rule 9 (as `v0.0.3` ships it) and of the rule 9 build against a migrated file,
+and again with the `v0.0.6` source against a file this build migrated.
+No test here runs an earlier build's code.
+
+What this rule costs, and what it does not do:
+
+- A token that was copied out of the file before the migration still works
+  afterwards, and so does one in a backup of the old file. The migration
+  cannot know. If the file may have been read by anyone else, revoke the
+  devices with `:devices` and pair them again.
+- An earlier build can have left tokens outside `devices.json`, and the
+  migration does not look for them: a `devices.json.tmp` or
+  `.devices.json.*.tmp` beside it after a crash or a failed write, and, from
+  a cockpit that was killed while `:devices` was open, a
+  `/tmp/psyche-choicePopup-*.json`. With no cockpit running, they can be
+  deleted. Temporary files this build writes hold verifiers.
+- The old file is replaced, not overwritten in place. Its blocks stay on the
+  disk until the file system reuses them.
+- While a migration cannot be written, the tokens stay in the file. Nothing
+  on screen says so until `:devices` or `:pair` is used; the log has it from
+  the start.
+- The migration at start reads the list, then writes it. A pairing or a
+  revocation that another cockpit makes between the two is undone, as with
+  any two writes of the list at one moment (rule 9).
+- It is no defence against code running as the same user, which can add a
+  verifier of its own to the file, or read a token from the bridge's memory
+  while a `hello` is being handled.
+- Device tokens are still not rotated and do not expire. A device's token is
+  valid until the device is revoked.
+- It does not protect the token on the device, or in transit beyond what TLS
+  and the pinned fingerprint do.
+- Two records with one token, which only a file written by hand has, have one
+  verifier: the first is the one found, and revoking removes both, as before.
+- Spawn keys remembered for a device (rule 10) are forgotten at the upgrade,
+  because the scope they are filed under changes. They are held in memory and
+  are lost at every restart already.
+- Two cockpits of this build that migrate together write the same list.
+- The loopback daemon's token (rules 11 and 12) and the control socket's
+  credentials are not touched by this rule.
 
 ## Config integrity
 
@@ -746,7 +1022,10 @@ The rules above are pinned by:
 | `__tests__/bridge/bridgeIdentityFailClosed.test.ts` | the same through the daemon over a real TLS WebSocket with the real device store: start, restart, a device list that goes bad while running, and its recovery |
 | `__tests__/bridge/spawnKeyScope.test.ts`, `__tests__/bridge/mobileControlGateway.test.ts` | spawn keys: two paired devices sending one key each get their own pane, over a real TLS WebSocket; replay for one device across connections; concurrent spawns; the per-device and device-count bounds; revocation |
 | `__tests__/controlSocketHardening.test.ts` | control socket over a real Unix socket: a silent or trickling peer is closed at the deadline and an authenticated one is not; the socket and its directory are owner-only; a socket that cannot be restricted is not served; a shared or linked directory is refused and left unchanged |
-| `__tests__/daemon/loopbackPreAuth.test.ts` | loopback WebSocket over a real listener: any `Origin` is answered 403; the token file is created once, and an unreadable, short or uncreatable one is an error that changes nothing |
+| `__tests__/daemon/loopbackPreAuth.test.ts` | loopback WebSocket over a real listener: any `Origin` is answered 403; the token file is created once, and an unreadable, short, oversized, uncreatable or non-regular one (a FIFO, a socket, a link to a device) is an error that changes nothing |
+| `__tests__/daemon/loopbackTokenRotation.test.ts` | replacing the loopback token, with a real listener and a temporary token file: the old token is refused in `hello` and `Bearer`; an open connection is closed at its next request or at the sweep and is sent nothing more; a restart, two daemons on one file, a `hello` racing a rotation; a failed write or rename leaves the old token valid; a deleted or unreadable file closes connections and creates nothing; links and non-files are refused |
+| `__tests__/bridge/deviceVerifierStore.test.ts` | the device file with the real store and, through the daemon, over a real TLS WebSocket: no issued token is in the file; a stored verifier presented as a token is refused; a file an earlier build wrote is migrated at start, in one write, with every device still working; a mixed file; a file of neither form is refused whole; a migration that cannot be written; concurrent migration and pairing; restart; revocation by verifier |
+| `__tests__/bridge/TokenStore.compare.test.ts` | every stored verifier is compared through `timingSafeEqual` with no early exit, and the store has no ordinary comparison of a token or a verifier |
 | `__tests__/bridge/clientErrors.test.ts` | the length bound applied to kept messages; the reviewed list of places where bridge code reads an error's message |
 | `__tests__/daemon/daemonConnection.test.ts` | auth, project scoping, crash resistance, stream limits |
 | `__tests__/daemon/bridgeConfigIntegrity.test.ts` | config reads, atomic writes, concurrent mutation |

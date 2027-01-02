@@ -206,6 +206,24 @@ describe('Tauri physical terminal panes', () => {
     expect(thread.internalFocusReportTokens).toBeUndefined();
   });
 
+  it.each([
+    ['takes', null, 1],
+    ['leaves', { surface: 'sidebar' }, 0],
+  ])('%s the keyboard when a pane is focused, unless a name is being typed', async (_, editing, calls) => {
+    const focus = vi.fn();
+    const pane = { id: 'pane-target' };
+    const target: PaneFocusThread = {
+      id: 'thread-target', kind: 'shell', projectId: 'project-a', worktreePath: '/repo',
+      status: 'running', pane, host: { contains: () => false },
+      term: { blur: () => undefined, focus },
+    };
+    const harness = createPaneFocusHarness([target], 'other', null, null, editing);
+    await harness.focusThread('thread-target');
+    while (harness.queued.length) harness.queued.shift()?.();
+    expect(harness.state.activeThreadId).toBe('thread-target');
+    expect(focus).toHaveBeenCalledTimes(calls);
+  });
+
   it('suppresses only the synchronous blur and focus reports during a pure rerender', () => {
     const activeElement = { id: 'active-source' };
     const pane = { id: 'pane-source' };

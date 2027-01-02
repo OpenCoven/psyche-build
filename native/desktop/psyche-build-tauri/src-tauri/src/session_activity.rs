@@ -3,10 +3,15 @@
 //! runs in them. Command lines can carry secrets, so they are read here and go no
 //! further: the page gets a name from a fixed list.
 
+use once_cell::sync::Lazy;
+use parking_lot::Mutex;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
+use std::io::Read;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 /// Program and package names, by the agent they belong to.
 const AGENTS: &[(&str, &[&str])] = &[
@@ -34,6 +39,11 @@ const SHELLS: &[&str] = &[
 /// Interpreter options that take the next word as their value.
 const VALUE_OPTIONS: &[&str] = &["-r", "--require", "--import", "--loader", "-W", "-X", "-o"];
 
+const MAX_TITLE_CHARS: usize = 256;
+/// For one lookup, with everything it runs. It is there for a program that
+/// hangs: on a very busy computer `ps` alone can take more than ten seconds.
+const LOOKUP_LIMIT: Duration = Duration::from_secs(60);
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct NativeSessionActivity {
@@ -42,6 +52,9 @@ pub(crate) struct NativeSessionActivity {
     /// The shell itself is in front, waiting for a command.
     pub(crate) at_prompt: bool,
     pub(crate) cwd: Option<String>,
+    /// What an agent calls its work. A shell's title is left out: it can be the
+    /// command line it runs.
+    pub(crate) title: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -49,6 +62,7 @@ struct Terminal {
     id: String,
     tty: String,
     cwd: String,
+    title: Option<String>,
     /// Scrolled back in tmux: the cursor sits over old output, not the prompt.
     browsing: bool,
 }
@@ -71,9 +85,12 @@ fn build_terminals_args(socket: &Path) -> Vec<String> {
         "list-panes".into(),
         "-a".into(),
         "-F".into(),
-        // The path comes last, after its length in bytes: a folder's name can
-        // hold a newline or a space, and must not read as another record.
-        "#{session_name} #{window_active}#{pane_active} #{pane_in_mode} #{pane_tty} #{n:pane_current_path} #{pane_current_path}"
+        // The title and the path each follow their length in bytes: both can
+        // hold a space or a newline, and must not read as another record. A
+        // terminal nobody has titled is titled with the host's name.
+        "#{session_name} #{window_active}#{pane_active} #{pane_in_mode} #{pane_tty} \
+         #{||:#{==:#{pane_title},#{host}},#{==:#{pane_title},#{host_short}}} \
+         #{n:pane_title} #{pane_title} #{n:pane_current_path} #{pane_current_path}"
             .into(),
     ]
 }
@@ -93,29 +110,38 @@ fn parse_terminals(output: &[u8]) -> Vec<Terminal> {
     terminals
 }
 
-/// Five fields, the last of them the length of the path that follows, then
-/// the path and a newline.
+/// Five fields, the title and the path, then a newline.
 fn next_terminal(input: &[u8]) -> Option<(Option<Terminal>, &[u8])> {
     let mut fields = [""; 5];
     let mut rest = input;
     for field in &mut fields {
-        let end = rest.iter().position(|&byte| byte == b' ')?;
-        let value = &rest[..end];
-        if value.contains(&b'\n') {
-            return None;
-        }
-        *field = std::str::from_utf8(value).ok()?;
-        rest = &rest[end + 1..];
+        (*field, rest) = next_field(rest)?;
     }
-    let length: usize = fields[4].parse().ok()?;
-    if rest.get(length) != Some(&b'\n') {
-        return None;
-    }
-    let path = &rest[..length];
-    Some((terminal_from(&fields, path), &rest[length + 1..]))
+    let (title, rest) = next_text(rest, b' ')?;
+    let (path, rest) = next_text(rest, b'\n')?;
+    Some((terminal_from(&fields, title, path), rest))
 }
 
-fn terminal_from(fields: &[&str; 5], path: &[u8]) -> Option<Terminal> {
+fn next_field(input: &[u8]) -> Option<(&str, &[u8])> {
+    let end = input.iter().position(|&byte| byte == b' ')?;
+    let value = &input[..end];
+    if value.contains(&b'\n') {
+        return None;
+    }
+    Some((std::str::from_utf8(value).ok()?, &input[end + 1..]))
+}
+
+/// Text after its length in bytes, up to the byte that must follow it.
+fn next_text(input: &[u8], terminator: u8) -> Option<(&[u8], &[u8])> {
+    let (length, rest) = next_field(input)?;
+    let length: usize = length.parse().ok()?;
+    if rest.get(length) != Some(&terminator) {
+        return None;
+    }
+    Some((&rest[..length], &rest[length + 1..]))
+}
+
+fn terminal_from(fields: &[&str; 5], title: &[u8], path: &[u8]) -> Option<Terminal> {
     let id = crate::native_sessions::session_id_from_name(fields[0])?;
     if fields[1] != "11" {
         return None;
@@ -129,8 +155,39 @@ fn terminal_from(fields: &[&str; 5], path: &[u8]) -> Option<Terminal> {
         id,
         tty,
         cwd: String::from_utf8(path.to_vec()).unwrap_or_default(),
+        title: (fields[4] == "0").then(|| plain_title(title)).flatten(),
         browsing,
     })
+}
+
+/// A title on one line and of a bounded length. The page decides what to show.
+fn plain_title(title: &[u8]) -> Option<String> {
+    let title = String::from_utf8_lossy(title)
+        .chars()
+        .map(|character| {
+            if character.is_control() {
+                ' '
+            } else {
+                character
+            }
+        })
+        .take(MAX_TITLE_CHARS)
+        .collect::<String>();
+    let title = title.trim();
+    (!title.is_empty()).then(|| title.to_string())
+}
+
+/// Some shells title the terminal with the command they are about to run.
+fn is_agent_command(title: &str) -> bool {
+    let words = title
+        .split_whitespace()
+        .skip_while(|word| word.contains('='))
+        .collect::<Vec<_>>();
+    // An agent that writes its own name does so with a capital.
+    words
+        .first()
+        .is_some_and(|word| *word == word.to_lowercase())
+        && agent_in(&words.join(" ")).is_some()
 }
 
 fn parse_processes(output: &str) -> Vec<Process> {
@@ -237,7 +294,35 @@ fn is_prompt(command: &str) -> bool {
         && words.all(|word| word.starts_with('-') && word != "-c")
 }
 
-fn describe(terminals: Vec<Terminal>, processes: &[Process]) -> Vec<NativeSessionActivity> {
+/// For each session with an agent in front: which process that is, and the
+/// title that was already there when it was first seen.
+type SeenTitles = HashMap<String, (i32, Option<String>)>;
+
+/// The title, once it is known to be the agent's own. The one it started under
+/// can be the shell's, which may spell out the command, so that one never counts.
+/// An agent that sets one title before it is first seen, and never another, goes
+/// without: there is no telling that title from the shell's.
+fn own_title(
+    seen: &mut SeenTitles,
+    id: &str,
+    agent: Option<i32>,
+    title: Option<String>,
+) -> Option<String> {
+    let Some(agent) = agent else {
+        seen.remove(id);
+        return None;
+    };
+    let before = seen
+        .entry(id.to_string())
+        .or_insert_with(|| (agent, title.clone()));
+    if before.0 != agent {
+        *before = (agent, title.clone());
+    }
+    title.filter(|title| before.1.as_ref() != Some(title) && !is_agent_command(title))
+}
+
+/// What runs in front on each terminal.
+fn foreground(processes: &[Process]) -> HashMap<&str, Vec<&Process>> {
     let mut foreground: HashMap<&str, Vec<&Process>> = HashMap::new();
     for process in processes {
         if process.group == process.foreground {
@@ -249,6 +334,26 @@ fn describe(terminals: Vec<Terminal>, processes: &[Process]) -> Vec<NativeSessio
         // some of those are other agents.
         group.sort_by_key(|process| (process.pid != process.group, process.pid));
     }
+    foreground
+}
+
+fn agent_of(group: &[&Process]) -> Option<(&'static str, i32)> {
+    group
+        .iter()
+        .find_map(|process| Some((agent_in(&process.command)?, process.pid)))
+}
+
+/// `processes` were listed before the terminals were read and `after` once they
+/// had been. Only an agent in front both times can have set the title between.
+fn describe(
+    terminals: Vec<Terminal>,
+    processes: &[Process],
+    after: &[Process],
+    seen: &mut SeenTitles,
+) -> Vec<NativeSessionActivity> {
+    let foreground_after = foreground(after);
+    let foreground = foreground(processes);
+    seen.retain(|id, _| terminals.iter().any(|terminal| terminal.id == *id));
     terminals
         .into_iter()
         .map(|terminal| {
@@ -256,7 +361,13 @@ fn describe(terminals: Vec<Terminal>, processes: &[Process]) -> Vec<NativeSessio
                 .get(terminal.tty.as_str())
                 .map(Vec::as_slice)
                 .unwrap_or_default();
-            let agent = group.iter().find_map(|process| agent_in(&process.command));
+            let found = agent_of(group);
+            let stayed = foreground_after
+                .get(terminal.tty.as_str())
+                .is_some_and(|group| agent_of(group) == found);
+            let agent = found.map(|(agent, _)| agent);
+            let process = found.map(|(_, process)| process);
+            let title = own_title(seen, &terminal.id, process, terminal.title).filter(|_| stayed);
             NativeSessionActivity {
                 id: terminal.id,
                 agent,
@@ -267,24 +378,68 @@ fn describe(terminals: Vec<Terminal>, processes: &[Process]) -> Vec<NativeSessio
                 cwd: Path::new(&terminal.cwd)
                     .is_absolute()
                     .then_some(terminal.cwd),
+                title,
             }
         })
         .collect()
+}
+
+/// Programs that were stopped and have not ended yet.
+static ENDING: AtomicUsize = AtomicUsize::new(0);
+
+/// What a program prints, unless it has not ended by the deadline: then it is
+/// stopped. Waiting for that is left to a thread, because the system cannot
+/// always stop one, and the caller must not wait for it. Starting the program
+/// is not covered by the deadline.
+fn output_before(mut command: Command, name: &str, deadline: Instant) -> Result<Output, String> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|error| format!("failed to run {name}: {error}"))?;
+    let (sender, receiver) = std::sync::mpsc::channel();
+    if let Some(mut output) = child.stdout.take() {
+        std::thread::spawn(move || {
+            let mut stdout = Vec::new();
+            let _ = sender.send(output.read_to_end(&mut stdout).map(|_| stdout));
+        });
+    }
+    let answer = receiver.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+    while answer.is_ok() && Instant::now() < deadline {
+        match child.try_wait() {
+            Ok(None) => std::thread::sleep(Duration::from_millis(5)),
+            Ok(Some(status)) => {
+                let stdout = answer
+                    .unwrap_or_else(|_| Ok(Vec::new()))
+                    .map_err(|error| format!("failed to read from {name}: {error}"))?;
+                return Ok(Output {
+                    status,
+                    stdout,
+                    stderr: Vec::new(),
+                });
+            }
+            Err(_) => break,
+        }
+    }
+    let _ = child.kill();
+    ENDING.fetch_add(1, Ordering::SeqCst);
+    std::thread::spawn(move || {
+        let _ = child.wait();
+        ENDING.fetch_sub(1, Ordering::SeqCst);
+    });
+    Err(format!("{name} took too long"))
 }
 
 /// Every process, kept only when it runs on one of these terminals. Asking `ps`
 /// for the terminals by name fails as a whole when one of them has just
 /// closed, which would hide all the others.
 #[cfg(unix)]
-fn processes_in(terminals: &[Terminal]) -> Result<Vec<Process>, String> {
-    let output = Command::new("/bin/ps")
-        .args(["-A", "-ww", "-o", "pid=,pgid=,tpgid=,tty=,command="])
-        .output()
-        .map_err(|error| format!("failed to list session processes: {error}"))?;
-    Ok(processes_on(
-        &String::from_utf8_lossy(&output.stdout),
-        terminals,
-    ))
+fn list_processes(deadline: Instant) -> Result<String, String> {
+    let mut command = Command::new("/bin/ps");
+    command.args(["-A", "-ww", "-o", "pid=,pgid=,tpgid=,tty=,command="]);
+    let output = output_before(command, "ps", deadline)?;
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 fn processes_on(output: &str, terminals: &[Terminal]) -> Vec<Process> {
@@ -299,13 +454,24 @@ fn processes_on(output: &str, terminals: &[Terminal]) -> Vec<Process> {
 }
 
 #[cfg(not(unix))]
-fn processes_in(_terminals: &[Terminal]) -> Result<Vec<Process>, String> {
-    Ok(Vec::new())
+fn list_processes(_deadline: Instant) -> Result<String, String> {
+    Ok(String::new())
 }
 
 fn read_session_activity() -> Result<Vec<NativeSessionActivity>, String> {
+    static SEEN_TITLES: Lazy<Mutex<SeenTitles>> = Lazy::new(Mutex::default);
+    let mut seen = SEEN_TITLES.lock();
+    // One that cannot be stopped must not gain another with every lookup.
+    if ENDING.load(Ordering::SeqCst) > 0 {
+        return Err("an earlier lookup has not ended".into());
+    }
+    let deadline = Instant::now() + LOOKUP_LIMIT;
+    // The processes come first. A title read before them could still be the
+    // prompt's, and the command's would then look like one the agent set.
+    let listing = list_processes(deadline)?;
     let socket = crate::native_sessions::native_socket_path()?;
-    let output = crate::native_sessions::tmux_output(build_terminals_args(&socket))?;
+    let tmux = crate::native_sessions::tmux_command(build_terminals_args(&socket))?;
+    let output = output_before(tmux, "tmux", deadline)?;
     // No server means no sessions, which is an answer too.
     let terminals = if output.status.success() {
         parse_terminals(&output.stdout)
@@ -315,8 +481,18 @@ fn read_session_activity() -> Result<Vec<NativeSessionActivity>, String> {
     if terminals.is_empty() {
         return Ok(Vec::new());
     }
-    let processes = processes_in(&terminals)?;
-    Ok(describe(terminals, &processes))
+    let processes = processes_on(&listing, &terminals);
+    // Listed again, because an agent that quit in between leaves the shell's
+    // title behind. Without an agent there is no title to check.
+    let after = if processes
+        .iter()
+        .any(|process| agent_in(&process.command).is_some())
+    {
+        processes_on(&list_processes(deadline).unwrap_or_default(), &terminals)
+    } else {
+        Vec::new()
+    };
+    Ok(describe(terminals, &processes, &after, &mut seen))
 }
 
 #[tauri::command]
@@ -419,7 +595,175 @@ mod tests {
     }
 
     fn record(session: &str, active: &str, mode: &str, tty: &str, path: &str) -> String {
-        format!("{session} {active} {mode} {tty} {} {path}\n", path.len())
+        titled(session, active, mode, tty, "1", "studio.local", path)
+    }
+
+    fn titled(
+        session: &str,
+        active: &str,
+        mode: &str,
+        tty: &str,
+        host: &str,
+        title: &str,
+        path: &str,
+    ) -> String {
+        format!(
+            "{session} {active} {mode} {tty} {host} {} {title} {} {path}\n",
+            title.len(),
+            path.len()
+        )
+    }
+
+    fn titles(output: &str, processes: &str) -> Vec<Option<String>> {
+        let mut seen = HashMap::new();
+        let processes = parse_processes(processes);
+        let mut poll = |titled: bool| {
+            let mut terminals = parse_terminals(output.as_bytes());
+            for terminal in &mut terminals {
+                terminal.title = terminal.title.take().filter(|_| titled);
+            }
+            describe(terminals, &processes, &processes, &mut seen)
+        };
+        poll(false);
+        poll(true)
+            .into_iter()
+            .map(|session| session.title)
+            .collect()
+    }
+
+    #[test]
+    fn passes_on_the_title_an_agent_sets_and_no_other() {
+        let title = |id: &str, tty: &str, host: &str, title: &str| {
+            titled(&named(id), "11", "0", tty, host, title, "/work")
+        };
+        let output = [
+            title("a", "/dev/ttys001", "0", "✳ Fix login"),
+            // A shell's title can be the command it runs.
+            title("b", "/dev/ttys002", "0", "TOKEN=hunter2 make"),
+            title("c", "/dev/ttys003", "1", "studio.local"),
+            title("d", "/dev/ttys004", "0", ""),
+        ]
+        .concat();
+        let processes = "10 10 10 ttys001 claude\n20 20 20 ttys002 make\n\
+                         30 30 30 ttys003 codex\n40 40 40 ttys004 codex\n";
+        assert_eq!(
+            titles(&output, processes),
+            [Some("✳ Fix login".to_string()), None, None, None]
+        );
+    }
+
+    #[test]
+    fn the_command_that_started_an_agent_is_not_its_title() {
+        for title in [
+            "claude 'use hunter2'",
+            "TOKEN=hunter2 claude",
+            "/opt/homebrew/bin/codex --key hunter2",
+            "node /opt/lib/node_modules/openclaw/dist/index.js",
+        ] {
+            assert!(is_agent_command(title), "{title}");
+        }
+        for title in ["✳ Fix login", "Claude Code", "Teach claude to rename", ""] {
+            assert!(!is_agent_command(title), "{title}");
+        }
+    }
+
+    /// What each poll passes on, from (agent process, title) pairs.
+    fn passed_on(polls: &[(Option<i32>, &str)]) -> Vec<Option<String>> {
+        let mut seen = HashMap::new();
+        polls
+            .iter()
+            .map(|(agent, title)| {
+                let title = Some(title.to_string());
+                own_title(&mut seen, "a", *agent, title)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_title_read_while_the_agent_quits_is_not_passed_on() {
+        let process = |pid, command: &str| Process {
+            pid,
+            group: pid,
+            foreground: pid,
+            tty: "ttys001".into(),
+            command: command.into(),
+        };
+        let poll = |after: Process| {
+            let terminal = |title: &str| Terminal {
+                id: "a".into(),
+                tty: "ttys001".into(),
+                cwd: "/repo".into(),
+                browsing: false,
+                title: Some(title.into()),
+            };
+            let agent = [process(10, "claude")];
+            let mut seen = HashMap::new();
+            describe(vec![terminal("~")], &agent, &agent, &mut seen);
+            describe(vec![terminal("my shell")], &agent, &[after], &mut seen)
+                .remove(0)
+                .title
+        };
+        assert_eq!(poll(process(5, "-zsh")), None);
+        assert_eq!(poll(process(20, "claude")), None);
+        assert_eq!(poll(process(10, "claude")).as_deref(), Some("my shell"));
+    }
+
+    #[test]
+    fn a_title_that_was_there_before_the_agent_is_never_passed_on() {
+        let command = "cd app && c my password is hunter2";
+        let topic = Some("✳ Fix login".to_string());
+        assert_eq!(
+            passed_on(&[
+                (None, "~/app"),
+                (Some(10), command),
+                (Some(10), command),
+                (Some(10), "✳ Fix login"),
+                // Put back as the agent quits.
+                (Some(10), command),
+                (Some(10), "✳ Fix login"),
+                // The next agent starts under a title of its own.
+                (Some(20), "c more hunter2"),
+                (None, command),
+                (Some(20), command),
+            ]),
+            [
+                None,
+                None,
+                None,
+                topic.clone(),
+                None,
+                topic,
+                None,
+                None,
+                None
+            ]
+        );
+    }
+
+    #[test]
+    fn a_title_is_short_plain_and_cannot_add_a_session() {
+        let forged = format!("a\n{} 11 0 /dev/ttys044 0 1 x 2 /x\n", named("b"));
+        let output = [
+            titled(&named("a"), "11", "0", "/dev/ttys001", "0", &forged, "/w"),
+            titled(
+                &named("c"),
+                "11",
+                "0",
+                "/dev/ttys003",
+                "0",
+                &"é".repeat(5000),
+                "/w",
+            ),
+        ]
+        .concat();
+        let found = titles(&output, "10 10 10 ttys001 claude\n30 30 30 ttys003 codex\n");
+        assert_eq!(found.len(), 2);
+        let first = found[0].as_deref().unwrap();
+        assert!(!first.contains(char::is_control), "{first:?}");
+        assert_eq!(
+            found[1].as_deref().map(|title| title.chars().count()),
+            Some(256)
+        );
     }
 
     #[test]
@@ -448,7 +792,7 @@ mod tests {
              300 300 300 ttys007 -zsh\n\
              junk\n",
         );
-        let sessions = describe(terminals, &processes);
+        let sessions = describe(terminals, &processes, &processes, &mut HashMap::new());
         let summary = sessions
             .iter()
             .map(|s| (s.id.as_str(), s.agent, s.at_prompt, s.cwd.as_deref()))
@@ -488,10 +832,11 @@ mod tests {
     fn nothing_after_a_record_that_does_not_parse_is_trusted() {
         let good = record(&named("a"), "11", "0", "/dev/ttys001", "/work");
         for broken in [
-            // A length that does not match the path.
-            format!("{} 11 0 /dev/ttys002 9 /work\n", named("b")),
+            // A length that does not match the path, or the title.
+            format!("{} 11 0 /dev/ttys002 0 1 x 9 /work\n", named("b")),
+            format!("{} 11 0 /dev/ttys002 0 9 x 5 /work\n", named("b")),
             // No length, as from a tmux that does not know the modifier.
-            format!("{} 11 0 /dev/ttys002  /work\n", named("b")),
+            format!("{} 11 0 /dev/ttys002 0  x  /work\n", named("b")),
             format!("{} 11 0\n", named("b")),
         ] {
             let output = [good.clone(), broken, good.replace("ttys001", "ttys003")].concat();
@@ -508,12 +853,14 @@ mod tests {
                 id: "a".into(),
                 tty: "ttys001".into(),
                 cwd: "/".into(),
+                title: None,
                 browsing: false,
             },
             Terminal {
                 id: "gone".into(),
                 tty: "ttys99999".into(),
                 cwd: "/".into(),
+                title: None,
                 browsing: false,
             },
         ];
@@ -540,14 +887,78 @@ mod tests {
     }
 
     #[cfg(unix)]
+    fn shell(script: &str) -> Command {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", script]);
+        command
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_that_hangs_is_ended_at_the_deadline() {
+        let folder = tempfile::tempdir().unwrap();
+        let pid = folder.path().join("pid");
+        for (index, script) in [
+            format!("echo $$ > '{}'; exec sleep 30", pid.display()),
+            // It has answered, but does not end.
+            format!("echo $$ > '{}'; exec sleep 30 >&-", pid.display()),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let started = Instant::now();
+            let deadline = started + Duration::from_secs(3);
+            let error = output_before(shell(script), "tmux", deadline).unwrap_err();
+            assert_eq!(error, "tmux took too long");
+            assert!(started.elapsed() < Duration::from_secs(20), "{index}");
+            let pid: i32 = std::fs::read_to_string(&pid)
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            assert!((0..100).any(|_| {
+                std::thread::sleep(Duration::from_millis(20));
+                unsafe { libc::kill(pid, 0) == -1 }
+            }));
+            // Once it has ended, lookups go on.
+            assert!((0..100).any(|_| {
+                std::thread::sleep(Duration::from_millis(20));
+                ENDING.load(Ordering::SeqCst) == 0
+            }));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_long_answer_and_a_failed_one_both_come_back_whole() {
+        let soon = || Instant::now() + Duration::from_secs(20);
+        // More than a pipe holds.
+        let long = output_before(shell("yes ab | head -c 300000"), "ps", soon()).unwrap();
+        assert!(long.status.success());
+        assert_eq!(long.stdout.len(), 300_000);
+        let failed = output_before(shell("echo some; exit 3"), "ps", soon()).unwrap();
+        assert_eq!(failed.status.code(), Some(3));
+        assert_eq!(failed.stdout, b"some\n");
+        let missing = Command::new("/nonexistent/ps");
+        assert!(output_before(missing, "ps", soon()).is_err());
+    }
+
+    #[cfg(unix)]
     #[test]
     fn a_terminal_that_is_gone_has_no_processes() {
         let gone = [Terminal {
             id: "a".into(),
             tty: "ttys99999".into(),
             cwd: "/".into(),
+            title: None,
             browsing: false,
         }];
-        assert_eq!(processes_in(&gone), Ok(Vec::new()));
+        assert_eq!(
+            processes_on(
+                &list_processes(Instant::now() + LOOKUP_LIMIT).unwrap(),
+                &gone
+            ),
+            Vec::new()
+        );
     }
 }

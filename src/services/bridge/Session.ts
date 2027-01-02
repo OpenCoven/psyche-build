@@ -27,7 +27,19 @@ export class Session {
   clientId: string | null = null;
   clientName: string | null = null;
   protocolVersion: SupportedProtocolVersion | null = null;
-  token: string | null = null;
+  /**
+   * The paired device this session authenticated as, by the verifier the
+   * device file holds for it. Never the token: that is gone once the frame
+   * that carried it has been handled.
+   */
+  verifier: string | null = null;
+  /**
+   * The verifier of the token a `hello` presented, while its lookup is in
+   * flight. A revoke that lands in that time closes the session by this,
+   * since `verifier` is set only once the lookup has answered. `close` and
+   * `reject` clear it too. The token itself is not kept.
+   */
+  authenticatingVerifier: string | null = null;
   /** True once a well-formed `hello` has been accepted; a second is refused. */
   helloReceived = false;
   /**
@@ -77,7 +89,8 @@ export class Session {
 
   close(reason: string): void {
     this.state = "unauthenticated";
-    this.token = null;
+    this.verifier = null;
+    this.authenticatingVerifier = null;
     try {
       this.send({ type: "error", payload: { code: "closing", message: reason } });
     } catch {
@@ -96,7 +109,8 @@ export class Session {
     if (this.rejected) return;
     this.rejected = true;
     this.state = "unauthenticated";
-    this.token = null;
+    this.verifier = null;
+    this.authenticatingVerifier = null;
     this.send({ type: "error", payload: error });
     try {
       this.ctx.socket.close(closeCode, error.message);

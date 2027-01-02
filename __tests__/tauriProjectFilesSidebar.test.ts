@@ -321,12 +321,14 @@ function bindProjectGroupInteractions(dependencies: {
     disclosure: FakeElement;
     panes: FakeElement | null;
     browser: FakeElement;
+    add: FakeElement;
   };
   refreshSidebar: () => void;
   saveWorkspaceSoon: () => void;
   setActiveProject: (projectId: string) => unknown;
   showHiddenProjectPanes: (project: { id: string }) => unknown;
   toggleProjectBrowser: (project: { id: string }) => unknown;
+  startProjectSession: (project: { id: string }) => unknown;
 }) {
   const projectListeners = between(
     functionSource('renderSessionList'),
@@ -342,6 +344,7 @@ function bindProjectGroupInteractions(dependencies: {
     'setActiveProject',
     'showHiddenProjectPanes',
     'toggleProjectBrowser',
+    'startProjectSession',
     'targetWithin',
     `"use strict";
     ${projectListeners}`,
@@ -354,6 +357,7 @@ function bindProjectGroupInteractions(dependencies: {
     dependencies.setActiveProject,
     dependencies.showHiddenProjectPanes,
     dependencies.toggleProjectBrowser,
+    dependencies.startProjectSession,
     (event: FakeEvent, element: FakeElement) => {
       for (let node: FakeElement | null = event.target; node; node = node.parentNode) {
         if (node === element) return true;
@@ -619,6 +623,7 @@ function compileRenderSessionListFocusHarness(initial: {
     function projectBrowserIsOpen() { return false; }
     function showHiddenProjectPanes() { return Promise.resolve(false); }
     function toggleProjectBrowser() { return Promise.resolve(false); }
+    function startProjectSession() { return Promise.resolve(null); }
     function openSessionContextMenu() {}
     function activateProjectWorktree() { return Promise.resolve(true); }
     function captureSessionTreeMotion() { return null; }
@@ -650,6 +655,11 @@ function compileRenderSessionListFocusHarness(initial: {
       },
     };
     ${functionSource('isDormantThread')}
+    function syncSessionOrder() { return []; }
+    function selectedSidebarKey() { return ''; }
+    function revealSelectedSession() {}
+    state.startingThreads = [];
+    var sessionReorder = { paint: function () {}, press: function () {} };
     ${functionSource('renderSessionList')}
     return {
       renderSessionList: renderSessionList,
@@ -693,6 +703,7 @@ function projectGroupRenderer(document = new FakeDocument()) {
     disclosure: FakeElement;
     panes: FakeElement | null;
     browser: FakeElement;
+    add: FakeElement;
   } => sessions.createProjectGroup(model, options, {
     document,
     createDisclosure: () => document.createElement('button'),
@@ -857,18 +868,23 @@ describe('project Files sidebar navigation', () => {
       project: { id: 'project-1', root: '/repo/potion-lab' },
     }, { current: false, tabindex: '-1', hiddenPaneCount, browserOpen });
 
-    const { head, panes, browser } = group(2);
+    const { head, panes, browser, add } = group(2);
     expect(panes?.type).toBe('button');
     expect(panes?.className).toBe('session-project-panes');
     expect(panes?.dataset.projectControl).toBe('panes:project-1');
     expect(panes?.querySelector('.session-project-panes-count')?.textContent).toBe('2');
     expect(panes?.getAttribute('aria-label')).toBe('Show 2 hidden panes in Potion Lab');
-    expect(head.children.slice(-2)).toEqual([panes, browser]);
+    expect(head.children.slice(-3)).toEqual([panes, browser, add]);
+    expect(add.type).toBe('button');
+    expect(add.className).toBe('session-project-new');
+    expect(add.dataset.projectControl).toBe('new:project-1');
+    expect(add.title).toBe('New session');
+    expect(add.getAttribute('aria-label')).toBe('New session in Potion Lab');
     expect(group(1).panes?.getAttribute('aria-label')).toBe('Show 1 hidden pane in Potion Lab');
 
     const nothingHidden = group(0);
     expect(nothingHidden.panes).toBeNull();
-    expect(nothingHidden.head.children.at(-1)).toBe(nothingHidden.browser);
+    expect(nothingHidden.head.children.slice(-2)).toEqual([nothingHidden.browser, nothingHidden.add]);
 
     // The name stays put and aria-pressed carries the state, so a screen
     // reader never hears "Hide browser, pressed".
@@ -922,7 +938,7 @@ describe('project Files sidebar navigation', () => {
     // No session count in between: the rows below already show them.
     expect(panesIndex).toBe(titleIndex + 1);
     expect(styles).not.toContain('session-project-count');
-    expect(projectGroup.head.children.at(-1)?.className).toBe('session-project-browser');
+    expect(projectGroup.head.children.at(-1)?.className).toBe('session-project-new');
     expect(titleRule).toMatch(/min-width:\s*0;/);
     expect(titleRule).toMatch(/overflow:\s*hidden;/);
     expect(titleRule).toMatch(/text-overflow:\s*ellipsis;/);
@@ -930,7 +946,7 @@ describe('project Files sidebar navigation', () => {
     expect(controlsRule).toMatch(/flex:\s*none;/);
   });
 
-  it('dispatches project Show and browser button events without selecting or toggling the project group', async () => {
+  it('dispatches project Show, browser and New session button events without selecting or toggling the project group', async () => {
     const document = new FakeDocument();
     const project = {
       id: 'project-1',
@@ -969,6 +985,7 @@ describe('project Files sidebar navigation', () => {
     const saveWorkspaceSoon = vi.fn();
     const showHiddenProjectPanes = vi.fn().mockResolvedValue(true);
     const toggleProjectBrowser = vi.fn().mockResolvedValue(true);
+    const startProjectSession = vi.fn().mockResolvedValue(null);
 
     bindProjectGroupInteractions({
       project,
@@ -979,12 +996,14 @@ describe('project Files sidebar navigation', () => {
       setActiveProject,
       showHiddenProjectPanes,
       toggleProjectBrowser,
+      startProjectSession,
     });
 
     if (!projectParts.panes) throw new Error("missing project pane button");
     for (const [button, action] of [
       [projectParts.panes, showHiddenProjectPanes],
       [projectParts.browser, toggleProjectBrowser],
+      [projectParts.add, startProjectSession],
     ] as const) {
       const pointerdown = await button.emit('pointerdown');
       expect(pointerdown.propagationStopped).toBe(true);
@@ -1645,9 +1664,9 @@ describe('project Files sidebar navigation', () => {
     const rule = (selector: RegExp) => styles.match(
       new RegExp(`${selector.source}\\s*\\{([^}]*)\\}`, 's'),
     )?.[1] ?? '';
-    const shared = rule(/\.session-project-panes,\s*\.session-project-browser/);
-    const hover = rule(/\.session-project-panes:hover,\s*\.session-project-browser:hover/);
-    const focus = rule(/\.session-project-panes:focus-visible,\s*\.session-project-browser:focus-visible/);
+    const shared = rule(/\.session-project-new,\s*\.session-project-panes,\s*\.session-project-browser/);
+    const hover = rule(/\.session-project-new:hover,\s*\.session-project-panes:hover,\s*\.session-project-browser:hover/);
+    const focus = rule(/\.session-project-new:focus-visible,\s*\.session-project-panes:focus-visible,\s*\.session-project-browser:focus-visible/);
     const pressed = rule(/\.session-project-browser\[aria-pressed="true"\]/);
 
     expect(shared).toMatch(/flex:\s*none;/);

@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createDeferred as deferred } from '../utils/deferred.js';
 import {
+  PsychePanes,
   functionSource,
   compileFunction,
   spawnPtyRuntimeDeps,
@@ -567,5 +568,79 @@ describe('Tauri physical terminal panes', () => {
       'Repo is closing; wait before starting a terminal',
       'warn',
     ]);
+  });
+
+  /** Two sessions created at once, in a layout that fits `capacity` panes. */
+  async function createTwoAtOnce(capacity: number) {
+    const project = { id: 'project', root: '/repo', collapsed: false };
+    const state = {
+      threads: [] as Array<{ id: string; hidden?: boolean }>, startingThreads: [] as unknown[],
+    };
+    const showPanePlacementWarning = vi.fn();
+    const saved: string[][] = [];
+    const paneLayouts = new Map<string, { root: unknown }>();
+    const native = [deferred<void>(), deferred<void>()];
+    let ids = 0;
+    let nodes = 0;
+    const createThread = compileFunction<(options: object) => Promise<unknown>>(
+      functionSource('createThread'),
+      {
+        state,
+        makeThreadId: () => `thread-${(ids += 1)}`,
+        preparePanePlacement: compileFunction(functionSource('preparePanePlacement'), {
+          PsychePanes: {
+            ...PsychePanes,
+            canFit: (tree: unknown) => PsychePanes.leafIds(tree).length <= capacity,
+          },
+          paneLayouts,
+          PANE_MINIMUMS: { width: 1, height: 1 },
+          paneLayoutKey: () => 'layout',
+          nextPaneId: (kind: string) => `${kind}-${(nodes += 1)}`,
+          measuredTerminalHost: () => ({ width: 4_000, height: 4_000 }),
+          browserDockId: () => null,
+          paneAnchor: (layout: { root: unknown }) => ({
+            leafId: PsychePanes.leafIds(layout.root)[0], docked: false,
+          }),
+        }),
+        commitPanePlacement: (placement: { key: string; value: { root: unknown } }) => {
+          paneLayouts.set(placement.key, placement.value);
+        },
+        createNativeSessionForThread: (thread: { id: string }) =>
+          native[Number(thread.id.slice(-1)) - 1].promise,
+        setStatus: () => undefined,
+        showPanePlacementWarning,
+        saveWorkspaceSoon: () => saved.push(state.threads.map((thread) => thread.id)),
+        refreshSidebar: () => undefined,
+        refreshTabs: () => undefined,
+        mountTerminal: () => undefined,
+        focusThread: () => undefined,
+        requestAnimationFrame: () => 0,
+      },
+    );
+    const options = { project, launchKind: 'shell', command: 'zsh', worktreePath: '/repo' };
+    const created = [createThread(options), createThread(options)];
+    native.forEach((session) => session.resolve());
+    await Promise.all(created);
+
+    const { root } = paneLayouts.get('layout')!;
+    const placed = PsychePanes.leafIds(root)
+      .map((id: string) => PsychePanes.findLeafById(root, id).threadId);
+    return { placed: placed.sort(), state, saved, showPanePlacementWarning };
+  }
+
+  it('keeps both panes on the canvas when two sessions are created at once', async () => {
+    const { placed } = await createTwoAtOnce(2);
+    expect(placed).toEqual(['thread-1', 'thread-2']);
+  });
+
+  it('hides a session whose place was taken while it started', async () => {
+    const { placed, state, saved, showPanePlacementWarning } = await createTwoAtOnce(1);
+    expect(placed).toEqual(['thread-1']);
+    expect(state.threads.map((thread) => [thread.id, thread.hidden === true])).toEqual([
+      ['thread-1', false], ['thread-2', true],
+    ]);
+    expect(showPanePlacementWarning).toHaveBeenCalledWith(expect.stringContaining('hidden'));
+    // Focusing a pane saves the workspace, and a hidden one is not focused.
+    expect(saved.at(-1)).toEqual(['thread-1', 'thread-2']);
   });
 });

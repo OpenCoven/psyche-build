@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { BridgeDaemon } from "../../src/services/bridge/BridgeDaemon";
+import { deviceVerifier } from "../../src/services/bridge/TokenStore";
 import { PaneStreamHub } from "../../src/services/bridge/PaneStreamHub";
 import { PairingFlow } from "../../src/services/bridge/PairingFlow";
 import { WebSocket } from "ws";
@@ -16,9 +17,17 @@ import { WORKSPACE_SNAPSHOT_FIXTURE } from "../../protocol-fixtures/fixtures";
 // ---------------------------------------------------------------------------
 // Fake TokenStore — in-memory, no filesystem I/O
 // ---------------------------------------------------------------------------
+/** A device as the production store hands it out: named by its verifier, with no token. */
+function withoutToken(record: any) {
+  const { token, ...device } = record;
+  return { ...device, verifier: deviceVerifier(token) };
+}
+
 class FakeTokenStore {
   private records: any[] = [];
-  async list() { return this.records.slice(); }
+  readonly migrationFailure = null;
+  async migrate() { return { migrated: 0, failure: null }; }
+  async list() { return this.records.map(withoutToken); }
   async issue(clientId: string, clientName: string) {
     const rec = {
       token: "test-token-" + this.records.length,
@@ -27,15 +36,18 @@ class FakeTokenStore {
       lastSeenAt: new Date().toISOString(),
     };
     this.records.push(rec);
-    return rec;
+    return { token: rec.token, device: withoutToken(rec) };
   }
-  async revoke(token: string) {
+  async revoke(verifier: string) {
     const before = this.records.length;
-    this.records = this.records.filter(r => r.token !== token);
+    this.records = this.records.filter(r => deviceVerifier(r.token) !== verifier);
     return this.records.length !== before;
   }
   async touch() {}
-  async validate(token: string) { return this.records.find(r => r.token === token) ?? null; }
+  async validate(token: string) {
+    const rec = this.records.find(r => r.token === token);
+    return rec ? withoutToken(rec) : null;
+  }
 }
 
 // Default no-op stubs for required ritual options
@@ -1137,7 +1149,7 @@ describe("BridgeDaemon", () => {
     const closed = new Promise<void>((resolve) => {
       client.on("close", () => resolve());
     });
-    expect(await daemon.revokeDevice(knownToken)).toBe(true);
+    expect(await daemon.revokeDevice(deviceVerifier(knownToken))).toBe(true);
     resolveWorkspace(structuredClone(WORKSPACE_SNAPSHOT_FIXTURE.workspace));
     await closed;
     await new Promise<void>((resolve) => setTimeout(resolve, 10));
@@ -1637,7 +1649,7 @@ describe("BridgeDaemon", () => {
       client.on("close", () => resolve());
     });
 
-    const revoked = await daemon.revokeDevice(knownToken);
+    const revoked = await daemon.revokeDevice(deviceVerifier(knownToken));
     expect(revoked).toBe(true);
 
     // Wait for the close event on the client
@@ -1651,5 +1663,139 @@ describe("BridgeDaemon", () => {
     expect(devices).toHaveLength(0);
 
     await daemon.stop();
+  });
+
+  it("revokeDevice leaves alone a hello whose lookup is for another device", async () => {
+    const helloToken = "kept-device-token";
+    const otherToken = "revoked-other-token";
+    const tokenStore = new FakeTokenStore() as any;
+    tokenStore.records = [helloToken, otherToken].map((token) => ({
+      token,
+      clientId: token,
+      clientName: token,
+      pairedAt: new Date().toISOString(),
+      lastSeenAt: new Date().toISOString(),
+    }));
+    let markLookupRead!: () => void;
+    const lookupRead = new Promise<void>((resolve) => { markLookupRead = resolve; });
+    let finishLookup!: () => void;
+    const lookupMayFinish = new Promise<void>((resolve) => { finishLookup = resolve; });
+    tokenStore.validate = async (token: string) => {
+      const record = tokenStore.records.find((r: any) => r.token === token) ?? null;
+      markLookupRead();
+      await lookupMayFinish;
+      // As the production store answers: the device by its verifier, no token.
+      return record ? withoutToken(record) : null;
+    };
+    const daemon = new BridgeDaemon({
+      paneProvider: () => [],
+      projectProvider: () => [],
+      sessionName: "test-session",
+      hubFactory: noopHubFactory,
+      ...noopRituals,
+      tokenStore,
+    });
+    const { port } = await daemon.start();
+    const client = new WebSocket(`wss://127.0.0.1:${port}`, { rejectUnauthorized: false });
+    const received: any[] = [];
+
+    try {
+      await new Promise<void>((resolve, reject) => {
+        client.on("open", () => resolve());
+        client.on("error", reject);
+      });
+      const projectList = new Promise<void>((resolve) => {
+        client.on("message", (raw) => {
+          const message = JSON.parse(raw.toString("utf8"));
+          received.push(message);
+          if (message.type === "projectList") resolve();
+        });
+      });
+      client.send(JSON.stringify({
+        type: "hello",
+        payload: { clientId: "ios-1", clientName: "iPhone", protocolVersion: PROTOCOL_VERSION, token: helloToken },
+      }));
+      await lookupRead;
+
+      expect(await daemon.revokeDevice(deviceVerifier(otherToken))).toBe(true);
+      finishLookup();
+      client.send(JSON.stringify({ type: "listProjects", payload: {} }));
+      await projectList;
+
+      expect(client.readyState).toBe(WebSocket.OPEN);
+      expect(received.some((m) => m.type === "error")).toBe(false);
+    } finally {
+      finishLookup();
+      client.terminate();
+      await daemon.stop();
+    }
+  });
+
+  it("revokeDevice also ends a hello whose token lookup is still in flight", async () => {
+    // The lookup has read the device list from before the revoke wrote it,
+    // and finishes only after the revoke has returned: the order #719 names.
+    const knownToken = "revoke-in-flight-token";
+    const tokenStore = new FakeTokenStore() as any;
+    tokenStore.records = [{
+      token: knownToken,
+      clientId: "ios-1",
+      clientName: "iPhone",
+      pairedAt: new Date().toISOString(),
+      lastSeenAt: new Date().toISOString(),
+    }];
+    let markLookupRead!: () => void;
+    const lookupRead = new Promise<void>((resolve) => { markLookupRead = resolve; });
+    let finishLookup!: () => void;
+    const lookupMayFinish = new Promise<void>((resolve) => { finishLookup = resolve; });
+    tokenStore.validate = async (token: string) => {
+      const record = tokenStore.records.find((r: any) => r.token === token) ?? null;
+      markLookupRead();
+      await lookupMayFinish;
+      // As the production store answers: the device by its verifier, no token.
+      return record ? withoutToken(record) : null;
+    };
+    const projectProvider = vi.fn(() => []);
+    const daemon = new BridgeDaemon({
+      paneProvider: () => [],
+      projectProvider,
+      sessionName: "test-session",
+      hubFactory: noopHubFactory,
+      ...noopRituals,
+      tokenStore,
+    });
+    const { port } = await daemon.start();
+    const client = new WebSocket(`wss://127.0.0.1:${port}`, { rejectUnauthorized: false });
+    const received: any[] = [];
+    client.on("message", (raw) => received.push(JSON.parse(raw.toString("utf8"))));
+    const closed = new Promise<void>((resolve) => client.on("close", () => resolve()));
+
+    try {
+      await new Promise<void>((resolve, reject) => {
+        client.on("open", () => resolve());
+        client.on("error", reject);
+      });
+      client.send(JSON.stringify({
+        type: "hello",
+        payload: { clientId: "ios-1", clientName: "iPhone", protocolVersion: PROTOCOL_VERSION, token: knownToken },
+      }));
+      await lookupRead;
+
+      expect(await daemon.revokeDevice(deviceVerifier(knownToken))).toBe(true);
+      finishLookup();
+      // Queued behind the hello: answered only if the session authenticated.
+      client.send(JSON.stringify({ type: "listProjects", payload: {} }));
+
+      // Without the fix the session stays open, and this waits until the
+      // test's own timeout fails it.
+      await closed;
+
+      expect(received).toContainEqual({ type: "error", payload: { code: "closing", message: "revoked by host" } });
+      expect(received.some((m) => m.type === "projectList")).toBe(false);
+      expect(projectProvider).not.toHaveBeenCalled();
+    } finally {
+      finishLookup();
+      client.terminate();
+      await daemon.stop();
+    }
   });
 });

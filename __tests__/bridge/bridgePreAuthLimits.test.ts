@@ -5,6 +5,7 @@ import os from "node:os";
 import tls from "node:tls";
 import { WebSocket } from "ws";
 import { BridgeDaemon } from "../../src/services/bridge/BridgeDaemon";
+import { deviceVerifier } from "../../src/services/bridge/TokenStore";
 import { PaneStreamHub } from "../../src/services/bridge/PaneStreamHub";
 import {
   PAIR_CODE_LENGTH,
@@ -48,6 +49,12 @@ const LIMITS: PreAuthLimits = {
 /** Text that must never come back in a pre-authentication error. */
 const MARKER = "MARKER-7f3a9c";
 
+/** A device as the production store hands it out: named by its verifier, with no token. */
+function withoutToken(record: any) {
+  const { token, ...device } = record;
+  return { ...device, verifier: deviceVerifier(token) };
+}
+
 class CountingTokenStore {
   private records: any[] = [];
   private blocked: Promise<void> | null = null;
@@ -65,7 +72,9 @@ class CountingTokenStore {
   register(token: string) {
     this.records.push({ token, clientId: "c", clientName: "c", pairedAt: "", lastSeenAt: "" });
   }
-  async list() { return this.records.slice(); }
+  readonly migrationFailure = null;
+  async migrate() { return { migrated: 0, failure: null }; }
+  async list() { return this.records.map(withoutToken); }
   async issue(clientId: string, clientName: string) {
     this.issueCalls += 1;
     await this.blocked;
@@ -78,11 +87,11 @@ class CountingTokenStore {
       lastSeenAt: new Date().toISOString(),
     };
     this.records.push(rec);
-    return rec;
+    return { token: rec.token, device: withoutToken(rec) };
   }
-  async revoke(token: string) {
+  async revoke(verifier: string) {
     const before = this.records.length;
-    this.records = this.records.filter((r) => r.token !== token);
+    this.records = this.records.filter((r) => deviceVerifier(r.token) !== verifier);
     return this.records.length !== before;
   }
   async touch() { this.touchCalls += 1; }
@@ -90,7 +99,8 @@ class CountingTokenStore {
     this.validateCalls += 1;
     await this.blocked;
     this.settledCalls += 1;
-    return this.records.find((r) => r.token === token) ?? null;
+    const rec = this.records.find((r) => r.token === token);
+    return rec ? withoutToken(rec) : null;
   }
 }
 
@@ -367,7 +377,7 @@ describe("LAN bridge authentication deadline", () => {
 
     expect(await tokens.list()).toEqual([]);
     expect(session.state).toBe("unauthenticated");
-    expect(session.token).toBeNull();
+    expect(session.verifier).toBeNull();
     expect(client.messages.some((m) => m.type === "pairAccepted")).toBe(false);
   });
 
@@ -390,7 +400,7 @@ describe("LAN bridge authentication deadline", () => {
     await settle();
 
     expect(session.state).toBe("unauthenticated");
-    expect(session.token).toBeNull();
+    expect(session.verifier).toBeNull();
     expect(tokens.touchCalls).toBe(0);
     // The device's credential is untouched: it reconnects and authenticates.
     expect(await tokens.list()).toHaveLength(1);
@@ -466,7 +476,7 @@ describe("LAN bridge authentication deadline", () => {
     await settle();
 
     expect(session.state).toBe("unauthenticated");
-    expect(session.token).toBeNull();
+    expect(session.verifier).toBeNull();
     expect(tokens.touchCalls).toBe(0);
   });
 

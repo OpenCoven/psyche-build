@@ -98,7 +98,7 @@ describe('Tauri physical terminal panes', () => {
     const preparePanePlacement = compileFunction<(
       threadId: string, projectId: string, worktreePath: string,
     ) => { value: { root: typeof root; focusedLeafId: string } } | null>(
-      `(() => { ${functionSource('paneAnchor')}; return ${functionSource('preparePanePlacement')}; })()`,
+      `(() => { ${functionSource('browserDockId')}; ${functionSource('paneAnchor')}; return ${functionSource('preparePanePlacement')}; })()`,
       {
         findThread: () => null,
         paneLayoutKey,

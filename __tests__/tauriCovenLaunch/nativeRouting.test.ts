@@ -173,7 +173,7 @@ describe('native Coven launch routing', () => {
       value: typeof project,
       attached: typeof session,
     ) => Promise<Record<string, unknown> | null>>(functionSource('openCovenSession'), {
-      PsycheSessions: { isSafeCovenSessionId: () => true },
+      PsycheSessions: { isSafeCovenSessionId: () => true, isPlaceholderName: () => false },
       setStatus: () => undefined,
       state: { env: { coven_path: '/bin/coven' } },
       findCovenAttachment: () => null,

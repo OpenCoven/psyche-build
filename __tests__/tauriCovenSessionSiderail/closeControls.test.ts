@@ -643,6 +643,12 @@ describe('Tauri Coven session project rail', () => {
     expect(styles).toMatch(/\.session-row\s*\{\s*min-height:\s*var\(--session-row-h\);/);
     // Selection is a neutral fill; only the focus bar is violet.
     expect(styles).toMatch(/\.session-row\.active\s*\{[^}]*background:\s*var\(--surface-3\);/s);
+    // The rule that wins: well clear of the hover fill, so the focused session stands out.
+    const fill = Number(styles.match(/--focused-row-fill: rgba\(var\(--rgb-ink\), ([\d.]+)\);/)?.[1]);
+    const hover = Number(styles.match(/--hover-fill: rgba\(var\(--rgb-ink\), ([\d.]+)\);/)?.[1]);
+    expect(fill).toBeGreaterThanOrEqual(hover * 3);
+    expect(styles.slice(styles.lastIndexOf('\n.session-row.active {')).split('}')[0])
+      .toContain('background: var(--focused-row-fill);');
     expect(styles).toMatch(/\.session-glyph\.git-dirty\s*\{\s*color:\s*var\(--warn\);/);
     expect(styles).toMatch(/\.session-disclosure\s*\{[^}]*background:\s*transparent;/s);
     expect(styles).toMatch(

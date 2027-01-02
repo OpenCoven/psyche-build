@@ -17,6 +17,20 @@ const dependencyReviewWorkflowPath = path.resolve(
   '.github/workflows/dependency-review.yml',
 );
 const dependabotConfigPath = path.resolve('.github/dependabot.yml');
+const advisoriesWorkflowPath = path.resolve('.github/workflows/advisories.yml');
+const denyConfigPath = path.resolve('native/desktop/psyche-build-tauri/src-tauri/deny.toml');
+
+// The desktop crate's direct Windows dependencies that must stay on wry's line.
+const wryMatchedWindowsCrates = ['webview2-com', 'windows'];
+
+// One `- dependency-name:` entry of a Dependabot ignore block, without comments,
+// so a rule is checked only against the entry it belongs to.
+function ignoreEntry(ignoreBlock: string, name: string): string {
+  const entries = ignoreBlock
+    .replace(/^ *#.*\n/gm, '')
+    .split(/^(?= {6}- dependency-name: )/m);
+  return entries.find((entry) => entry.startsWith(`      - dependency-name: ${name}\n`)) ?? '';
+}
 
 // Every workflow and local composite action, so a newly added file cannot
 // escape the commit-pinning contract by not being named here.
@@ -373,6 +387,89 @@ describe('security and supply-chain baseline contract', () => {
     expect(workflow).not.toContain('secrets.');
   });
 
+  it('checks locked dependencies against published advisories every week, read-only', () => {
+    const workflow = readFileSync(advisoriesWorkflowPath, 'utf8');
+
+    // Weekly, on demand, and when a lockfile or the configuration changes. A
+    // pull request runs with the read-only token, never in the base's context.
+    expect(workflow).toMatch(/^  schedule:\n(?:    #[^\n]*\n)*    - cron: '\d+ \d+ \* \* 1'\n/m);
+    expect(workflow).toMatch(/^  workflow_dispatch:\n/m);
+    expect(workflow).toMatch(/^  pull_request:\n    paths:\n/m);
+    expect(workflow).not.toContain('pull_request_target');
+    for (const lockfile of [
+      'pnpm-lock.yaml',
+      'docs/pnpm-lock.yaml',
+      'native/desktop/psyche-build-tauri/src-tauri/Cargo.lock',
+      'native/desktop/psyche-build-tauri/src-tauri/deny.toml',
+    ]) {
+      expect(workflow).toContain(`      - '${lockfile}'\n`);
+    }
+    expect(workflow).toMatch(/^permissions:\n  contents: read\n\n/m);
+    expect(workflow).not.toMatch(/: write/);
+    expect(workflow).not.toContain('secrets.');
+    const checkouts = workflow.match(/uses: actions\/checkout@/g) ?? [];
+    expect(checkouts).toHaveLength(2);
+    expect(workflow.match(/persist-credentials: false/g) ?? []).toHaveLength(checkouts.length);
+    expect(workflow.match(/timeout-minutes: \d+/g) ?? []).toHaveLength(2);
+
+    // Rust: one exact cargo-deny release from its own lockfile, on the pinned
+    // toolchain, checking advisories only, without updating Cargo.lock.
+    expect(workflow).toContain(`toolchain: ${rustToolchainChannel()}`);
+    expect(workflow).toMatch(/cargo install --locked cargo-deny --version \d+\.\d+\.\d+\n/);
+    expect(workflow).toContain(
+      'cargo deny --manifest-path native/desktop/psyche-build-tauri/src-tauri/Cargo.toml --locked check advisories',
+    );
+    // npm: both lockfiles, failing on high and critical, each in its own step
+    // so a failure in one still reports the other.
+    expect(workflow).toContain('        run: pnpm audit --audit-level high\n');
+    expect(workflow).toMatch(
+      /^        if: \$\{\{ !cancelled\(\) \}\}\n        run: pnpm --dir docs audit --audit-level high\n/m,
+    );
+
+    const deny = readFileSync(denyConfigPath, 'utf8');
+    expect(deny).not.toMatch(/^\s*db-path\s*=/m);
+    // Every advisory fails the check wherever the crate sits in the graph, and
+    // so does an ignore that no longer matches anything.
+    const [settings, ...entries] = deny.split(/^\[\[advisories\.ignore\]\]\n/m);
+    expect(settings).toMatch(
+      /^\[advisories\]\nversion = 2\nyanked = "deny"\nunmaintained = "all"\nunsound = "all"\nunused-ignored-advisory = "deny"\n/m,
+    );
+    expect(settings).not.toMatch(/^ignore\s*=/m);
+    // Each ignore is its own table: an advisory carries a reason, the crates
+    // allowed to bring it in, and an expiry; a yanked crate carries a reason.
+    const ignores = entries.map((entry) => {
+      const fields = new Map<string, unknown>();
+      for (const line of entry.split('\n')) {
+        if (line === '' || line.startsWith('#')) continue;
+        const field = /^([a-z]+) = (.+)$/.exec(line);
+        expect(field, `unexpected line in an ignore: ${line}`).not.toBeNull();
+        fields.set(field![1], JSON.parse(field![2]));
+      }
+      return fields;
+    });
+    expect(ignores.length).toBeGreaterThan(0);
+    const ignoredIds: string[] = [];
+    for (const fields of ignores) {
+      const id = fields.get('id');
+      const reason = fields.get('reason');
+      expect(typeof reason === 'string' && reason.length > 40, `${String(id ?? fields.get('crate'))} needs a reason`).toBe(true);
+      if (id === undefined) {
+        expect([...fields.keys()].sort()).toEqual(['crate', 'reason']);
+        expect(fields.get('crate')).toMatch(/^[a-z0-9_-]+@\d+\.\d+\.\d+$/);
+        continue;
+      }
+      expect([...fields.keys()].sort()).toEqual(['allow', 'expiry', 'id', 'reason']);
+      expect(id).toMatch(/^RUSTSEC-\d{4}-\d{4}$/);
+      ignoredIds.push(id as string);
+      const allow = fields.get('allow');
+      expect(Array.isArray(allow) && allow.length > 0, `${id} needs an allow list`).toBe(true);
+      expect(fields.get('expiry'), `${id} needs an expiry date`).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    }
+    // Every advisory the file names is one it ignores, once.
+    const namedIds = [...deny.matchAll(/RUSTSEC-\d{4}-\d{4}/g)].map(([id]) => id);
+    expect(ignoredIds.sort()).toEqual([...new Set(namedIds)].sort());
+  });
+
   it('schedules grouped weekly Dependabot updates for every lockfile-owning ecosystem', () => {
     const config = readFileSync(dependabotConfigPath, 'utf8');
     const entries = config.split(/^  - package-ecosystem: /m).slice(1);
@@ -429,9 +526,41 @@ describe('security and supply-chain baseline contract', () => {
         .find((entry) => entry.startsWith('cargo\n')) ?? '';
     const ignoreBlock = /^    ignore:\n((?: {6}.*\n| *#.*\n)+)/m.exec(cargoEntry)?.[1] ?? '';
     const ignored = [...ignoreBlock.matchAll(/^ {6}- dependency-name: (\S+)$/gm)].map(([, name]) => name);
-    expect(ignored.sort()).toEqual(heldPins.sort());
+    expect(ignored.sort()).toEqual([...heldPins, ...wryMatchedWindowsCrates].sort());
     // Ignore the whole crate, not a version range, so no bump of a held pin
     // can arrive on its own.
-    expect(ignoreBlock).not.toMatch(/versions:|update-types:/);
+    for (const name of heldPins) {
+      expect(ignoreEntry(ignoreBlock, name)).not.toMatch(/versions:|update-types:/);
+    }
+  });
+
+  it('keeps the Windows crates that must match wry on their line', () => {
+    // The app's direct webview2-com and windows dependencies have to be on the
+    // same line as the ones wry uses, or the Windows build fails on mismatched
+    // types. Dependabot moved them alone in #487 and #653. A patch release on
+    // the line is safe, so only an update that leaves the line is ignored.
+    const manifest = readFileSync(
+      path.resolve('native/desktop/psyche-build-tauri/src-tauri/Cargo.toml'),
+      'utf8',
+    );
+    const windowsDependencies =
+      /^\[target\.'cfg\(target_os = "windows"\)'\.dependencies\]\n((?:(?!\[).*\n)*)/m.exec(manifest)?.[1] ?? '';
+    const config = readFileSync(dependabotConfigPath, 'utf8');
+    const cargoEntry =
+      config
+        .split(/^  - package-ecosystem: /m)
+        .find((entry) => entry.startsWith('cargo\n')) ?? '';
+    const ignoreBlock = /^    ignore:\n((?: {6}.*\n| *#.*\n)+)/m.exec(cargoEntry)?.[1] ?? '';
+
+    for (const name of wryMatchedWindowsCrates) {
+      expect(windowsDependencies).toMatch(new RegExp(`^${name} *=`, 'm'));
+      const entry = ignoreEntry(ignoreBlock, name);
+      expect(entry).toMatch(
+        /^ {8}update-types: \["version-update:semver-major", "version-update:semver-minor"\]$/m,
+      );
+      expect(entry).not.toMatch(/semver-patch|versions:/);
+      // A repeated key would leave only the last one in force.
+      expect(entry.match(/update-types:/g)).toHaveLength(1);
+    }
   });
 });

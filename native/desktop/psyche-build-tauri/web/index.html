@@ -457,6 +457,17 @@
               <button id="projects-location-choose" class="support-button" type="button">Choose…</button>
             </div>
           </section>
+          <section class="settings-section" aria-labelledby="settings-sessions-title">
+            <h3 class="settings-section-title" id="settings-sessions-title">Sessions</h3>
+            <label class="settings-choice">
+              <span>Name sessions automatically</span>
+              <select id="session-titles" aria-describedby="session-titles-note">
+                <option value="off">Off</option>
+                <option value="device" selected>On this device</option>
+              </select>
+            </label>
+            <p class="settings-note" id="session-titles-note">Uses the title an agent sets for its terminal. Names you type are never replaced.</p>
+          </section>
           <section class="settings-section" aria-labelledby="settings-terminal-title">
             <h3 class="settings-section-title" id="settings-terminal-title">Terminal</h3>
             <label class="update-checks-row" title="Faint text after the cursor: → takes it, ⌥→ a word. Only files in the project are suggested.">

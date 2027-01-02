@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+### Added
+
+- A new session appears in the sidebar at once, below the project's other sessions and selected, while its shell is still starting. If it cannot start, the row goes away and the error is shown.
+- Sessions can be put in any order: drag a row within its project, or press ⌥↑ or ⌥↓ on it. The order is saved.
+- Sessions name themselves after the agent they run, then by the title that agent sets for its terminal. Settings can turn this off.
+- Every project heading in the sidebar has a + after its browser button that starts a session in that project.
+- Any project can be closed from the project menu in the title bar, also one without sessions. Its button has to be held while it fills, and says how many running terminals it will stop; letting go early closes nothing.
+
+### Changed
+
+- A new session opens in its own column to the right of the panes already open, left of the browser if that is on the right edge. Before, it opened below the focused pane; it still does when another column does not fit.
+- Sessions stay where they are in the sidebar. Before, selecting one or a change in its status moved it. The focused session's row has a stronger background.
+- Beside an open sidebar, the project selector fills its space instead of changing width with its text. Its menu keeps the sidebar's width when the sidebar is collapsed.
+- **Only** in the project menu is now an icon.
+
+### Fixed
+
+- Double-clicking a session's name renames it, whether or not the session is selected. Before, the terminal took the keyboard back and closed the name field.
+- Two sessions started at the same moment both keep their pane.
+- When a project cannot be closed, the window says why. Before, nothing happened.
+- If `tmux` or `ps` hangs while the app looks up what each session runs, the app gives up after a minute and looks up once at a time. Before, more and more lookups waited behind it.
+- iOS: a terminal no longer stays blank when its first output reaches the phone just before the answer that opens it.
+
 ## [0.0.6] - 2026-12-25
 
 **Hardening release for the macOS public beta on Apple silicon.** This release adds no features. In the app, Control keys typed in a terminal reach the shell, where ⌃W used to close the whole project; a terminal whose connection failed reconnects instead of being treated as ended; and the app framework moves past a published advisory. In the terminal cockpit run from a source checkout, the iOS pairing bridge and the local daemon are tightened. Keep your saved workspace in place when upgrading.

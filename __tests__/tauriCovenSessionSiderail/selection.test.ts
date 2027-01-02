@@ -224,12 +224,12 @@ describe('Tauri Coven session project rail', () => {
     expect(localRow.querySelector('.session-close')).toBe(close);
     expect(localRow.getAttribute('role')).toBe('treeitem');
     expect(localRow.getAttribute('aria-selected')).toBe('true');
-    expect(localRow.getAttribute('aria-keyshortcuts')).toBe('Delete');
+    expect(localRow.getAttribute('aria-keyshortcuts')).toBe('F2 Alt+ArrowUp Alt+ArrowDown Delete');
     expect(localRow.classList.contains('active')).toBe(true);
     expect(localRow.getAttribute('aria-current')).toBe('true');
     expect(close?.getAttribute('tabindex')).toBe('-1');
     await localRow.emit('click');
-    expect(renderer.settings.selectedSessionKey).toContain('psyche:/alpha');
+    expect(renderer.settings.selectedSessionKey).toBe('psyche:local');
     expect(renderer.saveSettings).toHaveBeenCalled();
     expect(renderer.setActiveProject).toHaveBeenCalledWith('alpha');
     expect(renderer.focusThread).toHaveBeenCalledWith('local');
@@ -332,6 +332,7 @@ describe('Tauri Coven session project rail', () => {
         id: 'alpha',
         name: 'Alpha',
         root: '/alpha',
+        sessionOrder: ['psyche:first', 'psyche:second'],
         selectedWorktreePath: '/alpha',
         worktrees: [{
           path: '/alpha',

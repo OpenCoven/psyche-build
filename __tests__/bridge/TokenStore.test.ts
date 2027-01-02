@@ -36,9 +36,9 @@ describe("TokenStore", () => {
     const { TokenStore } = await import("../../src/services/bridge/TokenStore");
     const store = new TokenStore();
     const rec = await store.issue("ios-1", "iPad");
-    expect(await store.revoke(rec.token)).toBe(true);
+    expect(await store.revoke(rec.device.verifier)).toBe(true);
     expect(await store.validate(rec.token)).toBeNull();
-    expect(await store.revoke(rec.token)).toBe(false); // already gone
+    expect(await store.revoke(rec.device.verifier)).toBe(false); // already gone
   });
 
   it("lists multiple devices and persists across instances", async () => {
@@ -53,15 +53,15 @@ describe("TokenStore", () => {
     expect((await b.list()).length).toBe(2);
   });
 
-  it("touch updates lastSeenAt without changing token", async () => {
+  it("touch updates lastSeenAt without changing the device", async () => {
     const { TokenStore } = await import("../../src/services/bridge/TokenStore");
     const store = new TokenStore();
     const rec = await store.issue("ios-1", "iPad");
-    const before = rec.lastSeenAt;
+    const before = rec.device.lastSeenAt;
     await new Promise(r => setTimeout(r, 10));
-    await store.touch(rec.token);
+    await store.touch(rec.device.verifier);
     const after = await store.validate(rec.token);
-    expect(after?.token).toBe(rec.token);
+    expect(after?.verifier).toBe(rec.device.verifier);
     expect(after?.lastSeenAt).not.toBe(before);
   });
 
@@ -115,7 +115,7 @@ describe("TokenStore", () => {
   it.each([
     ["an empty file", ""],
     ["a list with no version", '{"devices":[]}'],
-    ["a later version", '{"version":2,"devices":[]}'],
+    ["a later version", '{"version":3,"devices":[]}'],
     ["a list that is not an array", '{"version":1,"devices":{}}'],
     ["JSON that is not an object", "null"],
   ])("does not read %s as an empty device list", async (_label, contents) => {
@@ -177,7 +177,7 @@ describe("TokenStore", () => {
     const fault = { code: "ENOSPC" as const, afterBytes: 5, matches: (target: string) => target === tokensPath, landed: 0 };
     setAtomicWriteFaultForRecoveryHarness(fault);
     try {
-      await expect(store.revoke(device.token)).rejects.toThrow("Could not write bridge device store (ENOSPC)");
+      await expect(store.revoke(device.device.verifier)).rejects.toThrow("Could not write bridge device store (ENOSPC)");
     } finally {
       setAtomicWriteFaultForRecoveryHarness(undefined);
     }
@@ -186,7 +186,7 @@ describe("TokenStore", () => {
     // the caller was told the revocation failed, and the device is still paired.
     expect((await store.validate(device.token))?.clientId).toBe("ios-1");
     expect((await new TokenStore().validate(device.token))?.clientId).toBe("ios-1");
-    expect(await store.revoke(device.token)).toBe(true);
+    expect(await store.revoke(device.device.verifier)).toBe(true);
     expect(await new TokenStore().validate(device.token)).toBeNull();
   });
 
@@ -197,7 +197,7 @@ describe("TokenStore", () => {
     expect((await running.validate(device.token))?.clientId).toBe("ios-1");
 
     // A second store on the same file stands in for a second cockpit.
-    expect(await new TokenStore().revoke(device.token)).toBe(true);
+    expect(await new TokenStore().revoke(device.device.verifier)).toBe(true);
 
     expect(await running.validate(device.token)).toBeNull();
   });
@@ -214,6 +214,6 @@ describe("TokenStore", () => {
 
     const fresh = new TokenStore();
     const devices = await fresh.list();
-    expect(devices.map((d) => d.token).sort()).toEqual(issued.map((d) => d.token).sort());
+    expect(devices.map((d) => d.verifier).sort()).toEqual(issued.map((d) => d.device.verifier).sort());
   });
 });

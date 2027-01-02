@@ -85,12 +85,12 @@ describe('looking up what sessions run', () => {
     const renderSessionList = vi.fn();
     const scheduleShellSuggestion = vi.fn();
     const api = Function(
-      'state', 'document', 'invoke', 'findThread', 'syncThreadPaneMetadata', 'renderSessionList', 'PsycheSessions', 'scheduleShellSuggestion',
-      `"use strict"; var SESSION_ACTIVITY_DELAY_MS = 500, SESSION_ACTIVITY_SOON_MS = 250, SESSION_ACTIVITY_INTERVAL_MS = 2500, sessionActivityTimer = 0, sessionActivityAt = 0;
+      'state', 'document', 'invoke', 'findThread', 'syncThreadPaneMetadata', 'renderSessionList', 'PsycheSessions', 'scheduleShellSuggestion', 'nameSessionOnDevice',
+      `"use strict"; var SESSION_ACTIVITY_DELAY_MS = 500, SESSION_ACTIVITY_SOON_MS = 250, SESSION_ACTIVITY_INTERVAL_MS = 2500, sessionActivityTimer = 0, sessionActivityAt = 0, sessionActivityBusy = false, sessionActivityNext = null;
       ${functionSource('scheduleSessionActivity')}
       ${functionSource('refreshSessionActivity')}
       return { scheduleSessionActivity, refreshSessionActivity };`,
-    )({ threads }, document, invoke, (id: string) => threads.find((thread) => thread.id === id) ?? null, syncThreadPaneMetadata, renderSessionList, sessions, scheduleShellSuggestion);
+    )({ threads }, document, invoke, (id: string) => threads.find((thread) => thread.id === id) ?? null, syncThreadPaneMetadata, renderSessionList, sessions, scheduleShellSuggestion, () => false);
     const whileAsking = (callback: () => void) => { during = callback; };
     return { ...api, document, answers, invoke, syncThreadPaneMetadata, renderSessionList, scheduleShellSuggestion, whileAsking };
   }
@@ -152,6 +152,39 @@ describe('looking up what sessions run', () => {
     }
   });
 
+  it('asks one question at a time, however long the answer takes', async () => {
+    vi.useFakeTimers({ now: 100_000 });
+    try {
+      const { scheduleSessionActivity, invoke } = page([]);
+      let answer = (_sessions: unknown[]) => {};
+      let fail = (_error: Error) => {};
+      const slowly = () => new Promise<unknown[]>((resolve, reject) => { answer = resolve; fail = reject; });
+      invoke.mockImplementationOnce(slowly).mockImplementationOnce(slowly);
+      scheduleSessionActivity();
+      await vi.advanceTimersByTimeAsync(500);
+      for (let index = 0; index < 20; index += 1) {
+        scheduleSessionActivity(index === 3);
+        await vi.advanceTimersByTimeAsync(3_000);
+      }
+      expect(invoke).toHaveBeenCalledTimes(1);
+      // What was asked for meanwhile is looked up once, as soon as Enter asks for it.
+      answer([]);
+      await vi.advanceTimersByTimeAsync(249);
+      expect(invoke).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(invoke).toHaveBeenCalledTimes(2);
+      // A failure lets the next one through too.
+      scheduleSessionActivity();
+      fail(new Error('tmux took too long'));
+      await vi.advanceTimersByTimeAsync(2_500);
+      expect(invoke).toHaveBeenCalledTimes(3);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(invoke).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('notes which shells wait at their prompt, and where', async () => {
     const threads = [{ id: 'a' }, { id: 'b' }] as Array<Record<string, unknown>>;
     const { refreshSessionActivity, answers, scheduleShellSuggestion } = page(threads);
@@ -178,7 +211,8 @@ describe('looking up what sessions run', () => {
 
   it('keeps command lines on the native side', () => {
     const payload = native.slice(native.indexOf('pub(crate) struct NativeSessionActivity'), native.indexOf('#[derive(Debug, PartialEq, Eq)]'));
-    expect([...payload.matchAll(/pub\(crate\) (\w+):/g)].map((match) => match[1])).toEqual(['id', 'agent', 'at_prompt', 'cwd']);
+    expect([...payload.matchAll(/pub\(crate\) (\w+):/g)].map((match) => match[1])).toEqual(['id', 'agent', 'at_prompt', 'cwd', 'title']);
+    expect(native).toContain('before.1.as_ref() != Some(title) && !is_agent_command(title)');
     expect(payload).toContain("agent: Option<&'static str>");
     expect(native).toContain('ensure_trusted_caller(webview.label())?;');
     expect(native).toContain('tmux_off_main_thread(read_session_activity).await');

@@ -10,6 +10,7 @@ export {
 } from "./pane-footer.mjs";
 
 export {
+  addColumn,
   canFit,
   createLeaf,
   dockRight,

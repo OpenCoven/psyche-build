@@ -536,6 +536,25 @@ kbd {
 }
 .session-row-wrap .session-row { padding-right: var(--session-close-space); }
 .session-row.inline-edit-hidden { visibility: hidden; }
+/* Dragging a session: the row fades where it was, and a line shows where it
+   will land. */
+.session-list.is-reordering,
+.session-list.is-reordering .session-row { cursor: grabbing; user-select: none; -webkit-user-select: none; }
+.session-row-wrap.is-dragged .session-row { opacity: 0.45; }
+.session-row-wrap.is-drop-before::after,
+.session-row-wrap.is-drop-after::after {
+  content: "";
+  position: absolute;
+  z-index: 2;
+  right: 4px;
+  left: 0;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--accent);
+  pointer-events: none;
+}
+.session-row-wrap.is-drop-before::after { top: -1px; }
+.session-row-wrap.is-drop-after::after { bottom: -1px; }
 .session-row-wrap > .inline-edit {
   position: absolute;
   z-index: 1;
@@ -4374,6 +4393,7 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
 
 /* Project row controls: the Show indicator while panes are hidden, then the
    browser toggle. Pressed matches the Sessions / Files switch above. */
+.session-project-new,
 .session-project-panes,
 .session-project-browser {
   flex: none;
@@ -4391,6 +4411,7 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
 }
 
 /* Icons are masks in currentColor, so the rows stay free of markup strings. */
+.session-project-new::before,
 .session-project-panes::before,
 .session-project-browser::before {
   content: "";
@@ -4402,6 +4423,7 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
   mask: var(--project-control-icon) center / contain no-repeat;
 }
 
+.session-project-new { --project-control-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round'%3E%3Cpath d='M8 3v10M3 8h10'/%3E%3C/svg%3E"); }
 .session-project-panes { --project-control-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1.6 8S3.9 3.9 8 3.9 14.4 8 14.4 8 12.1 12.1 8 12.1 1.6 8 1.6 8Z'/%3E%3Ccircle cx='8' cy='8' r='1.8'/%3E%3C/svg%3E"); }
 .session-project-browser { --project-control-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.3' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='8' cy='8' r='6'/%3E%3Cpath d='M2 8h12M8 2c1.8 1.7 2.7 3.7 2.7 6S9.8 12.3 8 14C6.2 12.3 5.3 10.3 5.3 8S6.2 3.7 8 2Z'/%3E%3C/svg%3E"); }
 
@@ -4419,6 +4441,7 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
   letter-spacing: normal;
 }
 
+.session-project-new:hover,
 .session-project-panes:hover,
 .session-project-browser:hover {
   background: var(--surface-3);
@@ -4431,6 +4454,7 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
   color: var(--text);
 }
 
+.session-project-new:focus-visible,
 .session-project-panes:focus-visible,
 .session-project-browser:focus-visible {
   outline: none;
@@ -4556,6 +4580,7 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
   --faint: #6c675f;
   --hover-fill: rgba(var(--rgb-ink), 0.045);
   --active-fill: rgba(var(--rgb-ink), 0.075);
+  --focused-row-fill: rgba(var(--rgb-ink), 0.15);
   --accent-soft: rgba(var(--rgb-accent), 0.14);
   --accent-line: rgba(var(--rgb-accent), 0.32);
   --focus-ring: 0 0 0 3px rgba(var(--rgb-accent), 0.22);
@@ -4733,7 +4758,8 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  max-width: calc(var(--sidebar-w) - var(--toggle-x) - 30px - 64px);
+  /* The whole space, so its text never sets its width. */
+  width: calc(var(--sidebar-w) - var(--toggle-x) - 30px - 64px);
   height: 28px;
   margin-top: calc((var(--titlebar-h) + var(--inset-gap) - 1px - 28px) / 2);
   margin-left: calc(var(--toggle-x) + 30px);
@@ -4748,7 +4774,7 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
   letter-spacing: -0.012em;
   -webkit-app-region: no-drag;
 }
-.app[data-sidebar="collapsed"] .project-select { max-width: min(420px, 50vw); }
+.app[data-sidebar="collapsed"] .project-select { width: auto; max-width: min(420px, 50vw); }
 .project-select:hover,
 .project-select[aria-expanded="true"] { background: var(--hover-fill); }
 .project-select:focus-visible { outline: none; box-shadow: var(--focus-ring); }
@@ -4777,12 +4803,12 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
 .app[data-sidebar="collapsed"] .project-select-filter,
 .app[data-sidebar="collapsed"] .project-select-more,
 .app:not([data-sidebar="collapsed"]) .project-select-name { display: none; }
-.project-select-chevron { flex: none; color: var(--faint); }
+.project-select-chevron { flex: none; margin-left: auto; color: var(--faint); }
 .project-select:hover .project-select-chevron,
 .project-select[aria-expanded="true"] .project-select-chevron { color: var(--muted); }
 
-/* Open, the menu lines up with the New Session button and stays inside the
-   sidebar. Collapsed, it hangs from the selector. */
+/* Open, the menu lines up with the New Session button and fills the sidebar.
+   Collapsed, it hangs from the selector at the same width. */
 .project-menu {
   position: fixed;
   top: calc(var(--titlebar-h) + 4px);
@@ -4808,7 +4834,6 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
 .project-menu:focus { outline: none; }
 .app[data-sidebar="collapsed"] .project-menu {
   left: calc(var(--toggle-x) + 30px);
-  width: 256px;
 }
 @keyframes project-menu-in {
   from { opacity: 0; transform: translateY(-4px) scale(0.985); }
@@ -4887,20 +4912,23 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
   background: var(--project-check) center / 10px no-repeat var(--accent);
   --project-check: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3 8.5 3.3 3.3L13 5'/%3E%3C/svg%3E");
 }
-/* Beside the box while its project is pointed at: list that project alone. */
+/* Beside the box while its project is pointed at: list that project alone, or
+   close it. */
 .project-menu-row { position: relative; }
 .project-menu-row > .project-menu-item { padding-right: 10px; }
 .project-menu-row:hover > .project-menu-item,
 .project-menu-row:focus-within > .project-menu-item { background: var(--active-fill); color: var(--text); }
-/* Room for Only after the last text: the hint when there is one, else the name. */
+/* Room for both after the last text: the hint when there is one, else the name. */
 .project-menu-row:hover .project-menu-item > :last-child,
-.project-menu-row:focus-within .project-menu-item > :last-child { margin-right: 40px; }
-.project-menu-only {
+.project-menu-row:focus-within .project-menu-item > :last-child { margin-right: 52px; }
+.project-menu-only,
+.project-menu-close {
   position: absolute;
   top: 6px;
   right: 31px;
+  width: 22px;
   height: 22px;
-  padding: 0 7px;
+  padding: 0;
   border: 0;
   border-radius: 6px;
   background: transparent;
@@ -4909,13 +4937,127 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
   font-size: 11.5px;
   opacity: 0;
 }
-.project-menu-row:hover .project-menu-only:not(:disabled),
-.project-menu-row:focus-within .project-menu-only:not(:disabled) { opacity: 1; }
+.project-menu-only { right: 55px; }
+.project-menu-row:hover > button:not(:disabled),
+.project-menu-row:focus-within > button:not(:disabled) { opacity: 1; }
 .project-menu-only:hover,
-.project-menu-only:focus {
+.project-menu-only:focus,
+.project-menu-close:hover,
+.project-menu-close:focus {
   outline: none;
   background: var(--hover-fill);
   color: var(--text);
+}
+.project-menu-only::before,
+.project-menu-close::before {
+  content: "";
+  display: block;
+  height: 100%;
+  background: currentColor;
+}
+.project-menu-only::before {
+  -webkit-mask: var(--project-only) center / 14px no-repeat;
+          mask: var(--project-only) center / 14px no-repeat;
+  --project-only: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 5.5v-2a1 1 0 0 1 1-1h2M10.5 2.5h2a1 1 0 0 1 1 1v2M13.5 10.5v2a1 1 0 0 1-1 1h-2M5.5 13.5h-2a1 1 0 0 1-1-1v-2'/%3E%3Ccircle cx='8' cy='8' r='2' fill='black' stroke='none'/%3E%3C/svg%3E");
+}
+.project-menu-close::before {
+  -webkit-mask: var(--project-close) center / 12px no-repeat;
+          mask: var(--project-close) center / 12px no-repeat;
+  --project-close: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round'%3E%3Cpath d='m4 4 8 8M12 4l-8 8'/%3E%3C/svg%3E");
+}
+/* Pressed, Close widens over Only into a small glass tank. While it is held a
+   red liquid pours in from the pointer's side and levels out as it reaches the
+   top; let go early and it drains. Only transform and opacity ever move. */
+.project-menu-close.is-open,
+.project-menu-close.is-open:focus {
+  z-index: 1;
+  width: 104px;
+  border-radius: 8px;
+  background: linear-gradient(rgb(24, 9, 12), rgb(52, 19, 24));
+  color: #fff;
+  font-weight: 650;
+  box-shadow:
+    0 0 0 1px rgba(248, 113, 113, 0.42),
+    0 1px 0 1px rgba(255, 255, 255, 0.07),
+    0 5px 12px -2px rgba(0, 0, 0, 0.6);
+  opacity: 1;
+  transform-origin: 100% 50%;
+  animation: project-close-open 160ms cubic-bezier(0.2, 0.9, 0.25, 1);
+}
+.project-menu-close.is-open::before { display: none; }
+.project-menu-row:has(> .is-open) .project-menu-item > :last-child { margin-right: 114px; }
+.project-menu-close-label {
+  position: absolute;
+  inset: 0;
+  line-height: 22px;
+  text-align: center;
+  text-shadow: 0 1px 2px rgba(60, 0, 8, 0.85);
+  white-space: nowrap;
+}
+.project-menu-liquid {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border-radius: inherit;
+  isolation: isolate;
+}
+/* The glass in front: a shine along the top, shade at the rim. */
+.project-menu-close.is-open .project-menu-liquid::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: linear-gradient(rgba(255, 255, 255, 0.2), rgba(255, 255, 255, 0.03) 42%, transparent 43%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.2),
+    inset 0 -4px 6px -2px rgba(40, 0, 8, 0.6),
+    inset 3px 0 5px -3px rgba(0, 0, 0, 0.6),
+    inset -3px 0 5px -3px rgba(0, 0, 0, 0.6);
+}
+.project-menu-liquid-body {
+  position: absolute;
+  inset: -5px -12px -14px;
+  transform: translateY(42px) rotate(-11deg);
+  transition: transform 260ms cubic-bezier(0.4, 0, 0.7, 0.4);
+}
+.project-menu-close.is-holding .project-menu-liquid-body {
+  transform: none;
+  transition: transform 900ms linear;
+}
+/* Two swells run against each other, the darker one behind and a little higher. */
+.project-menu-liquid-body::before,
+.project-menu-liquid-body::after {
+  content: "";
+  position: absolute;
+  inset: 0 -48px;
+}
+.project-menu-liquid-body::before {
+  top: -3px;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='48' height='60'%3E%3Cpath d='M0 4Q12-2 24 4T48 4V60H0Z' fill='%237d1420'/%3E%3C/svg%3E") 0 0 / 48px 60px repeat-x;
+}
+.project-menu-liquid-body::after {
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='60'%3E%3Cdefs%3E%3ClinearGradient id='a' x2='0' y2='1'%3E%3Cstop stop-color='%23d8303f'/%3E%3Cstop offset='.5' stop-color='%23951a29'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cpath d='M0 4Q8 0 16 4T32 4V60H0Z' fill='url(%23a)'/%3E%3Cpath d='M0 4Q8 0 16 4T32 4' fill='none' stroke='%23ffa3a3' stroke-width='1.1'/%3E%3Cg fill='%23ffc2c2'%3E%3Ccircle cx='7' cy='17' r='1.1' opacity='.55'/%3E%3Ccircle cx='21' cy='12' r='.8' opacity='.5'/%3E%3Ccircle cx='27' cy='23' r='1.3' opacity='.4'/%3E%3C/g%3E%3C/svg%3E") 0 0 / 32px 60px repeat-x;
+}
+.project-menu-close.is-open .project-menu-liquid-body::before { animation: project-liquid-back 1300ms linear infinite; }
+.project-menu-close.is-open .project-menu-liquid-body::after { animation: project-liquid-front 720ms linear infinite; }
+@keyframes project-close-open {
+  from { opacity: 0.4; transform: scale(0.7, 0.92); }
+  to   { opacity: 1; transform: none; }
+}
+@keyframes project-liquid-back {
+  from { transform: none; }
+  to   { transform: translateX(48px); }
+}
+@keyframes project-liquid-front {
+  from { transform: none; }
+  to   { transform: translateX(-32px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .project-menu-close.is-open,
+  .project-menu-close.is-open .project-menu-liquid-body::before,
+  .project-menu-close.is-open .project-menu-liquid-body::after { animation: none; }
+  .project-menu-liquid-body { transform: translateY(31px); }
+  .project-menu-close.is-holding .project-menu-liquid-body { transform: none; }
 }
 .project-menu-all .project-menu-mark {
   background: var(--muted);
@@ -5240,8 +5382,10 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
 }
 .session-row:hover,
 .session-row-wrap:hover .session-row:not(.active) { background: var(--hover-fill); }
+/* The session with the keyboard: plainly stronger than a row under the pointer. */
 .session-row.active {
-  background: var(--active-fill);
+  border-color: rgba(var(--rgb-ink), 0.1);
+  background: var(--focused-row-fill);
   color: var(--text);
 }
 .session-title { font-weight: 500; }
@@ -5410,6 +5554,24 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
 }
 .settings-section:has(> .update-checks-row[hidden]) { display: none; }
 .settings-card .update-checks-row { padding: 0; color: var(--text-soft); font-size: 12.5px; }
+.settings-choice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--text-soft);
+  font-size: 12.5px;
+}
+.settings-choice select {
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  background: rgb(var(--rgb-s1));
+  color: var(--text);
+  font: inherit;
+}
+.settings-note { margin: 8px 0 0; color: var(--muted); font-size: 12px; line-height: 1.5; }
 .app .support-button {
   height: 30px;
   padding: 0 12px;
