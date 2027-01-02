@@ -1870,7 +1870,7 @@ final class ConnectionManagerTests: XCTestCase {
         }
     }
 
-    func testProtocolFailureStopsReaderAndDisconnectsTransport() async {
+    func testProtocolFailureStopsReaderAndDisconnectsTransport() async throws {
         let fake = FakeTransport()
         let manager = makeComposition(transport: fake, token: "token").manager
 
@@ -1881,7 +1881,7 @@ final class ConnectionManagerTests: XCTestCase {
                 certificateFingerprint: testCertificateFingerprint
             ))
         }
-        try? await waitForHello(on: fake)
+        try await waitForHello(on: fake)
         await manager.waitForMessageProcessorReadiness()
         await fake.emit(.legacy(.error(ProtocolError(code: "unauthorized", message: "token rejected"))))
         await connectTask.value
@@ -2023,13 +2023,15 @@ final class ConnectionManagerTests: XCTestCase {
     // keeps awaiting past that transition, a second call tore down the first
     // one's transport and the original resumed sending hello onto the
     // replacement — two connections' worth of traffic on one transport.
-    func testConcurrentConnectDoesNotDuplicateHandshake() async {
+    func testConcurrentConnectDoesNotDuplicateHandshake() async throws {
         let fake = FakeTransport()
+        let readerGate = MessageProcessorStartGate()
         let manager = makeComposition(
             transport: fake,
             clientID: "ios-device",
             clientName: "Psyche Tests",
-            token: "token"
+            token: "token",
+            messageProcessorStart: readerGate.wait
         ).manager
         let endpoint = HostEndpoint(
             host: "psyche.local",
@@ -2037,11 +2039,32 @@ final class ConnectionManagerTests: XCTestCase {
             certificateFingerprint: testCertificateFingerprint
         )
 
-        async let first: Void = manager.connect(to: endpoint)
-        async let second: Void = manager.connect(to: endpoint)
-        try? await waitForHello(on: fake)
+        // The gate holds the first call in .authenticating until the second has
+        // come and gone. Started together, the second could arrive too early to
+        // meet that state, or after the first had finished. It would then connect
+        // again and wait forever for a welcome of its own.
+        let firstProbe = RequestCompletionProbe()
+        Task {
+            await manager.connect(to: endpoint)
+            await firstProbe.markComplete()
+        }
+        try await poll(for: "the first connect to authenticate") {
+            await manager.state == .authenticating ? () : nil
+        }
+        let secondProbe = RequestCompletionProbe()
+        Task {
+            await manager.connect(to: endpoint)
+            await secondProbe.markComplete()
+        }
+        try await poll(for: "the second connect to step aside") {
+            await secondProbe.isComplete ? () : nil
+        }
+        await readerGate.release()
+        try await waitForHello(on: fake)
         await fake.emit(.legacy(.welcome(makeWelcome())))
-        _ = await (first, second)
+        try await poll(for: "the first connect to finish") {
+            await firstProbe.isComplete ? () : nil
+        }
         await manager.waitForMessageProcessorReadiness()
 
         let sent = await fake.sentMessages
@@ -2464,7 +2487,7 @@ final class ConnectionManagerTests: XCTestCase {
 
     // pair() previously required an explicit identity, which let callers bind a
     // token to a clientID the server never saw in hello.
-    func testPairDefaultsToTheIdentityAnnouncedInHello() async {
+    func testPairDefaultsToTheIdentityAnnouncedInHello() async throws {
         let fake = FakeTransport()
         let manager = makeComposition(
             transport: fake,
@@ -2479,12 +2502,12 @@ final class ConnectionManagerTests: XCTestCase {
                 certificateFingerprint: testCertificateFingerprint
             ))
         }
-        try? await waitForHello(on: fake)
+        try await waitForHello(on: fake)
         await manager.waitForMessageProcessorReadiness()
         await fake.emit(.legacy(.welcome(makeWelcome())))
         await connectTask.value
         let pairing = pairingResult(code: "123456", on: manager)
-        try? await waitForPairRequest(on: fake)
+        try await waitForPairRequest(on: fake)
 
         let sent = await fake.sentMessages
         guard requireCount(sent, 2, "pair defaults") else { return }
@@ -3248,24 +3271,45 @@ final class ConnectionManagerTests: XCTestCase {
         WorkspaceSnapshot(revision: revision, projects: [])
     }
 
+    /// Polls until `condition` returns a value.
+    ///
+    /// The thousand prompt turns are enough on an idle machine, but they can all
+    /// pass before a loaded runner schedules the other side, so the wait goes on
+    /// for at least 30 seconds more. It counts sleeps instead of reading a clock
+    /// so that a runner that freezes in the middle loses one turn and not the
+    /// whole allowance.
+    private func poll<Value>(
+        for expectation: @autoclosure () -> String,
+        file: StaticString = #filePath,
+        line: UInt = #line,
+        until condition: () async -> Value?
+    ) async throws -> Value {
+        for _ in 0..<1_000 {
+            if let value = await condition() { return value }
+            await Task.yield()
+        }
+        for _ in 0..<3_000 {
+            if let value = await condition() { return value }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        if let value = await condition() { return value }
+        XCTFail("Timed out waiting for \(expectation())", file: file, line: line)
+        throw TestError.timedOut
+    }
+
     private func waitForSnapshotRequest(
         on transport: FakeTransport,
         occurrence: Int = 1,
         file: StaticString = #filePath,
         line: UInt = #line
     ) async throws -> String {
-        for _ in 0..<1_000 {
+        try await poll(for: "snapshot request \(occurrence)", file: file, line: line) {
             let requests = await transport.sentMessages.compactMap { message -> String? in
                 guard case let .control(.workspaceSnapshot(payload)) = message else { return nil }
                 return payload.requestID
             }
-            if requests.count >= occurrence {
-                return requests[occurrence - 1]
-            }
-            await Task.yield()
+            return requests.count >= occurrence ? requests[occurrence - 1] : nil
         }
-        XCTFail("Timed out waiting for snapshot request \(occurrence)", file: file, line: line)
-        throw TestError.timedOut
     }
 
     private func waitForHello(
@@ -3274,16 +3318,13 @@ final class ConnectionManagerTests: XCTestCase {
         file: StaticString = #filePath,
         line: UInt = #line
     ) async throws {
-        for _ in 0..<1_000 {
+        try await poll(for: "hello \(occurrence)", file: file, line: line) {
             let count = await transport.sentMessages.filter {
                 if case .legacy(.hello) = $0 { return true }
                 return false
             }.count
-            if count >= occurrence { return }
-            await Task.yield()
+            return count >= occurrence ? () : nil
         }
-        XCTFail("Timed out waiting for hello \(occurrence)", file: file, line: line)
-        throw TestError.timedOut
     }
 
     private func waitForPairRequest(
@@ -3292,16 +3333,13 @@ final class ConnectionManagerTests: XCTestCase {
         file: StaticString = #filePath,
         line: UInt = #line
     ) async throws {
-        for _ in 0..<1_000 {
+        try await poll(for: "pair request \(occurrence)", file: file, line: line) {
             let count = await transport.sentMessages.filter {
                 if case .legacy(.pair) = $0 { return true }
                 return false
             }.count
-            if count >= occurrence { return }
-            await Task.yield()
+            return count >= occurrence ? () : nil
         }
-        XCTFail("Timed out waiting for pair request \(occurrence)", file: file, line: line)
-        throw TestError.timedOut
     }
 
     private func pairingResult(
@@ -3331,36 +3369,24 @@ final class ConnectionManagerTests: XCTestCase {
         file: StaticString = #filePath,
         line: UInt = #line
     ) async throws {
-        for _ in 0..<1_000 {
-            if await transport.disconnectCount >= count { return }
-            await Task.yield()
+        try await poll(for: "disconnect \(count)", file: file, line: line) {
+            await transport.disconnectCount >= count ? () : nil
         }
-        XCTFail("Timed out waiting for disconnect \(count)", file: file, line: line)
-        throw TestError.timedOut
     }
 
-    /// Waits on the readiness machine's own state rather than a yield count:
-    /// the transition under test crosses the connection actor and the main
-    /// actor, and a loaded runner can take many turns to schedule either.
     private func waitForReadinessState(
         in machine: HostReadinessMachine,
-        timeout: Duration = .seconds(5),
         file: StaticString = #filePath,
         line: UInt = #line,
         until isSatisfied: (HostReadinessState) -> Bool
     ) async throws {
-        let deadline = ContinuousClock.now.advanced(by: timeout)
-        while ContinuousClock.now < deadline {
-            if isSatisfied(machine.state) { return }
-            await Task.yield()
-        }
-        if isSatisfied(machine.state) { return }
-        XCTFail(
-            "Timed out waiting for readiness; state is \(machine.state)",
+        try await poll(
+            for: "readiness; state is \(machine.state)",
             file: file,
             line: line
-        )
-        throw TestError.timedOut
+        ) {
+            isSatisfied(machine.state) ? () : nil
+        }
     }
 
     private func waitForWorkspaceRevision(
@@ -3369,12 +3395,9 @@ final class ConnectionManagerTests: XCTestCase {
         file: StaticString = #filePath,
         line: UInt = #line
     ) async throws {
-        for _ in 0..<1_000 {
-            if store.workspace?.revision == revision { return }
-            await Task.yield()
+        try await poll(for: "workspace revision \(revision)", file: file, line: line) {
+            store.workspace?.revision == revision ? () : nil
         }
-        XCTFail("Timed out waiting for workspace revision \(revision)", file: file, line: line)
-        throw TestError.timedOut
     }
 
     private func waitForFailure(
@@ -3382,14 +3405,10 @@ final class ConnectionManagerTests: XCTestCase {
         file: StaticString = #filePath,
         line: UInt = #line
     ) async -> String? {
-        for _ in 0..<1_000 {
-            if case let .failed(reason) = await manager.state {
-                return reason
-            }
-            await Task.yield()
+        try? await poll(for: "connection failure", file: file, line: line) {
+            guard case let .failed(reason) = await manager.state else { return nil }
+            return reason
         }
-        XCTFail("Timed out waiting for connection failure", file: file, line: line)
-        return nil
     }
 
     private func waitForPaneIDs(
@@ -3398,12 +3417,9 @@ final class ConnectionManagerTests: XCTestCase {
         file: StaticString = #filePath,
         line: UInt = #line
     ) async throws {
-        for _ in 0..<1_000 {
-            if await manager.panes.map(\.id) == paneIDs { return }
-            await Task.yield()
+        try await poll(for: "panes \(paneIDs)", file: file, line: line) {
+            await manager.panes.map(\.id) == paneIDs ? () : nil
         }
-        XCTFail("Timed out waiting for panes \(paneIDs)", file: file, line: line)
-        throw TestError.timedOut
     }
 
     private func waitForPendingRequest(
@@ -3412,12 +3428,9 @@ final class ConnectionManagerTests: XCTestCase {
         file: StaticString = #filePath,
         line: UInt = #line
     ) async throws {
-        for _ in 0..<1_000 {
-            if await client.pendingRequestCount >= count { return }
-            await Task.yield()
+        try await poll(for: "\(count) pending request(s)", file: file, line: line) {
+            await client.pendingRequestCount >= count ? () : nil
         }
-        XCTFail("Timed out waiting for \(count) pending request(s)", file: file, line: line)
-        throw TestError.timedOut
     }
 
     private func controlRequest(
@@ -3443,12 +3456,9 @@ final class ConnectionManagerTests: XCTestCase {
         file: StaticString = #filePath,
         line: UInt = #line
     ) async throws {
-        for _ in 0..<1_000 {
-            if await transport.connectionAttempts.count >= count { return }
-            await Task.yield()
+        try await poll(for: "connection attempt \(count)", file: file, line: line) {
+            await transport.connectionAttempts.count >= count ? () : nil
         }
-        XCTFail("Timed out waiting for connection attempt \(count)", file: file, line: line)
-        throw TestError.timedOut
     }
 
     private func waitForDisconnectingTransitions(
@@ -3457,13 +3467,10 @@ final class ConnectionManagerTests: XCTestCase {
         file: StaticString = #filePath,
         line: UInt = #line
     ) async throws {
-        for _ in 0..<1_000 {
+        try await poll(for: "disconnect intent \(count)", file: file, line: line) {
             let transitions = await manager.stateHistory.filter { $0 == .disconnecting }.count
-            if transitions >= count { return }
-            await Task.yield()
+            return transitions >= count ? () : nil
         }
-        XCTFail("Timed out waiting for disconnect intent \(count)", file: file, line: line)
-        throw TestError.timedOut
     }
 
     private func waitForConnectCompletionOrAttempt(
@@ -3473,16 +3480,11 @@ final class ConnectionManagerTests: XCTestCase {
         file: StaticString = #filePath,
         line: UInt = #line
     ) async throws {
-        for _ in 0..<1_000 {
+        try await poll(for: "queued connect resolution", file: file, line: line) {
             let isComplete = await probe.isComplete
             let attempts = await transport.connectionAttempts.count
-            if isComplete || attempts >= attemptCount {
-                return
-            }
-            await Task.yield()
+            return isComplete || attempts >= attemptCount ? () : nil
         }
-        XCTFail("Timed out waiting for queued connect resolution", file: file, line: line)
-        throw TestError.timedOut
     }
 
 }
