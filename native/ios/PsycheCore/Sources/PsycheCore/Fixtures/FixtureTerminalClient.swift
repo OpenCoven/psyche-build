@@ -45,8 +45,8 @@ public actor FixtureTerminalClient: TerminalControlling {
         let sequence = (sequenceByPaneID[paneID] ?? 0) + 1
         sequenceByPaneID[paneID] = sequence
 
-        // Replay lands after the caller has recorded the session, exactly as a
-        // host would send it: the attach answers first, output follows.
+        // Replay goes out on its own stream, as it does from a host, so it may
+        // reach the registry before or after the caller records the session.
         let payload = Data((outputByPaneID[paneID] ?? "").utf8)
         if !payload.isEmpty {
             let frame = TerminalBinaryFrame(

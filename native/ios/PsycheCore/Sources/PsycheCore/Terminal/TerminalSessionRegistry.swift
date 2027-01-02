@@ -13,6 +13,8 @@ public final class TerminalSessionRegistry: ObservableObject {
     /// Two visible panes is the documented ceiling for the workspace.
     public static let maximumAttachedSessions = 2
     public static let defaultOutputLimit = 64 * 1024
+    /// Twice the streams a host allows on one connection.
+    static let maximumEarlyStreams = 8
 
     @Published public private(set) var attachedPaneIDs: [String] = []
     @Published public private(set) var focusedPaneID: String?
@@ -35,6 +37,12 @@ public final class TerminalSessionRegistry: ObservableObject {
     /// Survives a disconnect on purpose: it is the resume point a reattach
     /// sends as `sinceSequence`.
     private var latestSequenceByPaneID: [String: UInt64] = [:]
+    private var attachesInFlight = 0
+    /// Frames for streams we cannot name yet. The host answers an attach before
+    /// it sends output, but the answer and the output reach us on separate
+    /// streams, so the output can get here first. Held only while an attach is
+    /// unanswered.
+    private(set) var earlyFrames: [TerminalBinaryFrame] = []
     private var frameTask: Task<Void, Never>?
     private var latestSendAttemptByPaneID: [String: UInt64] = [:]
     private var nextSendAttempt: UInt64 = 0
@@ -183,6 +191,7 @@ public final class TerminalSessionRegistry: ObservableObject {
     public func markDisconnected() {
         sessions.removeAll()
         paneIDByStreamID.removeAll()
+        earlyFrames.removeAll()
         attachedPaneIDs = []
         focusedPaneID = nil
     }
@@ -204,6 +213,11 @@ public final class TerminalSessionRegistry: ObservableObject {
 
     private func attach(_ paneID: String) async {
         let revision = connectionRevision
+        attachesInFlight += 1
+        defer {
+            attachesInFlight -= 1
+            if attachesInFlight == 0 { earlyFrames.removeAll() }
+        }
         do {
             let session = try await client.attach(
                 paneID: paneID,
@@ -223,6 +237,9 @@ public final class TerminalSessionRegistry: ObservableObject {
             // Deliberately not advancing the cursor to session.latestSequence:
             // the replay frame carrying that sequence has not arrived yet, and
             // seeding the cursor with it would make us drop the replay itself.
+            let arrivedEarly = earlyFrames.filter { $0.streamID == session.streamID }
+            earlyFrames.removeAll { $0.streamID == session.streamID }
+            for frame in arrivedEarly { receive(frame) }
         } catch {
             guard revision == connectionRevision else { return }
             publishGeneralError(error.localizedDescription)
@@ -282,7 +299,10 @@ public final class TerminalSessionRegistry: ObservableObject {
     }
 
     private func receive(_ frame: TerminalBinaryFrame) {
-        guard let paneID = paneIDByStreamID[frame.streamID] else { return }
+        guard let paneID = paneIDByStreamID[frame.streamID] else {
+            if attachesInFlight > 0 { holdEarly(frame) }
+            return
+        }
         // A frame at or behind the cursor is a replay we already applied or a
         // duplicate from a reattach; appending it would double the output.
         guard frame.sequence > (latestSequenceByPaneID[paneID] ?? 0) else { return }
@@ -294,6 +314,32 @@ public final class TerminalSessionRegistry: ObservableObject {
             buffer.removeFirst(buffer.count - outputLimit)
         }
         outputByPaneID[paneID] = buffer
+    }
+
+    /// Keeps the last `outputLimit` bytes of each stream, which is all a pane
+    /// shows, so what gets dropped here would have been trimmed anyway. The
+    /// limit is per stream: a busy one must not push out another's replay.
+    private func holdEarly(_ frame: TerminalBinaryFrame) {
+        // A replay is one frame that can be larger than the limit by itself.
+        earlyFrames.append(TerminalBinaryFrame(
+            streamID: frame.streamID,
+            sequence: frame.sequence,
+            payload: Data(frame.payload.suffix(outputLimit))
+        ))
+
+        // An empty frame still takes up room, so it counts for one byte.
+        var held = earlyFrames.reduce(0) {
+            $1.streamID == frame.streamID ? $0 + max(1, $1.payload.count) : $0
+        }
+        while let oldest = earlyFrames.firstIndex(where: { $0.streamID == frame.streamID }),
+              held - max(1, earlyFrames[oldest].payload.count) >= outputLimit {
+            held -= max(1, earlyFrames.remove(at: oldest).payload.count)
+        }
+
+        if Set(earlyFrames.map(\.streamID)).count > Self.maximumEarlyStreams {
+            let oldestStreamID = earlyFrames[0].streamID
+            earlyFrames.removeAll { $0.streamID == oldestStreamID }
+        }
     }
 }
 
