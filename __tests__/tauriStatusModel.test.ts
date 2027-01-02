@@ -754,3 +754,12 @@ describe('tauri footer status model', () => {
     expect(text).not.toContain('display mode');
   });
 });
+
+test('activity keeps only numeric counters and releases thread entries after each flush', () => {
+  const tracker = createActivityTracker();
+  const bytes = new Uint8Array(65_536).fill(65);
+  notePtyChunk(tracker, 'fixture', bytes, 500);
+  expect(Object.values(tracker.threads.get('fixture') ?? {}).every(Number.isFinite)).toBe(true);
+  expect(flushActivity(tracker, 1000).workspace.bytesPerSecond).toBe(bytes.length);
+  expect(tracker.threads.size).toBe(0);
+});

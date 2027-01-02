@@ -822,7 +822,7 @@ describe('tauri status controller', () => {
 
     expect(meta).toContain('Reconnects 0');
     expect(meta).not.toContain('Last refresh');
-    expect(errors[0]).toBe('Discovery failed (coven_unavailable)');
+    expect(errors[0]).toBe('Discovery failed');
   });
 
   it('does not invent a Coven refresh timestamp when render receives an initial error sample', () => {
@@ -918,7 +918,7 @@ describe('tauri status controller', () => {
     expect(controller.render()?.labels.connection).toBe('Degraded');
     expect(meta).toContain(`Last refresh ${new Date(1_700_000_010_000).toLocaleTimeString()}`);
     expect(meta).not.toContain(new Date(1_700_000_020_000).toLocaleTimeString());
-    expect(errors[0]).toBe('Discovery timed out (status_failed)');
+    expect(errors[0]).toBe('Discovery timed out');
   });
 
   it('clears Coven discovery errors, updates refresh time, and increments reconnects on recovery', () => {
@@ -1093,6 +1093,7 @@ describe('tauri status controller', () => {
         },
       },
     }));
+    hiddenByWidth.controller.start();
     hiddenByWidth.elements.more.dispatch('click');
 
     const hiddenTasksOpen = hiddenByWidth.elements.moreMenu.querySelector('[data-focus-key="more-open:tasks"]');
@@ -1115,6 +1116,7 @@ describe('tauri status controller', () => {
         droppedFrames: null,
       },
     }));
+    unavailable.controller.start();
     unavailable.elements.more.dispatch('click');
 
     const unavailablePerfOpen = unavailable.elements.moreMenu.querySelector('[data-focus-key="more-open:performance"]');
@@ -1170,6 +1172,7 @@ describe('tauri status controller', () => {
       activity: '15 l/s',
     });
 
+    controller.start();
     elements.more.dispatch('click');
     const columns = elements.moreMenu.querySelector('.status-more-columns');
     expect(columns?.attributes.get('aria-hidden')).toBe('true');
@@ -1227,6 +1230,7 @@ describe('tauri status controller', () => {
     };
 
     controller.render(buildSample());
+    controller.start();
     elements.more.dispatch('click');
     expect(renderOutput(0, 0)).toBe('idle');
     expect(renderOutput(0, 1)).toBe('1 op/s');
@@ -1238,6 +1242,7 @@ describe('tauri status controller', () => {
     controller.render(buildSample({
       nativeSnapshot: buildNativeSnapshot(),
     }));
+    controller.start();
     elements.more.dispatch('click');
 
     const performanceCheckbox = elements.moreMenu.querySelector(
@@ -1602,9 +1607,9 @@ describe('tauri status controller', () => {
     const discardedView = await pendingFocused;
     await flushMicrotasks();
 
-    expect(discardedView?.labels.performance).toBe('12% 256M');
+    expect(discardedView?.labels.performance).toBeNull();
     expect(fetchScopes).toEqual([{ threadId: 'thread-a' }, undefined]);
-    expect(controller.render()?.labels.performance).toBe('12% 256M');
+    expect(controller.render()?.labels.performance).toBeNull();
 
     second.resolve(buildNativeSnapshot({
       workspace: {
@@ -1672,7 +1677,7 @@ describe('tauri status controller', () => {
 
     const queuedWorkspace = controller.setScope('workspace');
     expect(queuedWorkspace).toBe(pendingFocused);
-    expect(controller.render()?.labels.performance).toBe('12% 256M');
+    expect(controller.render()?.labels.performance).toBeNull();
 
     await clock.advance(9_999);
     expect(controller.render()?.labels.connection).toBe('Connected');
@@ -1680,9 +1685,9 @@ describe('tauri status controller', () => {
     await clock.advance(1);
     const timedOutView = await pendingFocused;
 
-    expect(timedOutView?.labels.performance).toBe('12% 256M');
+    expect(timedOutView?.labels.performance).toBeNull();
     expect(fetchScopes).toEqual([{ threadId: 'thread-a' }, undefined]);
-    expect(controller.render()?.labels.performance).toBe('12% 256M');
+    expect(controller.render()?.labels.performance).toBeNull();
     expect(controller.render()?.labels.connection).toBe('Degraded');
 
     controller.toggleMetric('connection');
@@ -1733,9 +1738,11 @@ describe('tauri status controller', () => {
 
     await clock.advance(1);
     expect(controller.render()?.labels.connection).toBe('Degraded');
+    expect(controller.render()?.metricSeverity.connection).toBe('warn');
 
     await clock.advance(20_000);
     expect(controller.render()?.labels.connection).toBe('Disconnected');
+    expect(controller.render()?.metricSeverity.connection).toBe('danger');
 
     controller.stop();
   });
@@ -1899,9 +1906,7 @@ describe('tauri status controller', () => {
     expect(classTexts(elements.detailBody, 'status-cell-value')).toContain('0');
     expect(elements.detailBody.textContent).toContain('rAF cadence 60 Hz');
 
-    // A sparse sample (fps and renderLatencyMs available, cadence not yet
-    // calibrated) still keeps Dropped visible as zero so the card does not
-    // disappear from the performance grid.
+    // Uncalibrated cadence cannot establish a zero count.
     controller.render(buildSample({
       nativeSnapshot,
       frame: {
@@ -1915,7 +1920,7 @@ describe('tauri status controller', () => {
     expect(classTexts(elements.detailBody, 'status-cell-label')).toContain('Frame rate');
     expect(classTexts(elements.detailBody, 'status-cell-label')).toContain('Dropped');
     expect(classTexts(elements.detailBody, 'status-cell-value')).toContain('60 FPS');
-    expect(classTexts(elements.detailBody, 'status-cell-value')).toContain('0');
+    expect(classTexts(elements.detailBody, 'status-cell-value')).toContain('--');
   });
 
   it('renders Agent tools only for finite structured counts', () => {
@@ -1936,6 +1941,19 @@ describe('tauri status controller', () => {
       },
     }));
     expect(classTexts(elements.detailBody, 'status-cell-label')).not.toContain('Agent tools');
+  });
+
+  it('only announces a trend after two readings', async () => {
+    const { controller, elements, clock } = createHarness({ hidden: true, fetchMetrics: async () => buildNativeSnapshot() });
+    await controller.refresh();
+    controller.toggleMetric('activity');
+    const chart = () => elements.detailBody.querySelector('.status-sparkline');
+    expect(chart()?.attributes.get('aria-hidden')).toBe('true');
+    expect(chart()?.attributes.get('aria-label')).toBeUndefined();
+    await clock.advance(1_000);
+    await controller.refresh();
+    expect(chart()?.attributes.get('role')).toBe('img');
+    expect(chart()?.attributes.get('aria-label')).toContain('Trend across 2 samples');
   });
 
   it('renders Errors activity with its own peak metadata, diagnostics, and sparkline trend', async () => {
@@ -1975,7 +1993,7 @@ describe('tauri status controller', () => {
     const errorsCell = findCellByLabel(elements.detailBody, 'status-activity-cell', 'Errors');
     const diagnostics = controller.render()?.diagnostics;
 
-    expect(errorsCell?.querySelector('.status-cell-meta')?.textContent).toBe('Peak 4 failures / sample');
+    expect(errorsCell?.querySelector('.status-cell-meta')?.textContent).toBe('Peak 4 / sample');
     expect(sparklineData(errorsCell)).not.toBe(sparklineData(linesCell));
     expect(diagnostics?.peaks).toMatchObject({ errors: 4 });
     expect(diagnostics?.trends?.errors).toEqual([0, 4, 1]);
@@ -2060,4 +2078,472 @@ describe('tauri status controller', () => {
     expect(classTexts(elements.detailBody, 'status-row-runtime')).toEqual(['MEM --']);
     expect(classTexts(elements.detailBody, 'status-row-task')).toContain('7 lines/s');
   });
+});
+
+describe('metric ownership across live transitions', () => {
+  const threads = [
+    { id: 'a', name: 'Alpha', kind: 'shell', processBacked: true },
+    { id: 'b', name: 'Beta', kind: 'shell', processBacked: true },
+    { id: 'preview', kind: 'browser', processBacked: false },
+  ];
+
+  it('clears incompatible values immediately and rejects a late workspace result', async () => {
+    const first = createDeferred<unknown>();
+    const second = createDeferred<unknown>();
+    const { controller } = createHarness({
+      hidden: true,
+      getContext: () => ({ activeThreadId: 'a', threads }),
+      fetchMetrics: scope => scope ? second.promise : first.promise,
+    });
+    controller.start();
+    const poll = controller.refresh();
+    controller.setScope('focused');
+    expect(controller.render()?.effectiveScope).toBe('focused');
+    first.resolve(buildNativeSnapshot());
+    await poll;
+    expect(controller.render()?.labels.performance).toBeNull();
+    second.resolve(buildNativeSnapshot({ processes: [{ threadId: 'a' }] }));
+    await flushMicrotasks();
+    expect(controller.render()?.labels.performance).toBe('12% 256M');
+    controller.stop();
+  });
+
+  it('isolates output, rows, history and missing process roots across pane changes', async () => {
+    let activeThreadId = 'a';
+    const { controller, clock } = createHarness({
+      hidden: true,
+      getContext: () => ({ activeThreadId, threads, covenSessions: [{ id: 'other', status: 'running' }] }),
+      fetchMetrics: async scope => buildNativeSnapshot({
+        processes: scope?.threadId === 'a' ? [{ threadId: 'a' }] : [],
+        workspace: { cpuPercent: 93 },
+      }),
+    });
+    controller.start();
+    await clock.advance(1000);
+    controller.notePtyData('a', new Uint8Array([10, 10]));
+    controller.notePtyData('b', new Uint8Array([10]));
+    const a = await controller.setScope('focused');
+    expect(a?.labels.activity).toBe('2 l/s');
+    expect(a?.labels.shells).toBe('1');
+    expect(a?.labels.agents).toBe('0');
+    expect(a?.diagnostics.peaks?.cpuPercent).toBe(93);
+    activeThreadId = 'b';
+    await clock.advance(1000);
+    controller.notePtyData('b', new Uint8Array([65, 66]));
+    const b = await controller.refresh();
+    expect(b?.labels.performance).toBeNull();
+    expect(b?.labels.activity).toBe('2 B/s');
+    expect(b?.diagnostics.peaks?.cpuPercent).toBeUndefined();
+    expect(b?.diagnostics.trends?.outputLinesPerSecond).toEqual([0]);
+    activeThreadId = 'preview';
+    expect((await controller.refresh())?.effectiveScope).toBe('workspace');
+    activeThreadId = 'a';
+    expect((await controller.refresh())?.effectiveScope).toBe('focused');
+    controller.stop();
+  });
+});
+
+it('does not postpone sampling indefinitely during continuous terminal data', async () => {
+  let polls = 0;
+  const { controller, clock } = createHarness({
+    fetchMetrics: async () => { polls++; return buildNativeSnapshot(); },
+  });
+  controller.start();
+  await flushMicrotasks();
+  for (let step = 0; step < 25; step++) {
+    await clock.advance(100);
+    controller.notePtyData('a', new Uint8Array([65]));
+  }
+  expect(polls).toBeGreaterThanOrEqual(3);
+  controller.stop();
+});
+
+it('keeps pending output unknown and ignores copy completion after stop', async () => {
+  const copy = createDeferred<void>();
+  const { controller, elements, timers } = createHarness({
+    hidden: true, copyText: () => copy.promise,
+    getContext: () => ({ activeThreadId: 'a', threads: [{ id: 'a', processBacked: true }] }),
+  });
+  controller.start();
+  controller.setScope('focused');
+  expect(controller.render()?.diagnostics.metrics.outputLinesPerSecond).toBeNull();
+  elements.copy.dispatch('click');
+  controller.stop();
+  copy.resolve();
+  await flushMicrotasks();
+  expect(timers.size).toBe(0);
+  expect(elements.live.textContent).not.toBe('Diagnostics copied');
+});
+
+it('does not count stale samples as new readings or expose raw errors or phases', async () => {
+  let calls = 0;
+  let copied = '';
+  const { controller, elements } = createHarness({
+    hidden: true,
+    fetchMetrics: async () => {
+      if (calls++) throw new Error('synthetic-private-detail');
+      return buildNativeSnapshot({ workspace: { cpuPercent: 95 } });
+    },
+    copyText: async text => { copied = text; },
+  });
+  controller.start();
+  for (let i = 0; i < 5; i++) await controller.refresh();
+  controller.noteCovenSample({ phase: 'synthetic-private-phase' });
+  controller.toggleMetric('connection');
+  expect(controller.render()?.diagnostics.trends?.cpuPercent).toEqual([95]);
+  expect(controller.render()?.metricSeverity.performance).toBe('neutral');
+  expect(elements.detailBody.textContent).not.toContain('synthetic-private');
+  elements.copy.dispatch('click');
+  await flushMicrotasks();
+  expect(copied).toContain('stale');
+  expect(copied).not.toContain('synthetic-private');
+  controller.stop();
+});
+
+it('updates pane identity before a workspace poll finishes without resetting workspace history', async () => {
+  let activeThreadId = 'a';
+  const threads = ['a', 'b'].map(id => ({ id, name: 'Shell ' + id, processBacked: true }));
+  const pending = createDeferred<unknown>();
+  let count = 0;
+  const { controller, doc } = createHarness({
+    hidden: true,
+    getContext: () => ({ activeThreadId, threads }),
+    fetchMetrics: async () => ++count === 1 ? buildNativeSnapshot() : pending.promise,
+  });
+  controller.start();
+  await controller.refresh();
+  activeThreadId = 'b';
+  const next = controller.refresh();
+  expect(doc.getElementById('status-scope-focused')?.title).toContain('Shell b');
+  pending.resolve(buildNativeSnapshot());
+  expect((await next)?.diagnostics.trends?.cpuPercent).toEqual([12, 12]);
+  controller.noteCovenSample({ phase: 'error' });
+  expect(controller.render()?.metricSeverity.connection).toBe('warn');
+  controller.stop();
+});
+
+it('rejects an earlier selection even on a rapid A to B to A roundtrip', async () => {
+  let activeThreadId = 'a';
+  const threads = ['a', 'b'].map(id => ({ id, name: id, processBacked: true }));
+  const old = createDeferred<unknown>();
+  const current = createDeferred<unknown>();
+  let requests = 0;
+  const { controller } = createHarness({
+    hidden: true,
+    getContext: () => ({ activeThreadId, threads }),
+    fetchMetrics: () => ++requests === 1 ? old.promise : current.promise,
+  });
+  controller.start();
+  const pending = controller.setScope('focused');
+  activeThreadId = 'b';
+  controller.refresh();
+  activeThreadId = 'a';
+  controller.refresh();
+  old.resolve(buildNativeSnapshot({ processes: [{ threadId: 'a' }] }));
+  await pending;
+  expect(requests).toBe(2);
+  expect(controller.render()?.labels.performance).toBeNull();
+  current.resolve(buildNativeSnapshot({ processes: [{ threadId: 'a' }], workspace: { cpuPercent: 0 } }));
+  await flushMicrotasks();
+  expect(controller.render()?.diagnostics.trends?.cpuPercent).toEqual([0]);
+  controller.stop();
+});
+
+it('copies only scoped readings with global qualifiers and never reuses a failed target', async () => {
+  let activeThreadId = 'a';
+  const threads = ['a', 'b'].map(id => ({ id, name: 'Private fixture', processBacked: true }));
+  let copied = '';
+  const { controller, clock, elements } = createHarness({
+    hidden: true,
+    getContext: () => ({ activeThreadId, threads }),
+    fetchMetrics: async scope => {
+      if (scope?.threadId === 'b') throw new Error('Private fixture');
+      return buildNativeSnapshot({ processes: [{ threadId: 'a' }] });
+    },
+    copyText: async text => { copied = text; },
+  });
+  controller.start();
+  await clock.advance(1000);
+  controller.notePtyData('a', new Uint8Array([65, 10]));
+  controller.notePtyData('b', new Uint8Array([10, 10, 10]));
+  controller.noteOperation('fixture', true);
+  await controller.setScope('focused');
+  elements.copy.dispatch('click');
+  await flushMicrotasks();
+  expect(copied).toContain('Scope: focused');
+  expect(copied).toContain('Output: 1 line/s');
+  expect(copied).toContain('Output bytes: 2 B/s');
+  expect(copied).toContain('App operations: 1/s');
+  expect(copied).not.toContain('Private fixture');
+  activeThreadId = 'b';
+  await controller.refresh();
+  elements.copy.dispatch('click');
+  await flushMicrotasks();
+  expect(copied).toContain('CPU: unavailable');
+  expect(copied).not.toContain('Private fixture');
+  expect(copied).not.toContain('256 MB');
+  controller.stop();
+});
+
+it('uses singular rate units and a count for the error peak', () => {
+  const { controller, elements } = createHarness({ hidden: true });
+  controller.render(buildSample({ activity: {
+    workspace: { bytesPerSecond: 1, linesPerSecond: 1, operationsPerSecond: 1, errors: 1 },
+    threads: [],
+  } }));
+  controller.toggleMetric('activity');
+  expect(classTexts(elements.detailBody, 'status-cell-value')).toEqual(['1 line/s', '1 byte/s', '1 op/s', '1']);
+  expect(classTexts(elements.detailBody, 'status-cell-meta')).toContain('Peak 1 / sample');
+});
+
+it('distinguishes a deliberate sampling pause from a bridge outage and reconnect', async () => {
+  const restored = createDeferred<unknown>();
+  let calls = 0;
+  const { controller, doc, clock, elements } = createHarness({
+    fetchMetrics: async () => ++calls === 1 ? buildNativeSnapshot() : restored.promise,
+  });
+  controller.start();
+  await flushMicrotasks();
+  await clock.advance(0);
+  expect(controller.render()?.labels.connection).toBe('Connected');
+  controller.toggleMetric('connection');
+  doc.hidden = true;
+  doc.visibilityState = 'hidden';
+  doc.dispatch('visibilitychange');
+  await clock.advance(35_000);
+  expect(calls).toBe(1);
+  expect(controller.render()?.labels.connection).toBe('Paused');
+  expect(controller.render()?.labels.performance).toBe('Stale');
+  doc.hidden = false;
+  doc.visibilityState = 'visible';
+  doc.dispatch('visibilitychange');
+  await flushMicrotasks();
+  expect(controller.render()?.labels.connection).toBe('Refreshing');
+  restored.resolve(buildNativeSnapshot({ sampledAtMs: 1_700_000_035_000 }));
+  await clock.advance(0);
+  await flushMicrotasks();
+  expect(controller.render()?.labels.connection).toBe('Connected');
+  expect(classTexts(elements.detailBody, 'status-row-meta')[0]).toContain('Reconnects 0');
+  controller.stop();
+});
+
+it.each([500, 12_000, 35_000])('excludes a %i ms pause from failure thresholds after resuming', async hiddenMs => {
+  let calls = 0;
+  const { controller, doc, clock } = createHarness({
+    fetchMetrics: async () => ++calls === 1 ? buildNativeSnapshot() : new Promise<never>(() => {}),
+    nativePollTimeoutMs: 1_000,
+  });
+  controller.start();
+  await flushMicrotasks();
+  await clock.advance(0);
+  doc.hidden = true;
+  doc.dispatch('visibilitychange');
+  await clock.advance(hiddenMs);
+  doc.hidden = false;
+  doc.dispatch('visibilitychange');
+  await flushMicrotasks();
+  await clock.advance(1_000);
+  expect(controller.render()?.labels.connection).toBe('Degraded');
+  expect(controller.render()?.labels.performance).toBe('Stale');
+  await clock.advance(9_000);
+  expect(controller.render()?.labels.connection).toBe('Disconnected');
+  controller.stop();
+});
+
+// One failed poll is not an outage, so it must not turn a deliberate pause into one.
+it.each(['before', 'after'])('keeps a pause distinct from an outage when one poll fails just %s hiding', async when => {
+  const pending = createDeferred<unknown>();
+  const restored = createDeferred<unknown>();
+  let calls = 0;
+  const { controller, doc, clock } = createHarness({
+    fetchMetrics: async () => {
+      calls += 1;
+      if (calls === 1) return buildNativeSnapshot();
+      return calls === 2 ? pending.promise : restored.promise;
+    },
+    nativePollTimeoutMs: 60_000,
+  });
+  const setHidden = (hidden: boolean) => {
+    doc.hidden = hidden;
+    doc.visibilityState = hidden ? 'hidden' : 'visible';
+    doc.dispatch('visibilitychange');
+  };
+  controller.start();
+  await flushMicrotasks();
+  await clock.advance(0);
+  void controller.refresh();
+  await flushMicrotasks();
+  expect(calls).toBe(2);
+  if (when === 'after') setHidden(true);
+  pending.reject(new Error('bridge closed'));
+  await flushMicrotasks();
+  if (when === 'before') setHidden(true);
+  await clock.advance(35_000);
+  expect(calls).toBe(2);
+  expect(controller.render()?.labels.connection).toBe('Paused');
+  expect(controller.render()?.labels.performance).toBe('Stale');
+  setHidden(false);
+  await flushMicrotasks();
+  expect(calls).toBe(3);
+  expect(controller.render()?.labels.connection).toBe('Refreshing');
+  restored.reject(new Error('bridge closed'));
+  await clock.advance(0);
+  await flushMicrotasks();
+  expect(controller.render()?.labels.connection).toBe('Degraded');
+  controller.stop();
+});
+
+it('still reports an outage when polls keep failing while hidden', async () => {
+  let calls = 0;
+  const { controller, doc, clock } = createHarness({
+    fetchMetrics: async () => {
+      calls += 1;
+      if (calls === 1) return buildNativeSnapshot();
+      throw new Error('bridge closed');
+    },
+  });
+  controller.start();
+  await flushMicrotasks();
+  await clock.advance(0);
+  doc.hidden = true;
+  doc.visibilityState = 'hidden';
+  doc.dispatch('visibilitychange');
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    await controller.refresh();
+    await flushMicrotasks();
+  }
+  expect(calls).toBe(3);
+  expect(controller.render()?.labels.connection).toBe('Degraded');
+  await clock.advance(35_000);
+  expect(controller.render()?.labels.connection).toBe('Disconnected');
+  controller.stop();
+});
+
+it('does not hide an outage that started before the window was hidden', async () => {
+  let calls = 0;
+  const { controller, doc, clock } = createHarness({
+    fetchMetrics: async () => {
+      calls += 1;
+      if (calls === 1) return buildNativeSnapshot();
+      throw new Error('bridge closed');
+    },
+  });
+  controller.start();
+  await flushMicrotasks();
+  await clock.advance(0);
+  await controller.refresh();
+  await controller.refresh();
+  expect(controller.render()?.labels.connection).toBe('Degraded');
+  doc.hidden = true;
+  doc.visibilityState = 'hidden';
+  doc.dispatch('visibilitychange');
+  await clock.advance(35_000);
+  expect(controller.render()?.labels.connection).toBe('Disconnected');
+  controller.stop();
+});
+
+it('times a hung request from restore without resetting the reading timestamp', async () => {
+  let calls = 0;
+  const { controller, doc, clock } = createHarness({
+    fetchMetrics: async () => ++calls === 1 ? buildNativeSnapshot() : new Promise<never>(() => {}),
+    nativePollTimeoutMs: 60_000,
+  });
+  controller.start();
+  await flushMicrotasks();
+  await clock.advance(0);
+  doc.hidden = true;
+  doc.dispatch('visibilitychange');
+  await clock.advance(35_000);
+  doc.hidden = false;
+  doc.dispatch('visibilitychange');
+  await flushMicrotasks();
+  await clock.advance(9_999);
+  expect(controller.render()?.labels.connection).toBe('Refreshing');
+  expect(controller.render()?.labels.performance).toBe('Stale');
+  await clock.advance(1);
+  expect(controller.render()?.labels.connection).toBe('Degraded');
+  await clock.advance(20_000);
+  expect(controller.render()?.labels.connection).toBe('Disconnected');
+  controller.stop();
+});
+
+it('updates visible stale labels on the reading deadline before the resumed bridge deadline', async () => {
+  let calls = 0;
+  const { controller, elements, doc, clock } = createHarness({
+    fetchMetrics: async () => ++calls === 1 ? buildNativeSnapshot() : new Promise<never>(() => {}),
+    nativePollTimeoutMs: 60_000,
+  });
+  controller.start();
+  await flushMicrotasks();
+  await clock.advance(0);
+  doc.hidden = true;
+  doc.dispatch('visibilitychange');
+  await clock.advance(9_500);
+  doc.hidden = false;
+  doc.dispatch('visibilitychange');
+  await flushMicrotasks();
+  const status = () => elements.metrics.querySelector('.status-connection-text')?.textContent;
+  const performance = () => elements.metrics.querySelector('[data-metric="performance"]')
+    ?.querySelector('.status-metric-value')?.textContent;
+  await clock.advance(499);
+  expect(status()).toBe('Connected');
+  expect(performance()).toBe('12% 256M');
+  await clock.advance(1);
+  expect(status()).toBe('Refreshing');
+  expect(performance()).toBe('Stale');
+  await clock.advance(9_500);
+  expect(status()).toBe('Degraded');
+  await clock.advance(20_000);
+  expect(status()).toBe('Disconnected');
+  controller.stop();
+});
+
+it('keeps the original measurement time when only the context changes', async () => {
+  const { controller, clock, doc } = createHarness({ fetchMetrics: async () => buildNativeSnapshot() });
+  controller.start();
+  await flushMicrotasks();
+  await clock.advance(0);
+  const before = controller.render()?.diagnostics.sampledAt;
+  expect(before).toBe(clock.now());
+  doc.hidden = true;
+  doc.dispatch('visibilitychange');
+  await clock.advance(15_000);
+  const after = controller.render({ context: { activeThreadId: null, threads: [] } });
+  expect(after?.diagnostics.sampledAt).toBe(before);
+  expect(after?.labels.performance).toBe('Stale');
+  controller.stop();
+});
+
+it.each([false, true])('defers superseded requests while hidden, queued before hide = %s', async queued => {
+  const pending = createDeferred<unknown>();
+  let calls = 0;
+  let selected = 'a';
+  const context = () => ({
+    activeThreadId: selected,
+    threads: ['a', 'b'].map(id => ({ id, name: id, processBacked: true })),
+  });
+  const { controller, doc, clock } = createHarness({
+    getContext: context,
+    fetchMetrics: async () => ++calls === 2 ? pending.promise : buildNativeSnapshot(),
+  });
+  controller.start();
+  await flushMicrotasks();
+  await clock.advance(0);
+  const inFlight = controller.setScope('focused');
+  await flushMicrotasks();
+  if (queued) controller.refresh();
+  doc.hidden = true;
+  doc.dispatch('visibilitychange');
+  selected = 'b';
+  controller.render({ context: context() });
+  pending.resolve(buildNativeSnapshot());
+  await inFlight;
+  await clock.advance(1000);
+  await flushMicrotasks();
+  expect(calls).toBe(2);
+  doc.hidden = false;
+  doc.dispatch('visibilitychange');
+  await flushMicrotasks();
+  expect(calls).toBe(3);
+  controller.stop();
 });

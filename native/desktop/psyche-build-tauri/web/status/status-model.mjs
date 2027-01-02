@@ -61,8 +61,8 @@ export const METRICS = Object.freeze({
     label: 'Perf',
     compactLabel: 'Perf',
     priority: 70,
-    tooltip: 'Workspace CPU and memory pressure. Current portable memory-pressure value uses the system used/total memory ratio. Warns after 5 consecutive samples at or above 80% CPU or 85% memory, and clears below 70% CPU or 78% memory.',
-    technicalTooltip: 'Workspace CPU and memory pressure. Current portable memory-pressure value uses the system used/total memory ratio. Warns after 5 consecutive samples at or above 80% CPU or 85% memory, and clears below 70% CPU or 78% memory.',
+    tooltip: 'Selected CPU and memory, plus system memory usage. Current portable memory-pressure value uses the system used/total memory ratio. Warns after 5 consecutive samples at or above 80% CPU or 85% memory, and clears below 70% CPU or 78% memory.',
+    technicalTooltip: 'Selected CPU and memory, plus system memory usage. Current portable memory-pressure value uses the system used/total memory ratio. Warns after 5 consecutive samples at or above 80% CPU or 85% memory, and clears below 70% CPU or 78% memory.',
   }),
   fps: Object.freeze({
     id: 'fps',
@@ -324,8 +324,6 @@ export function notePtyChunk(tracker, threadId, bytes, at) {
   let row = tracker.threads.get(threadId);
   if (!row) {
     row = {
-      decoder: new TextDecoder(),
-      carry: '',
       bytes: 0,
       lines: 0,
       at: finiteNumber(at) ?? 0,
@@ -333,10 +331,10 @@ export function notePtyChunk(tracker, threadId, bytes, at) {
     tracker.threads.set(threadId, row);
   }
 
-  const decoded = row.decoder.decode(bytes, { stream: true });
-  const parts = `${row.carry}${decoded}`.split('\n');
-  row.carry = parts.pop() ?? '';
-  row.lines += parts.length;
+  // LF cannot occur inside a UTF-8 multibyte sequence. Never retain PTY text.
+  for (const byte of bytes) {
+    if (byte === 10) row.lines += 1;
+  }
   row.bytes += bytes.byteLength;
   row.at = finiteNumber(at) ?? row.at;
 }
@@ -375,6 +373,7 @@ export function flushActivity(tracker, at) {
     errors: tracker?.errors ?? 0,
   };
 
+  tracker.threads.clear();
   tracker.operations = 0;
   tracker.errors = 0;
   tracker.lastFlushAt = flushAt;
@@ -741,12 +740,20 @@ export function formatLiveDiagnostics(input) {
     .map(([name, values]) => formatTrendSummary(name, values))
     .filter(Boolean);
   const outputRate = finiteNumber(metrics.outputLinesPerSecond) ?? finiteNumber(metrics.linesPerSecond);
+  const lineRate = value => Math.round(value) === 1 ? '1 line/s' : `${Math.round(value)} lines/s`;
   const bodyLines = [
     '# Psyche Build Live Metrics',
     `Sampled: ${new Date(finiteNumber(source.sampledAt) ?? 0).toISOString()}`,
     `Scope: ${source.scope === 'focused' ? 'focused' : 'workspace'}`,
   ];
 
+  if (source.scope === 'focused' || source.scope === 'workspace') {
+    bodyLines.push('Scope applies to CPU, memory and output. System usage, app frames, operations, errors and services are global.');
+    if (source.stale) bodyLines.push('Native readings stale or unavailable');
+    if (!Number.isFinite(metrics.cpuPercent)) bodyLines.push('CPU: unavailable');
+    if (!Number.isFinite(metrics.memoryBytes)) bodyLines.push('Memory: unavailable');
+    if (outputRate == null) bodyLines.push('Output: unavailable');
+  }
   if (Number.isFinite(metrics.cpuPercent)) {
     bodyLines.push(`CPU: ${formatPercent(metrics.cpuPercent)}`);
   }
@@ -760,7 +767,22 @@ export function formatLiveDiagnostics(input) {
     bodyLines.push(`rAF cadence: ${Math.round(metrics.framePacingHz)} Hz`);
   }
   if (Number.isFinite(outputRate)) {
-    bodyLines.push(`Output: ${Math.round(outputRate)} lines/s`);
+    bodyLines.push(`Output: ${lineRate(outputRate)}`);
+  }
+  if (Number.isFinite(metrics.outputBytesPerSecond)) {
+    bodyLines.push(`Output bytes: ${Math.round(metrics.outputBytesPerSecond)} B/s`);
+  }
+  if (Number.isFinite(metrics.operationsPerSecond)) {
+    bodyLines.push(`App operations: ${Math.round(metrics.operationsPerSecond)}/s`);
+  }
+  if (Number.isFinite(metrics.memoryPressurePercent)) {
+    bodyLines.push(`System memory used: ${formatPercent(metrics.memoryPressurePercent)}`);
+  }
+  if (Number.isFinite(metrics.renderLatencyMs)) {
+    bodyLines.push(`App frame interval: ${metrics.renderLatencyMs.toFixed(1)} ms`);
+  }
+  if (Number.isFinite(metrics.droppedFrames)) {
+    bodyLines.push(`App frame drops: ${Math.round(metrics.droppedFrames)}`);
   }
   if (Number.isFinite(metrics.errors)) {
     bodyLines.push(`Errors: ${Math.round(metrics.errors)}`);
@@ -770,7 +792,7 @@ export function formatLiveDiagnostics(input) {
     formatMetricPeak('CPU', peaks.cpuPercent, formatPercent),
     formatMetricPeak('Memory', peaks.memoryBytes, formatMemory),
     formatMetricPeak('FPS', peaks.fps, (value) => `${Math.round(value)}`),
-    formatMetricPeak('Output', peaks.outputLinesPerSecond ?? peaks.linesPerSecond, (value) => `${Math.round(value)} lines/s`),
+    formatMetricPeak('Output', peaks.outputLinesPerSecond ?? peaks.linesPerSecond, lineRate),
     formatMetricPeak('Errors', peaks.errors, (value) => `${Math.round(value)}`),
   ].filter(Boolean);
 

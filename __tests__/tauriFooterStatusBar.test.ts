@@ -295,13 +295,13 @@ describe('Tauri footer status bar shell', () => {
     expect(stylesCss).toMatch(/\.status-bar\s*\{[^}]*font-variant-numeric:\s*tabular-nums;/s);
     expect(stylesCss).toMatch(/\.status-bar\s*\{[^}]*overflow:\s*hidden;/s);
     expect(stylesCss).toMatch(
-      /\.status-detail\s*\{[^}]*min-height:\s*156px;[^}]*max-height:\s*min\(220px,\s*32vh\);[^}]*overflow:\s*auto;/s
+      /\.status-detail\s*\{[^}]*min-height:\s*0;[^}]*max-height:\s*min\(320px,\s*40vh\);[^}]*overflow:\s*auto;/s
     );
     expect(stylesCss).toMatch(
       /\.status-detail-head\s*\{[^}]*position:\s*sticky;[^}]*top:\s*0;[^}]*height:\s*34px;/s
     );
     expect(stylesCss).toMatch(
-      /\.status-more-menu\s*\{[^}]*bottom:\s*calc\(var\(--status-h\)\s*\+\s*8px\);[^}]*width:\s*320px;[^}]*max-width:\s*calc\(100vw - 16px\);/s
+      /\.status-more-menu\s*\{[^}]*bottom:\s*calc\(var\(--status-h\)\s*\+\s*8px\);[^}]*width:\s*456px;[^}]*max-width:\s*calc\(100% - 16px\);/s
     );
   });
 
@@ -332,19 +332,10 @@ describe('Tauri footer status bar shell', () => {
     );
   });
 
-  it('adds narrow CSS fallback hiding only healthy low-priority metrics', () => {
+  it('leaves responsive visibility to the metric chooser and respects reduced motion', () => {
     const section = footerSection(stylesCss);
-
-    for (const metric of ['performance', 'fps', 'activity']) {
-      expect(section).toContain(
-        `.status-metric[data-metric="${metric}"]:not([data-severity="warn"]):not([data-severity="danger"])`
-      );
-    }
-
-    expect(section).toMatch(/@media \(max-width:\s*700px\)\s*\{[\s\S]*display:\s*none;/s);
-    expect(section).not.toContain(
-      '.status-metric[data-metric="connection"]:not([data-severity="warn"]):not([data-severity="danger"])'
-    );
+    expect(section).not.toMatch(/\.status-metric\[data-metric=[^{}]+\{[^}]*display:\s*none/);
+    expect(section).toMatch(/prefers-reduced-motion: reduce[^}]*transition: none/);
   });
 
   it('keeps the footer CSS section minimal and semantic', () => {

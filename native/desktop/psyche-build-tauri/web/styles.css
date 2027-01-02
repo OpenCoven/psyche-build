@@ -2050,8 +2050,9 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
 .status-more-menu[hidden] { display: none; }
 
 .status-detail {
-  min-height: 156px;
-  max-height: min(220px, 32vh);
+  min-height: 0;
+  max-height: min(320px, 40vh);
+  container-type: inline-size;
   min-width: 0;
   overflow: auto;
   border-top: 1px solid var(--border);
@@ -2073,6 +2074,9 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
 }
 
 .status-detail-title {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
   margin: 0;
   min-width: 0;
   color: var(--text);
@@ -2197,6 +2201,7 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
 }
 
 .status-metric:first-child { border-left: 0; }
+.status-metric[data-metric="connection"] { max-width: 100%; }
 
 .status-metric-label {
   color: var(--muted);
@@ -2327,8 +2332,11 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
   z-index: 65;
   display: grid;
   gap: 0;
-  width: 320px;
-  max-width: calc(100vw - 16px);
+  width: 456px;
+  grid-template-columns: minmax(0, 1fr);
+  max-height: calc(100vh - var(--status-h) - 16px);
+  overflow: auto;
+  max-width: calc(100% - 16px);
   padding: 6px;
   border: 1px solid var(--border-strong);
   border-radius: 8px;
@@ -2337,6 +2345,10 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
 }
 
 .status-more-head {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
   padding: 4px 6px 6px;
   color: var(--muted);
   font-size: 10px;
@@ -2570,8 +2582,7 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
   min-height: 28px;
 }
 
-/* Two lines with the trend beside them, so every card shows at the panel's
-   smallest height and the panel doesn't have to scroll. */
+/* Use compact rows when the sidebar leaves little space. */
 .status-performance-cell,
 .status-activity-cell {
   display: grid;
@@ -2682,7 +2693,8 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
 .status-more-item:focus-visible,
 .status-more-move:focus-visible,
 .status-more-toggle input:focus-visible {
-  outline: none;
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
   border-color: var(--accent-line);
   box-shadow: var(--focus-ring);
 }
@@ -2704,12 +2716,64 @@ body.is-pane-dragging .terminal-pane { transition: opacity var(--transition-fast
   }
 }
 
-@media (max-width: 700px) {
-  .status-metric[data-metric="performance"]:not([data-severity="warn"]):not([data-severity="danger"]),
-  .status-metric[data-metric="fps"]:not([data-severity="warn"]):not([data-severity="danger"]),
-  .status-metric[data-metric="activity"]:not([data-severity="warn"]):not([data-severity="danger"]) {
-    display: none;
+@media (prefers-reduced-motion: reduce) {
+  .status-more-toggle input::after { transition: none; }
+}
+
+.status-context {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 15px;
+  font-variant-numeric: tabular-nums;
+}
+
+.status-context + .status-context { margin-top: -5px; }
+.status-task-group[data-state="failed"] .status-task-heading { color: var(--error); }
+.status-task-group[data-state="waiting"] .status-task-heading { color: var(--warn); }
+.status-more-open[aria-expanded="true"] { background: var(--surface-2); }
+.status-more-open { height: auto; min-height: 28px; }
+.status-more-open-value { white-space: normal; overflow-wrap: anywhere; }
+.status-detail-btn#status-detail-copy { min-width: 108px; }
+.status-detail-scope-btn:disabled, .status-scope-btn:disabled { cursor: help; }
+
+.status-detail .status-cell-meta {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+@container (min-width: 740px) {
+  .status-performance-grid,
+  .status-activity-grid {
+    grid-template-columns: repeat(auto-fit, minmax(168px, 1fr));
   }
+
+  .status-performance-cell,
+  .status-activity-cell {
+    grid-template-columns: minmax(0, 1fr) auto;
+    row-gap: 2px;
+  }
+
+  .status-cell-label { grid-column: 1 / -1; }
+  .status-cell-value { grid-column: 1; font-size: 16px; }
+  .status-cell-meta { grid-column: 1 / -1; line-height: 15px; }
+  .status-sparkline { grid-column: 2; grid-row: 2; width: 52px; }
+}
+
+@container (max-width: 739px) {
+  .status-detail-head {
+    grid-template-columns: minmax(0, 1fr) auto;
+    height: auto;
+    padding-block: 4px;
+    row-gap: 4px;
+  }
+  .status-detail-actions { grid-column: 1 / -1; flex-wrap: wrap; }
+  .status-sparkline { width: 42px; }
+}
+
+@container (max-width: 455px) {
+  .status-performance-grid, .status-activity-grid { grid-template-columns: minmax(0, 1fr); }
+  .status-detail-head { position: static; grid-template-columns: minmax(0, 1fr); }
+  .status-detail-scope { justify-self: start; }
 }
 
 .status-live,

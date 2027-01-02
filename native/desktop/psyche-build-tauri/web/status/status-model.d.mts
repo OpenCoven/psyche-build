@@ -114,8 +114,6 @@ export type WorkspaceSummary = {
 };
 
 export type ActivityThreadState = {
-  decoder: TextDecoder;
-  carry: string;
   bytes: number;
   lines: number;
   at: number;
@@ -203,6 +201,7 @@ export type DiagnosticsService = {
 };
 
 export type DiagnosticsInput = {
+  stale?: boolean;
   sampledAt: number;
   scope: ScopePreference;
   metrics: DiagnosticsMetrics;
