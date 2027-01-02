@@ -32,6 +32,12 @@ public final class TerminalSessionRegistry: ObservableObject {
     private let client: any TerminalControlling
     private let outputLimit: Int
 
+    /// What the workspace shows now, which the sessions follow.
+    private var desiredPaneIDs: [String] = []
+    /// Panes whose attach failed since they were last asked for.
+    private var failedPaneIDs: Set<String> = []
+    private var showCount: UInt64 = 0
+    private var reconciliation: Task<Void, Never>?
     private var sessions: [String: TerminalSession] = [:]
     private var paneIDByStreamID: [String: String] = [:]
     /// Survives a disconnect on purpose: it is the resume point a reattach
@@ -83,6 +89,9 @@ public final class TerminalSessionRegistry: ObservableObject {
         latestSendAttemptByPaneID.removeAll()
         clearError()
         connectionRevision &+= 1
+        // It may be waiting for an answer that will never come. The new
+        // revision makes it stop, and the next connection starts its own.
+        reconciliation = nil
     }
 
     func bindConnection(to host: PairedHost) {
@@ -95,6 +104,7 @@ public final class TerminalSessionRegistry: ObservableObject {
         canAttach = true
         start()
         connectionRevision &+= 1
+        reconciliation = nil
     }
 
     public func start() {
@@ -114,33 +124,34 @@ public final class TerminalSessionRegistry: ObservableObject {
     }
 
     /// Attaches exactly the panes asked for, detaching anything else first.
+    ///
+    /// The work runs in one task of its own, because the workspace cancels its
+    /// caller whenever the shown panes change. A cancelled attach would leave a
+    /// stream open on the host whose ID we never learn and so cannot detach.
+    /// One task also means one request at a time: a call made meanwhile changes
+    /// what that task works towards.
     public func show(primary: String?, secondary: String? = nil) async {
         guard canAttach, !Task.isCancelled else { return }
-        let revision = connectionRevision
         var desired: [String] = []
         for paneID in [primary, secondary].compactMap({ $0 }) where !desired.contains(paneID) {
             desired.append(paneID)
         }
         // Truncating rather than trusting the caller keeps the cap a property
         // of the registry, not of whoever called it.
-        desired = Array(desired.prefix(Self.maximumAttachedSessions))
+        desiredPaneIDs = Array(desired.prefix(Self.maximumAttachedSessions))
+        failedPaneIDs.removeAll()
+        showCount &+= 1
 
-        for paneID in sessions.keys where !desired.contains(paneID) {
-            await detach(paneID)
-            guard revision == connectionRevision else { return }
-        }
-        for paneID in desired where sessions[paneID] == nil {
-            await attach(paneID)
-            guard revision == connectionRevision else { return }
-        }
+        // A replaced pane leaves the screen now, even if its detach has to wait
+        // for the host to answer something else first.
+        let remaining = attachedPaneIDs.filter(desiredPaneIDs.contains)
+        if remaining != attachedPaneIDs { attachedPaneIDs = remaining }
+        if let focusedPaneID, !remaining.contains(focusedPaneID) { self.focusedPaneID = nil }
 
-        attachedPaneIDs = desired.filter { sessions[$0] != nil }
-        if let focusedPaneID, !attachedPaneIDs.contains(focusedPaneID) {
-            self.focusedPaneID = nil
-        }
-        if focusedPaneID == nil {
-            focusedPaneID = attachedPaneIDs.first
-        }
+        let revision = connectionRevision
+        let task = reconciliation ?? Task { await reconcile(for: revision) }
+        reconciliation = task
+        await task.value
     }
 
     public func focus(_ paneID: String) {
@@ -211,8 +222,35 @@ public final class TerminalSessionRegistry: ObservableObject {
 
     // MARK: - Internals
 
+    /// Looks again after every answer, since the panes to show may have changed
+    /// while it waited.
+    private func reconcile(for revision: UInt64) async {
+        while revision == connectionRevision {
+            if let replaced = sessions.keys.first(where: { !desiredPaneIDs.contains($0) }) {
+                await detach(replaced)
+            } else if let missing = desiredPaneIDs.first(where: {
+                sessions[$0] == nil && !failedPaneIDs.contains($0)
+            }) {
+                await attach(missing)
+            } else {
+                break
+            }
+        }
+        guard revision == connectionRevision else { return }
+        reconciliation = nil
+
+        attachedPaneIDs = desiredPaneIDs.filter { sessions[$0] != nil }
+        if let focusedPaneID, !attachedPaneIDs.contains(focusedPaneID) {
+            self.focusedPaneID = nil
+        }
+        if focusedPaneID == nil {
+            focusedPaneID = attachedPaneIDs.first
+        }
+    }
+
     private func attach(_ paneID: String) async {
         let revision = connectionRevision
+        let askedAt = showCount
         attachesInFlight += 1
         defer {
             attachesInFlight -= 1
@@ -242,6 +280,10 @@ public final class TerminalSessionRegistry: ObservableObject {
             for frame in arrivedEarly { receive(frame) }
         } catch {
             guard revision == connectionRevision else { return }
+            // A pane that left the screen meanwhile is nobody's problem, and
+            // one that was asked for again gets another try.
+            guard desiredPaneIDs.contains(paneID), askedAt == showCount else { return }
+            failedPaneIDs.insert(paneID)
             publishGeneralError(error.localizedDescription)
         }
     }

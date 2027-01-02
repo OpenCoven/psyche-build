@@ -24,6 +24,7 @@
 - When a project cannot be closed, the window says why. Before, nothing happened.
 - If `tmux` or `ps` hangs while the app looks up what each session runs, the app gives up after a minute and looks up once at a time. Before, more and more lookups waited behind it.
 - iOS: a terminal no longer stays blank when its first output reaches the phone just before the answer that opens it.
+- iOS: switching quickly between terminals no longer leaves the earlier ones open on the Mac, where after a few of them new terminals could not open. The new terminal also gets the focus, which it could miss before.
 
 ## [0.0.6] - 2026-12-25
 
