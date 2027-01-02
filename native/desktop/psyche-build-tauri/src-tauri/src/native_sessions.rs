@@ -48,7 +48,7 @@ pub(crate) fn session_name(id: &str) -> Result<String, String> {
 
 pub(crate) fn session_id_from_name(name: &str) -> Option<String> {
     let encoded = name.strip_prefix("psyche-")?;
-    if encoded.is_empty() || encoded.len() % 2 != 0 {
+    if !encoded.is_ascii() || encoded.is_empty() || encoded.len() % 2 != 0 {
         return None;
     }
     let bytes = (0..encoded.len())
@@ -130,13 +130,19 @@ pub(crate) fn build_list_args(socket: &Path) -> Vec<String> {
     ]
 }
 
+// tmux accepts a unique prefix by default. A vanished session must never
+// redirect an operation to a longer name, even after discovery succeeded.
+fn exact_session_target(id: &str) -> Result<String, String> {
+    Ok(format!("={}", session_name(id)?))
+}
+
 pub(crate) fn build_stop_args(socket: &Path, id: &str) -> Result<Vec<String>, String> {
     Ok(vec![
         "-S".into(),
         socket.to_string_lossy().into_owned(),
         "kill-session".into(),
         "-t".into(),
-        session_name(id)?,
+        exact_session_target(id)?,
     ])
 }
 
@@ -150,7 +156,9 @@ pub(crate) fn build_capture_args(socket: &Path, id: &str) -> Result<Vec<String>,
         "-S".into(),
         "-".into(),
         "-t".into(),
-        session_name(id)?,
+        // capture-pane expects a pane target. The colon selects the active
+        // pane of the exact session instead of matching a window name.
+        format!("{}:", exact_session_target(id)?),
     ])
 }
 
@@ -161,7 +169,7 @@ pub(crate) fn build_attach_args(socket: &Path, id: &str) -> Result<Vec<String>, 
         "attach-session".into(),
         "-d".into(),
         "-t".into(),
-        session_name(id)?,
+        exact_session_target(id)?,
     ])
 }
 
@@ -270,15 +278,36 @@ fn list_native_sessions_at(socket: &Path) -> Result<Vec<String>, String> {
     let output = tmux_output(build_list_args(socket))?;
     if !output.status.success() {
         let stderr = tmux_error(&output);
-        if stderr.contains("no server running") || stderr.contains("failed to connect") {
+        if no_server(socket, &stderr) {
             return Ok(Vec::new());
         }
         return Err(stderr);
     }
-    Ok(String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .filter_map(session_id_from_name)
-        .collect())
+    parse_sessions(&output.stdout)
+}
+
+// Diagnostics can contain the socket path. A substring in that path or a
+// generic connection failure is not confirmation that a shell is gone.
+fn no_server(socket: &Path, stderr: &str) -> bool {
+    stderr == format!("no server running on {}", socket.display())
+}
+
+fn parse_sessions(stdout: &[u8]) -> Result<Vec<String>, String> {
+    let invalid = || "invalid tmux session list".to_string();
+    let mut ids = Vec::new();
+    for name in std::str::from_utf8(stdout).map_err(|_| invalid())?.lines() {
+        if name.is_empty() {
+            return Err(invalid());
+        }
+        if name.starts_with("psyche-") {
+            let id = session_id_from_name(name).ok_or_else(invalid)?;
+            if session_name(&id)? != name || ids.contains(&id) {
+                return Err(invalid());
+            }
+            ids.push(id);
+        }
+    }
+    Ok(ids)
 }
 
 #[tauri::command]
@@ -297,7 +326,8 @@ fn stop_native_session_at(socket: &Path, id: &str) -> Result<(), String> {
         return Ok(());
     }
     let stderr = tmux_error(&output);
-    if stderr.contains("can't find session") || stderr.contains("no server running") {
+    if stderr == format!("can't find session: {}", session_name(id)?) || no_server(socket, &stderr)
+    {
         return Ok(());
     }
     Err(format!("failed to stop native session {id}: {stderr}"))
@@ -340,6 +370,31 @@ mod tests {
             launch_kind: kind,
             coven_session_id: None,
         }
+    }
+
+    #[test]
+    fn discovery_requires_unambiguous_results() {
+        let socket = Path::new("/tmp/socket");
+        assert!(!super::no_server(socket, "failed to connect"));
+        assert!(!super::no_server(
+            socket,
+            "no server running on another socket"
+        ));
+        assert_eq!(super::parse_sessions(b""), Ok(vec![]));
+        assert_eq!(
+            super::parse_sessions(b"other\npsyche-7461\n"),
+            Ok(vec!["ta".to_string()])
+        );
+        for bad in [
+            "psyche-a雪",
+            "psyche-61\npsyche-61",
+            "psyche-6A",
+            "psyche-61\npsyche-invalid",
+            "\n",
+        ] {
+            assert!(super::parse_sessions(bad.as_bytes()).is_err());
+        }
+        assert!(super::parse_sessions(&[0xff]).is_err());
     }
 
     #[test]
@@ -390,6 +445,19 @@ mod tests {
         let link = tree.path().join("linked.sock");
         std::os::unix::fs::symlink(tree.path().join("absent"), &link).unwrap();
         assert!(!native_socket_missing(&link));
+    }
+
+    #[test]
+    fn missing_sessions_must_not_target_longer_names_by_prefix() {
+        let socket = Path::new("/tmp/test.sock");
+        let id = "tfoo-1";
+        let target = format!("={}", session_name(id).unwrap());
+        assert_eq!(build_stop_args(socket, id).unwrap().last(), Some(&target));
+        assert_eq!(build_attach_args(socket, id).unwrap().last(), Some(&target));
+        assert_eq!(
+            build_capture_args(socket, id).unwrap().last(),
+            Some(&format!("{target}:"))
+        );
     }
 
     #[test]
@@ -525,8 +593,11 @@ mod tests {
                 "attach-session",
                 "-d",
                 "-t",
-                "psyche-73657373696f6e2d31",
+                "=psyche-73657373696f6e2d31",
             ]
         );
     }
 }
+
+#[cfg(all(test, unix))]
+mod private_tmux;
